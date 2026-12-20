@@ -1,0 +1,9 @@
+[package]
+name = "storage"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+crossbeam-channel = "0.5.17"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+thiserror = "2.0.21"

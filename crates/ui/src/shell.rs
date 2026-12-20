@@ -1,0 +1,1394 @@
+//! Barre del browser, schede, popover e pagine native.
+
+mod chrome;
+mod popups;
+
+pub(crate) use chrome::avatar;
+
+use crate::actions::{Action, KeyOutcome, ZoomOp, action_for_vk};
+use crate::icons;
+use crate::model::{Model, NativePage, SplitDir, TabId, TabLayout, TabModel};
+use crate::palette::{self, Palette};
+use crate::theme::{self, Palette as Colors};
+use egui::{Align2, CornerRadius, FontId, Key, Modifiers, Pos2, Rect, Sense, Stroke, Vec2, pos2};
+
+const R: u8 = 3;
+const SPLIT_GAP: f32 = 6.0;
+
+/// What the shell reports back each frame.
+#[derive(Debug, Default)]
+pub struct ShellOutput {
+    pub actions: Vec<Action>,
+    /// Rectangles (egui points) where each visible tab's page must be placed.
+    pub panes: Vec<(TabId, Rect)>,
+    /// True when an egui overlay covers the page: all WebViews must be hidden (§3.4 fallback).
+    pub covering: bool,
+    /// Save this palette to theme.toml.
+    pub theme_save: Option<Colors>,
+    /// Remove theme.toml (back to the built-in light/dark switch).
+    pub theme_reset: bool,
+    /// Riporta il focus Win32 sulla finestra principale (WebView2 lo ruba al suo HWND figlio).
+    pub refocus_parent: bool,
+}
+
+pub struct Shell {
+    pub url_text: String,
+    url_editing: bool,
+    focus_url: bool,
+    last_synced: (TabId, String),
+    pub palette: Palette,
+    pub find_open: bool,
+    find_text: String,
+    focus_find: bool,
+    pub fullscreen: bool,
+    pub system_dark: bool,
+    pub notice: Option<String>,
+    /// Popup "Aggiornamento disponibile" / avanzamento download.
+    pub update: Option<UpdateView>,
+    pub monitor_open: bool,
+    pub theme_editor_open: bool,
+    pop: popups::Pop,
+    pop_anchor: Rect,
+    tools_open: bool,
+    profile_ws_open: bool,
+    collapsed_groups: std::collections::HashSet<String>,
+    group_edit: String,
+    /// (gruppo, id massimo noto): la prossima scheda creata entra nel gruppo.
+    new_tab_group: Option<(String, TabId)>,
+    right_collapsed: bool,
+    pub dark_mode_label: &'static str,
+    pub blocked_total: u64,
+    pub res: crate::monitor::ResourceInfo,
+    omnibox_rect: Rect,
+    pub home: crate::newtab::HomeState,
+    home_covering: bool,
+    sugg: crate::suggest::SuggUi,
+    sugs: Vec<crate::suggest::Sug>,
+    /// Suggerimenti live (Google Autocomplete) per `live_for`.
+    pub live: Vec<String>,
+    pub live_for: String,
+    release_url_focus: bool,
+    sugg_debug: bool,
+    kb_prev: bool,
+    refocus_next: bool,
+    shield_btn_rect: Rect,
+    menu_btn_rect: Rect,
+    tab_rects: Vec<(TabId, Rect)>,
+    drag_from: Option<usize>,
+    pub data: crate::pages::PagesData,
+    pub google: crate::google::GoogleView,
+    pub settings: crate::settings_page::SettingsView,
+    settings_state: crate::settings_page::SettingsState,
+    google_state: crate::google::GoogleState,
+    pub sidebar_open: bool,
+    /// Testo della richiesta di salvataggio credenziali; le credenziali restano nell'app.
+    pub login_prompt: Option<String>,
+    /// Sito che chiede il permesso di inviare notifiche: (scheda, host).
+    pub permission_prompt: Option<(crate::model::TabId, String)>,
+    /// Download di file eseguibili in attesa di conferma: (id download, nome file), in ordine.
+    pub download_prompts: Vec<(u64, String)>,
+    /// (id, utente) delle credenziali compilabili nella pagina attiva.
+    pub fill_options: Vec<(String, String)>,
+    fill_picker_open: bool,
+    pages: crate::pages::PagesState,
+    /// (titolo, url), forniti dall'app.
+    pub top_sites: Vec<(String, String)>,
+    applied: Option<(Colors, u8)>,
+    ws_target: String,
+    ws_edit: String,
+    ws_icon: String,
+    ws_color: [u8; 3],
+    tab_target: TabId,
+    edit_fresh: bool,
+    /// Solo self-test: forza l'apertura di un menu contestuale ("tab", "workspace", "toolbar").
+    debug_menu: Option<String>,
+    /// Benvenuto guidato del primo avvio (aperto dall'app se `!settings.onboarded`).
+    pub onboarding: crate::onboarding::Onboarding,
+}
+
+impl Default for Shell {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Shell {
+    pub fn new() -> Self {
+        Self {
+            url_text: String::new(),
+            url_editing: false,
+            focus_url: false,
+            last_synced: (0, String::new()),
+            palette: Palette::default(),
+            find_open: false,
+            find_text: String::new(),
+            focus_find: false,
+            fullscreen: false,
+            system_dark: false,
+            notice: None,
+            update: None,
+            monitor_open: false,
+            theme_editor_open: false,
+            pop: popups::Pop::None,
+            pop_anchor: Rect::NOTHING,
+            tools_open: false,
+            profile_ws_open: false,
+            collapsed_groups: Default::default(),
+            group_edit: String::new(),
+            new_tab_group: None,
+            right_collapsed: false,
+            dark_mode_label: "Spento",
+            blocked_total: 0,
+            res: Default::default(),
+            omnibox_rect: Rect::NOTHING,
+            home: Default::default(),
+            home_covering: false,
+            sugg: Default::default(),
+            sugs: Vec::new(),
+            live: Vec::new(),
+            live_for: String::new(),
+            release_url_focus: false,
+            sugg_debug: false,
+            kb_prev: false,
+            refocus_next: false,
+            shield_btn_rect: Rect::NOTHING,
+            menu_btn_rect: Rect::NOTHING,
+            tab_rects: Vec::new(),
+            drag_from: None,
+            data: crate::pages::PagesData::default(),
+            google: crate::google::GoogleView::default(),
+            settings: crate::settings_page::SettingsView::default(),
+            settings_state: crate::settings_page::SettingsState::default(),
+            google_state: crate::google::GoogleState::default(),
+            sidebar_open: false,
+            login_prompt: None,
+            permission_prompt: None,
+            download_prompts: Vec::new(),
+            fill_options: Vec::new(),
+            fill_picker_open: false,
+            pages: crate::pages::PagesState::default(),
+            top_sites: Vec::new(),
+            applied: None,
+            ws_target: String::new(),
+            ws_edit: String::new(),
+            ws_icon: String::new(),
+            ws_color: [0; 3],
+            tab_target: 0,
+            edit_fresh: false,
+            debug_menu: None,
+            onboarding: Default::default(),
+        }
+    }
+
+    pub fn request_url_focus(&mut self) {
+        self.focus_url = true;
+    }
+
+    pub fn apply_pasted_text(&mut self, ctx: &egui::Context, home: bool, text: String) {
+        let clean = text.replace(['\r', '\n'], " ").trim().to_string();
+        if home {
+            self.home.set_search(ctx, clean);
+        } else {
+            self.url_text = clean;
+            self.focus_url = true;
+        }
+        self.refocus_next = true;
+    }
+
+    /// Reacts to a key press coming from inside a page (UI-only shortcuts).
+    pub fn handle_page_key(
+        &mut self,
+        vk: u32,
+        ctrl: bool,
+        shift: bool,
+        alt: bool,
+    ) -> Option<Action> {
+        match action_for_vk(vk, ctrl, shift, alt)? {
+            KeyOutcome::Do(a) => Some(a),
+            KeyOutcome::OpenPalette => {
+                self.close_popovers();
+                self.palette.show();
+                self.refocus_next = true;
+                None
+            }
+            KeyOutcome::OpenFind => {
+                self.open_find();
+                None
+            }
+        }
+    }
+
+    fn close_popovers(&mut self) {
+        self.pop = popups::Pop::None;
+        self.tools_open = false;
+        self.profile_ws_open = false;
+    }
+
+    fn open_find(&mut self) {
+        self.find_open = true;
+        self.focus_find = true;
+        self.refocus_next = true;
+    }
+
+    fn consume_shortcuts(&mut self, ui: &egui::Ui, out: &mut Vec<Action>) {
+        use crate::settings_page::{SHORTCUTS, effective_binding, parse_binding};
+        if self.settings_state.capturing() {
+            return;
+        }
+        let c = Modifiers::COMMAND;
+        let ca = Modifiers::COMMAND | Modifiers::ALT;
+        let st = &self.settings.st;
+        // scorciatoie configurabili: prima quelle con piu' modificatori
+        let mut bound: Vec<(&str, Modifiers, Key)> = SHORTCUTS
+            .iter()
+            .filter_map(|(id, _, _)| {
+                parse_binding(&effective_binding(st, id)).map(|(m, k)| (*id, m, k))
+            })
+            .collect();
+        bound.sort_by_key(|(_, m, _)| {
+            std::cmp::Reverse(usize::from(m.command) + usize::from(m.alt) + usize::from(m.shift))
+        });
+        let mut fired: Vec<&str> = Vec::new();
+        ui.input_mut(|i| {
+            for (id, m, key) in &bound {
+                if i.consume_key(*m, *key) {
+                    fired.push(id);
+                }
+            }
+            let mut k = |m: Modifiers, key: Key, a: Action| {
+                if i.consume_key(m, key) {
+                    out.push(a);
+                }
+            };
+            for (n, key) in [
+                Key::Num1,
+                Key::Num2,
+                Key::Num3,
+                Key::Num4,
+                Key::Num5,
+                Key::Num6,
+                Key::Num7,
+                Key::Num8,
+                Key::Num9,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                k(ca, key, Action::WorkspaceNth(n + 1));
+            }
+            k(Modifiers::NONE, Key::F5, Action::Reload { hard: false });
+            k(c, Key::F5, Action::Reload { hard: true });
+            k(Modifiers::NONE, Key::F12, Action::DevTools);
+            k(c, Key::Plus, Action::Zoom(ZoomOp::In));
+            k(c, Key::Equals, Action::Zoom(ZoomOp::In));
+            k(c, Key::Minus, Action::Zoom(ZoomOp::Out));
+            k(c, Key::Num0, Action::Zoom(ZoomOp::Reset));
+            k(Modifiers::NONE, Key::F6, Action::FocusUrlBar);
+            k(Modifiers::ALT, Key::D, Action::FocusUrlBar);
+            for (n, key) in [
+                Key::Num1,
+                Key::Num2,
+                Key::Num3,
+                Key::Num4,
+                Key::Num5,
+                Key::Num6,
+                Key::Num7,
+                Key::Num8,
+                Key::Num9,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                k(c, key, Action::NthTab(n + 1));
+            }
+        });
+        for id in fired {
+            match id {
+                "new_tab" => out.push(Action::NewTab),
+                "close_tab" => out.push(Action::CloseActive),
+                "reopen_tab" => out.push(Action::ReopenTab),
+                "reload" => out.push(Action::Reload { hard: false }),
+                "back" => out.push(Action::Back),
+                "forward" => out.push(Action::Forward),
+                "next_tab" => out.push(Action::NextTab),
+                "prev_tab" => out.push(Action::PrevTab),
+                "focus_url" => out.push(Action::FocusUrlBar),
+                "history" => out.push(Action::OpenPage(NativePage::History)),
+                "downloads" => out.push(Action::OpenPage(NativePage::Downloads)),
+                "bookmarks" => out.push(Action::OpenPage(NativePage::Bookmarks)),
+                "bookmark_add" => out.push(Action::BookmarkToggle),
+                "bookmarks_bar" => out.push(Action::ToggleBookmarksBar),
+                "passwords" => out.push(Action::OpenPage(NativePage::Passwords)),
+                "google_panel" => out.push(Action::GoogleToggleSidebar),
+                "split" => out.push(Action::ToggleSplit),
+                "settings" => out.push(Action::OpenPage(NativePage::Settings)),
+                "fullscreen" => out.push(Action::ToggleFullscreen),
+                "palette" => {
+                    self.close_popovers();
+                    self.palette.show();
+                    self.refocus_next = true;
+                }
+                "find" => self.open_find(),
+                _ => {}
+            }
+        }
+    }
+
+    /// Draws the whole chrome and returns what the application must do.
+    pub fn show(&mut self, ui: &mut egui::Ui, model: &mut Model) -> ShellOutput {
+        let mut out = ShellOutput::default();
+        // Palette esatta dei mockup (accento #2563EB / #60A5FA): niente accento di Windows.
+        let colors = model
+            .custom_theme
+            .unwrap_or_else(|| theme::palette(model.theme, self.system_dark));
+        let applied = (colors, model.ui_cfg.corner_radius);
+        if self.applied != Some(applied) {
+            theme::apply(ui.ctx(), &colors, model.ui_cfg.corner_radius);
+            self.applied = Some(applied);
+        }
+        // il benvenuto e' modale: nessuna scorciatoia agisce sotto di lui (Invio/Esc li gestisce lui)
+        let modal = self.onboarding.open;
+        if !modal {
+            self.consume_shortcuts(ui, &mut out.actions);
+        }
+
+        if !modal && ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Escape)) {
+            self.close_popovers();
+            self.monitor_open = !self.monitor_open;
+        }
+        if !modal && ui.input(|i| i.key_pressed(Key::Escape)) {
+            if self.pop != popups::Pop::None {
+                self.close_popovers();
+            } else if self.monitor_open {
+                self.monitor_open = false;
+            } else if self.palette.open {
+                self.palette.close();
+            } else if self.fullscreen {
+                out.actions.push(Action::ToggleFullscreen);
+            }
+        }
+
+        // nuova scheda creata da "Nuova scheda nel gruppo": assegna il gruppo
+        if let Some((g, max_id)) = self.new_tab_group.clone()
+            && let Some(id) = model
+                .tabs
+                .iter()
+                .map(|t| t.id)
+                .filter(|id| *id > max_id)
+                .max()
+        {
+            model.set_group(id, &g);
+            self.new_tab_group = None;
+        }
+
+        if !self.fullscreen {
+            let chrome = chrome::chrome_fill(&colors);
+            // 1. barra superiore unificata stile Chrome (~38 px: selettore workspace + schede + controlli finestra)
+            egui::Panel::top("ws_strip")
+                .exact_size(chrome::WS_STRIP_H)
+                .show_separator_line(false)
+                .frame(egui::Frame::new().fill(chrome::ws_strip_fill(&colors)))
+                .show(ui, |ui| self.workspace_strip(ui, model, &colors, &mut out));
+
+            // 2. barra di navigazione unificata (~44 px, fusa con la scheda attiva sopra)
+            egui::Panel::top("toolbar")
+                .exact_size(chrome::TOOLBAR_H)
+                .show_separator_line(false)
+                .frame(egui::Frame::new().fill(chrome))
+                .show(ui, |ui| {
+                    self.toolbar(ui, model, &colors, &mut out);
+                    let r = ui.max_rect();
+                    ui.painter().line_segment(
+                        [
+                            pos2(r.left(), r.bottom() - 0.5),
+                            pos2(r.right(), r.bottom() - 0.5),
+                        ],
+                        Stroke::new(1.0, colors.border),
+                    );
+                });
+
+            if self.login_prompt.is_some()
+                || self.permission_prompt.is_some()
+                || !self.download_prompts.is_empty()
+                || (self.fill_picker_open && !self.fill_options.is_empty())
+            {
+                egui::Panel::top("info_bar")
+                    .exact_size(26.0)
+                    .show_separator_line(false)
+                    .frame(
+                        egui::Frame::new()
+                            .fill(colors.surface_hover)
+                            .stroke(Stroke::new(1.0, colors.border))
+                            .inner_margin(egui::Margin::symmetric(10, 3)),
+                    )
+                    .show(ui, |ui| self.info_bar(ui, &colors, &mut out));
+            }
+
+            // 3. sidebar sinistra solo se l'utente attiva le schede verticali (in orizzontale sono già nella top bar)
+            if model.layout == TabLayout::Vertical {
+                egui::Panel::left("tabs_v")
+                    .exact_size(chrome::SIDEBAR_W)
+                    .show_separator_line(false)
+                    .frame(
+                        egui::Frame::new()
+                            .fill(colors.bg)
+                            .inner_margin(egui::Margin::symmetric(10, 6)),
+                    )
+                    .show(ui, |ui| self.sidebar_tabs(ui, model, &colors, &mut out));
+            }
+
+            // 4. pannello laterale destro "Google & Assistente"
+            {
+                // apertura/chiusura/compattazione animate (~160 ms); a riposo nessun repaint
+                let ctx = ui.ctx().clone();
+                let open_t = ctx.animate_bool_with_time(
+                    egui::Id::NULL.with("right_open"),
+                    self.sidebar_open,
+                    0.16,
+                );
+                let target = if self.right_collapsed {
+                    chrome::RIGHT_COLLAPSED_W
+                } else {
+                    chrome::RIGHT_W
+                };
+                let full =
+                    ctx.animate_value_with_time(egui::Id::NULL.with("right_w"), target, 0.16);
+                if open_t > 0.001 {
+                    let w = (full * open_t).max(1.0);
+                    let pad = if self.right_collapsed { 4 } else { 12 };
+                    egui::Panel::right("google_sidebar")
+                        .exact_size(w)
+                        .show_separator_line(false)
+                        .frame(
+                            egui::Frame::new()
+                                .fill(colors.bg)
+                                .inner_margin(egui::Margin::symmetric(pad, 8)),
+                        )
+                        .show(ui, |ui| {
+                            if open_t < 0.999 {
+                                ui.set_clip_rect(ui.max_rect());
+                            }
+                            self.right_panel(ui, model, &colors, &mut out)
+                        });
+                }
+            }
+
+            if model.bookmarks_bar {
+                egui::Panel::top("bookmarks_bar")
+                    .exact_size(26.0)
+                    .show_separator_line(false)
+                    .frame(
+                        egui::Frame::new()
+                            .fill(colors.bg)
+                            .inner_margin(egui::Margin::symmetric(12, 2)),
+                    )
+                    .show(ui, |ui| self.bookmarks_bar(ui, &colors, &mut out));
+            }
+
+            if self.find_open {
+                egui::Panel::bottom("findbar")
+                    .exact_size(36.0)
+                    .show_separator_line(false)
+                    .frame(
+                        egui::Frame::new()
+                            .fill(colors.surface)
+                            .stroke(Stroke::new(1.0, colors.border))
+                            .inner_margin(egui::Margin::symmetric(12, 5)),
+                    )
+                    .show(ui, |ui| self.find_bar(ui, &colors, &mut out));
+            }
+        }
+
+        let mut content = Rect::NOTHING;
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(colors.bg))
+            .show(ui, |ui| {
+                content = ui.max_rect();
+            });
+        self.layout_panes(ui, model, content, &colors, &mut out);
+
+        // Overlays (always set `out.covering = true` so WebView2 child HWNDs never clip them)
+        let show_sugg = self.omnibox_dropdown(ui, &colors, &mut out);
+        let pop_covering = self.popovers(ui, model, &colors, &mut out);
+        if self.palette.open {
+            self.palette_ui(ui, model, &colors, &mut out);
+        }
+        if self.monitor_open {
+            self.monitor_open =
+                crate::monitor::show(ui.ctx(), &self.res, &colors, &mut out.actions);
+        }
+        self.settings_state.appearance.drawer_open = self.theme_editor_open;
+        let r = self.settings_state.appearance.drawer(
+            ui.ctx(),
+            &colors,
+            model,
+            &self.settings.st,
+            &mut self.home,
+            &mut out.actions,
+        );
+        self.theme_editor_open = self.settings_state.appearance.drawer_open;
+        let drawer_visible = r.visible;
+        if let Some(p) = r.preview {
+            model.custom_theme = Some(p);
+        }
+        out.theme_save = r.save_theme;
+        out.theme_reset = r.reset_theme;
+        if r.reset_theme {
+            model.custom_theme = None;
+        }
+        if r.prefs_changed {
+            out.actions.push(Action::SaveUiPrefs);
+        }
+
+        // Subtle dismissible toast notice (bottom-right, only covers when no WebView or overlay active)
+        if self.notice.is_some()
+            && (out
+                .panes
+                .iter()
+                .all(|(id, _)| model.tab(*id).is_some_and(|t| t.is_native()))
+                || drawer_visible
+                || pop_covering)
+        {
+            self.notice_toast(ui, &colors);
+        }
+        if self.update.is_some() {
+            self.update_card(ui, &colors, &mut out.actions);
+        }
+
+        let onboarding_open = self.onboarding.open;
+        if onboarding_open {
+            let st = self.settings.st.clone();
+            let r = self.onboarding.show(
+                ui.ctx(),
+                &colors,
+                model,
+                &st,
+                &self.data.import_sources,
+                &mut out.actions,
+            );
+            if r.theme_reset {
+                model.custom_theme = None;
+                out.theme_reset = true;
+            }
+            if r.prefs_changed {
+                out.actions.push(Action::SaveUiPrefs);
+            }
+        }
+
+        out.covering = self.palette.open
+            || onboarding_open
+            || show_sugg
+            || self.home_covering
+            || self.monitor_open
+            || drawer_visible
+            || pop_covering
+            || Self::egui_popup_open(ui.ctx());
+
+        // Il campo URL cede il focus quando si apre un popover.
+        if std::mem::take(&mut self.release_url_focus) {
+            ui.ctx().memory_mut(|m| m.surrender_focus(chrome::url_id()));
+        }
+        // Focus Win32: WebView2 (HWND figlio) lo ruba; lo riportiamo sulla finestra eframe
+        // quando egui deve ricevere la tastiera.
+        let ctx = ui.ctx();
+        if !self.fullscreen {
+            window_resize_grips(ctx);
+        }
+        let wants_kb = ctx.egui_wants_keyboard_input();
+        let win_regained = ctx.input(|i| {
+            i.events
+                .iter()
+                .any(|e| matches!(e, egui::Event::WindowFocused(true)))
+        });
+        let click_in_shell = ctx.input(|i| i.pointer.any_pressed())
+            && ctx.input(|i| i.pointer.interact_pos()).is_some_and(|p| {
+                !out.panes
+                    .iter()
+                    .any(|(id, r)| r.contains(p) && model.tab(*id).is_some_and(|t| !t.is_native()))
+            });
+        if (wants_kb && (!self.kb_prev || win_regained))
+            || click_in_shell
+            || std::mem::take(&mut self.refocus_next)
+        {
+            out.refocus_parent = true;
+        }
+        self.kb_prev = wants_kb;
+        out
+    }
+
+    /// Solo per il self-test: apre un menu contestuale senza clic ("" = chiude).
+    pub fn debug_context_menu(&mut self, kind: &str) {
+        self.debug_menu = (!kind.is_empty()).then(|| kind.to_string());
+    }
+
+    /// Popup del menu contestuale di `resp`; in modalita' debug si apre da solo sulla risposta.
+    pub(crate) fn ctx_popup<'a>(&self, resp: &egui::Response, kind: &str) -> egui::Popup<'a> {
+        let p = egui::Popup::context_menu(resp);
+        if self.debug_menu.as_deref() == Some(kind) {
+            p.at_position(resp.rect.center()).open(true)
+        } else {
+            p
+        }
+    }
+
+    /// True se un qualunque menu contestuale, sottomenu, ComboBox o popup di egui e aperto:
+    /// le WebView (HWND figli Win32) devono nascondersi o taglierebbero il menu.
+    pub fn egui_popup_open(ctx: &egui::Context) -> bool {
+        // `Popup::is_any_open` legge `memory.any_popup_open()`; `ctx.any_popup_open()` guarda i layer.
+        egui::Popup::is_any_open(ctx) || ctx.any_popup_open()
+    }
+
+    /// Pannello destro: aperto (Google & Assistente) oppure ridotto a una barra stretta.
+    fn right_panel(&mut self, ui: &mut egui::Ui, model: &Model, c: &Colors, out: &mut ShellOutput) {
+        if self.right_collapsed {
+            let r = Rect::from_min_size(ui.max_rect().min, Vec2::new(28.0, 28.0));
+            if crate::glyphs::button(
+                ui,
+                r,
+                "rp_expand",
+                crate::glyphs::Glyph::Sparkle,
+                c.accent,
+                c.surface_hover,
+                None,
+                "Espandi Google & Assistente",
+            ) {
+                self.right_collapsed = false;
+            }
+            return;
+        }
+        let tab = model.active_tab();
+        let pc = crate::google::PanelCtx {
+            blocked: tab.map_or(0, |t| t.blocked),
+            secure: tab.is_some_and(|t| {
+                t.url.starts_with("https://")
+                    || t.url.starts_with("http://127.0.0.1")
+                    || t.url.starts_with("http://localhost")
+                    || t.is_native()
+            }),
+            dark_label: self.dark_mode_label,
+        };
+        match self
+            .google_state
+            .assistant_panel(ui, &self.google, c, &pc, &mut out.actions)
+        {
+            Some(crate::google::PanelCmd::Close) => out.actions.push(Action::GoogleToggleSidebar),
+            Some(crate::google::PanelCmd::Collapse) => self.right_collapsed = true,
+            Some(crate::google::PanelCmd::FindInPage) => self.open_find(),
+            Some(crate::google::PanelCmd::Search(q)) => {
+                self.palette.show();
+                self.refocus_next = true;
+                self.palette.query = q;
+            }
+            None => {}
+        }
+    }
+
+    fn info_bar(&mut self, ui: &mut egui::Ui, c: &Colors, out: &mut ShellOutput) {
+        ui.horizontal_centered(|ui| {
+            // la conferma di un eseguibile ha la precedenza: il download resta sospeso finche'
+            // l'utente non sceglie
+            if let Some((id, name)) = self.download_prompts.first().cloned() {
+                crate::glyphs::draw(
+                    ui.painter(),
+                    egui::Rect::from_center_size(
+                        ui.cursor().left_center() + egui::vec2(8.0, 0.0),
+                        egui::Vec2::splat(14.0),
+                    ),
+                    c.text,
+                    crate::glyphs::Glyph::ShieldOutline,
+                );
+                ui.add_space(20.0);
+                let more = self.download_prompts.len() - 1;
+                ui.label(
+                    egui::RichText::new(format!(
+                        "\u{201C}{name}\u{201D} e' un file eseguibile e puo' danneggiare il computer. Scaricarlo?{}",
+                        if more > 0 {
+                            format!(" (+{more} in attesa)")
+                        } else {
+                            String::new()
+                        }
+                    ))
+                    .color(c.text),
+                );
+                if ui.button("Annulla").clicked() {
+                    out.actions.push(Action::AnswerDownload { id, allow: false });
+                    self.download_prompts.remove(0);
+                }
+                if ui.button("Scarica comunque").clicked() {
+                    out.actions.push(Action::AnswerDownload { id, allow: true });
+                    self.download_prompts.remove(0);
+                }
+            } else if let Some((tab, host)) = self.permission_prompt.clone() {
+                crate::glyphs::draw(
+                    ui.painter(),
+                    egui::Rect::from_center_size(
+                        ui.cursor().left_center() + egui::vec2(8.0, 0.0),
+                        egui::Vec2::splat(14.0),
+                    ),
+                    c.text,
+                    crate::glyphs::Glyph::Globe,
+                );
+                ui.add_space(20.0);
+                ui.label(
+                    egui::RichText::new(format!("{host} vuole inviarti notifiche")).color(c.text),
+                );
+                if ui.button("Consenti").clicked() {
+                    out.actions
+                        .push(Action::AnswerNotifications { tab, allow: true });
+                    self.permission_prompt = None;
+                }
+                if ui.button("Blocca").clicked() {
+                    out.actions
+                        .push(Action::AnswerNotifications { tab, allow: false });
+                    self.permission_prompt = None;
+                }
+            } else if let Some(text) = self.login_prompt.clone() {
+                ui.label(egui::RichText::new(text).color(c.text));
+                if ui.button("Salva").clicked() {
+                    out.actions.push(Action::VaultSavePending);
+                    self.login_prompt = None;
+                }
+                if ui.button("Ignora").clicked() {
+                    out.actions.push(Action::VaultDismissPending);
+                    self.login_prompt = None;
+                }
+            } else {
+                ui.label(egui::RichText::new("Compila con:").color(c.text));
+                for (id, user) in self.fill_options.clone() {
+                    if ui
+                        .button(if user.is_empty() {
+                            "(senza utente)"
+                        } else {
+                            &user
+                        })
+                        .clicked()
+                    {
+                        out.actions.push(Action::VaultFillWith(id));
+                        self.fill_picker_open = false;
+                    }
+                }
+                if ui.button("Annulla").clicked() {
+                    self.fill_picker_open = false;
+                }
+            }
+        });
+    }
+
+    fn bookmarks_bar(&self, ui: &mut egui::Ui, c: &Colors, out: &mut ShellOutput) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            for b in self.data.bookmarks.iter().filter(|b| b.parent.is_none()) {
+                let label = if b.title.is_empty() {
+                    b.url.clone().unwrap_or_default()
+                } else {
+                    b.title.clone()
+                };
+                match &b.url {
+                    Some(url) => {
+                        if ui
+                            .add(
+                                egui::Button::new(egui::RichText::new(label).color(c.text))
+                                    .frame(false),
+                            )
+                            .on_hover_text(url)
+                            .clicked()
+                        {
+                            out.actions.push(Action::Navigate {
+                                input: url.clone(),
+                                new_tab: false,
+                                split: false,
+                            });
+                        }
+                    }
+                    None => {
+                        ui.menu_button(label, |ui| {
+                            for child in self
+                                .data
+                                .bookmarks
+                                .iter()
+                                .filter(|x| x.parent.as_deref() == Some(&b.id))
+                            {
+                                if let Some(url) = &child.url
+                                    && ui
+                                        .button(if child.title.is_empty() {
+                                            url
+                                        } else {
+                                            &child.title
+                                        })
+                                        .clicked()
+                                {
+                                    out.actions.push(Action::Navigate {
+                                        input: url.clone(),
+                                        new_tab: false,
+                                        split: false,
+                                    });
+                                    ui.close();
+                                }
+                            }
+                        });
+                    }
+                }
+            }
+        });
+    }
+
+    // ---- schede ---------------------------------------------------------------------
+
+    fn find_bar(&mut self, ui: &mut egui::Ui, c: &Colors, out: &mut ShellOutput) {
+        ui.horizontal_centered(|ui| {
+            ui.label(
+                egui::RichText::new("Trova nella pagina:")
+                    .size(12.5)
+                    .color(c.text_dim),
+            );
+            let r = ui.add(egui::TextEdit::singleline(&mut self.find_text).desired_width(240.0));
+            if self.focus_find {
+                r.request_focus();
+                self.focus_find = false;
+            }
+            if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                let fwd = !ui.input(|i| i.modifiers.shift);
+                out.actions.push(Action::FindNext {
+                    text: self.find_text.clone(),
+                    forward: fwd,
+                });
+                r.request_focus();
+            }
+            if ui.button("Precedente").clicked() {
+                out.actions.push(Action::FindNext {
+                    text: self.find_text.clone(),
+                    forward: false,
+                });
+            }
+            if ui.button("Successivo").clicked() {
+                out.actions.push(Action::FindNext {
+                    text: self.find_text.clone(),
+                    forward: true,
+                });
+            }
+            if icons::icon_button(
+                ui,
+                Vec2::splat(24.0),
+                6,
+                false,
+                c.accent,
+                c.surface_hover,
+                "Chiudi ricerca (Esc)",
+                |p, rect, col| icons::close_x(p, rect, col, 3.8),
+                c.text_dim,
+            ) || (r.has_focus() && ui.input(|i| i.key_pressed(Key::Escape)))
+            {
+                self.find_open = false;
+                out.actions.push(Action::FindClose);
+            }
+        });
+    }
+
+    // ---- Content & Native Pages -----------------------------------------------------
+
+    /// Nuova scheda nativa (nessuna WebView): vedi `crate::newtab`.
+    fn newtab_page(
+        &mut self,
+        ui: &mut egui::Ui,
+        rect: Rect,
+        model: &Model,
+        c: &Colors,
+        out: &mut ShellOutput,
+    ) {
+        let tabs: Vec<(TabId, String, String)> = model
+            .tabs
+            .iter()
+            .map(|t| (t.id, t.title.clone(), t.url.clone()))
+            .collect();
+        let live: &[String] = if !self.live_for.is_empty() {
+            &self.live
+        } else {
+            &[]
+        };
+        let input = crate::newtab::HomeInput {
+            st: &self.settings.st,
+            tz_offset_min: self.data.tz_offset_min,
+            blocked: self.blocked_total,
+            tabs: model.tabs.len(),
+            saved_mb: self.res.saved_mb,
+            sources: crate::suggest::Sources {
+                tabs: &tabs,
+                bookmarks: &self.data.bookmarks,
+                history: &self.data.history,
+                live,
+                engine: &self.settings.st.search_engine,
+                engine_custom: &self.settings.st.search_custom,
+            },
+            blank: model.ui_cfg.newtab_blank,
+        };
+        let r = self.home.show(ui, rect, &input, c, &mut out.actions);
+        self.home_covering = r.covering;
+    }
+
+    /// Dropdown dei suggerimenti della barra indirizzi. Restituisce true se e' visibile.
+    fn omnibox_dropdown(&mut self, ui: &mut egui::Ui, c: &Colors, out: &mut ShellOutput) -> bool {
+        if !self.sugg.open || self.sugs.is_empty() {
+            return false;
+        }
+        let (rect, picked) = crate::suggest::draw(
+            ui.ctx(),
+            ui.scope_id().with("url_suggestions"),
+            c,
+            self.omnibox_rect,
+            &self.sugs,
+            self.sugg.selected,
+        );
+        self.sugg.rect = rect;
+        if let Some(p) = picked {
+            let alt = ui.input(|i| i.modifiers.alt || i.modifiers.command);
+            if let Some(s) = self.sugs.get(p.index).cloned() {
+                self.apply_suggestion(s, alt, out);
+            }
+            self.sugg.close();
+            self.url_editing = false;
+            self.last_synced = (0, String::new());
+        }
+        true
+    }
+
+    fn apply_suggestion(&mut self, s: crate::suggest::Sug, new_tab: bool, out: &mut ShellOutput) {
+        if let crate::suggest::SugKind::Tab(tab) = s.kind
+            && !new_tab
+        {
+            out.actions.push(Action::Activate(tab));
+        } else {
+            out.actions.push(Action::Navigate {
+                input: s.target,
+                new_tab,
+                split: false,
+            });
+        }
+    }
+
+    fn palette_ui(&mut self, ui: &mut egui::Ui, model: &Model, c: &Colors, out: &mut ShellOutput) {
+        let results = palette::results(model, &self.palette.query);
+        if !results.is_empty() {
+            self.palette.selected = self.palette.selected.min(results.len() - 1);
+        }
+        let (down, up, enter, mods) = ui.input(|i| {
+            (
+                i.key_pressed(Key::ArrowDown),
+                i.key_pressed(Key::ArrowUp),
+                i.key_pressed(Key::Enter),
+                i.modifiers,
+            )
+        });
+        if down && self.palette.selected + 1 < results.len() {
+            self.palette.selected += 1;
+        }
+        if up && self.palette.selected > 0 {
+            self.palette.selected -= 1;
+        }
+        let mut chosen: Option<usize> = None;
+        let width = 580.0_f32.min(ui.ctx().content_rect().width() - 32.0);
+        egui::Window::new("palette")
+            .title_bar(false)
+            .resizable(false)
+            .collapsible(false)
+            .anchor(Align2::CENTER_TOP, Vec2::new(0.0, 82.0))
+            .default_width(width)
+            .frame(
+                egui::Frame::popup(ui.style())
+                    .fill(c.surface)
+                    .stroke(Stroke::new(1.2, c.accent.gamma_multiply(0.75)))
+                    .corner_radius(CornerRadius::same(R))
+                    .inner_margin(egui::Margin::same(14)),
+            )
+            .show(ui.ctx(), |ui| {
+                ui.horizontal(|ui| {
+                    let (ir, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+                    icons::search(ui.painter(), ir, c.accent);
+                    let r = ui.add(
+                        egui::TextEdit::singleline(&mut self.palette.query)
+                            .frame(egui::Frame::NONE)
+                            .font(FontId::proportional(15.0))
+                            .hint_text("Schede, comandi, ricerca")
+                            .desired_width(width - 60.0),
+                    );
+                    if self.palette.just_opened {
+                        r.request_focus();
+                        self.palette.just_opened = false;
+                    }
+                    if r.changed() {
+                        self.palette.selected = 0;
+                    }
+                });
+                ui.add_space(4.0);
+                ui.separator();
+                ui.add_space(4.0);
+                for (i, item) in results.iter().enumerate() {
+                    let sel = i == self.palette.selected;
+                    let (rect, resp) =
+                        ui.allocate_exact_size(Vec2::new(width - 28.0, 30.0), Sense::click());
+                    crate::a11y::choice(&resp, &item.label, sel);
+                    if sel || resp.hovered() {
+                        ui.painter().rect_filled(
+                            rect,
+                            CornerRadius::same(R),
+                            if sel {
+                                c.accent.gamma_multiply(0.22)
+                            } else {
+                                c.surface_hover
+                            },
+                        );
+                    }
+                    let p = ui.painter();
+                    let g = p.layout_no_wrap(
+                        item.label.clone(),
+                        FontId::proportional(13.2),
+                        if sel { c.accent } else { c.text },
+                    );
+                    p.with_clip_rect(rect.shrink2(Vec2::new(8.0, 0.0))).galley(
+                        pos2(rect.left() + 10.0, rect.center().y - g.size().y / 2.0),
+                        g,
+                        c.text,
+                    );
+                    let hint: String = item.hint.chars().take(30).collect();
+                    if !hint.is_empty() {
+                        p.text(
+                            pos2(rect.right() - 10.0, rect.center().y),
+                            Align2::RIGHT_CENTER,
+                            hint,
+                            FontId::proportional(11.2),
+                            c.text_dim,
+                        );
+                    }
+                    if resp.clicked() {
+                        chosen = Some(i);
+                    }
+                }
+            });
+        if enter && !results.is_empty() {
+            chosen = Some(self.palette.selected);
+        }
+        if let Some(i) = chosen {
+            let mut action = results[i].action.clone();
+            if let Action::Navigate { new_tab, split, .. } = &mut action {
+                *new_tab = mods.command;
+                *split = mods.shift;
+            }
+            self.palette.close();
+            out.actions.push(action);
+        }
+    }
+
+    fn notice_toast(&mut self, ui: &mut egui::Ui, c: &Colors) {
+        let Some(msg) = self.notice.clone() else {
+            return;
+        };
+        let mut dismiss = false;
+        egui::Area::new(ui.scope_id().with("notice_toast"))
+            .order(egui::Order::Foreground)
+            .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-16.0, -16.0))
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style())
+                    .fill(c.surface)
+                    .stroke(Stroke::new(1.0, c.accent.gamma_multiply(0.6)))
+                    .corner_radius(CornerRadius::same(R))
+                    .inner_margin(egui::Margin::symmetric(12, 8))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new(&msg).size(12.2).color(c.text));
+                            if icons::icon_button(
+                                ui,
+                                Vec2::splat(20.0),
+                                5,
+                                false,
+                                c.accent,
+                                c.surface_hover,
+                                "Chiudi notifica",
+                                |p, r, col| icons::close_x(p, r, col, 3.4),
+                                c.text_dim,
+                            ) {
+                                dismiss = true;
+                            }
+                        });
+                    });
+            });
+        if dismiss {
+            self.notice = None;
+        }
+    }
+
+    /// Popup aggiornamento (in alto a destra, sopra la pagina: l'area viene ritagliata dalla
+    /// WebView come per gli altri popup).
+    fn update_card(&mut self, ui: &mut egui::Ui, c: &Colors, actions: &mut Vec<Action>) {
+        use crate::widgets::{primary_button, secondary_button};
+        let Some(view) = self.update.clone() else {
+            return;
+        };
+        egui::Area::new(ui.scope_id().with("update_card"))
+            .order(egui::Order::Foreground)
+            .anchor(Align2::RIGHT_TOP, Vec2::new(-16.0, 92.0))
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style())
+                    .fill(c.surface)
+                    .stroke(Stroke::new(1.0, c.accent.gamma_multiply(0.6)))
+                    .corner_radius(CornerRadius::same(R + 3))
+                    .inner_margin(egui::Margin::same(14))
+                    .show(ui, |ui| {
+                        ui.set_width(300.0);
+                        ui.spacing_mut().item_spacing.y = 6.0;
+                        let title = |ui: &mut egui::Ui, t: &str| {
+                            ui.label(egui::RichText::new(t).size(13.5).strong().color(c.text));
+                        };
+                        let dim = |ui: &mut egui::Ui, t: &str| {
+                            ui.label(egui::RichText::new(t).size(12.0).color(c.text_dim));
+                        };
+                        match &view {
+                            UpdateView::Available { version, notes } => {
+                                title(ui, "Aggiornamento disponibile");
+                                dim(ui, &format!("Chrust {version} è pronto da installare."));
+                                if !notes.trim().is_empty() {
+                                    let short: String = notes.chars().take(220).collect();
+                                    ui.label(
+                                        egui::RichText::new(short.trim())
+                                            .size(11.5)
+                                            .color(c.text),
+                                    );
+                                }
+                                dim(
+                                    ui,
+                                    "Al termine Chrust si riavvia e riapre le schede dove le avevi lasciate.",
+                                );
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
+                                    if primary_button(ui, c, "Aggiorna ora").clicked() {
+                                        actions.push(Action::UpdateInstall);
+                                    }
+                                    if secondary_button(ui, c, "Più tardi").clicked() {
+                                        actions.push(Action::UpdateLater);
+                                    }
+                                });
+                            }
+                            UpdateView::Downloading {
+                                version,
+                                done,
+                                total,
+                            } => {
+                                title(ui, &format!("Download di Chrust {version}"));
+                                let frac = if *total > 0 {
+                                    (*done as f32 / *total as f32).clamp(0.0, 1.0)
+                                } else {
+                                    0.0
+                                };
+                                let mb = |b: u64| b as f64 / (1024.0 * 1024.0);
+                                let text = if *total > 0 {
+                                    format!(
+                                        "{:.1} / {:.1} MB  ({:.0}%)",
+                                        mb(*done),
+                                        mb(*total),
+                                        frac * 100.0
+                                    )
+                                } else {
+                                    format!("{:.1} MB", mb(*done))
+                                };
+                                ui.add(
+                                    egui::ProgressBar::new(frac)
+                                        .desired_width(300.0)
+                                        .desired_height(8.0)
+                                        .fill(c.accent)
+                                        .corner_radius(CornerRadius::same(4)),
+                                );
+                                dim(ui, &text);
+                                if secondary_button(ui, c, "Annulla").clicked() {
+                                    actions.push(Action::UpdateCancel);
+                                }
+                            }
+                            UpdateView::Restarting { version } => {
+                                title(ui, &format!("Installazione di Chrust {version}"));
+                                dim(ui, "Riavvio in corso: le schede verranno riaperte...");
+                            }
+                            UpdateView::Failed { message } => {
+                                title(ui, "Aggiornamento non riuscito");
+                                ui.label(egui::RichText::new(message).size(12.0).color(c.danger()));
+                                ui.horizontal(|ui| {
+                                    if primary_button(ui, c, "Riprova").clicked() {
+                                        actions.push(Action::UpdateInstall);
+                                    }
+                                    if secondary_button(ui, c, "Chiudi").clicked() {
+                                        actions.push(Action::UpdateLater);
+                                    }
+                                });
+                            }
+                        }
+                    });
+            });
+    }
+}
+
+/// Stato del popup di aggiornamento, impostato dall'app.
+#[derive(Debug, Clone, PartialEq)]
+pub enum UpdateView {
+    Available {
+        version: String,
+        notes: String,
+    },
+    Downloading {
+        version: String,
+        done: u64,
+        total: u64,
+    },
+    Restarting {
+        version: String,
+    },
+    Failed {
+        message: String,
+    },
+}
+
+/// Bordi e angoli di ridimensionamento per finestra senza barra del titolo di sistema.
+fn window_resize_grips(ctx: &egui::Context) {
+    use egui::{CursorIcon, ResizeDirection};
+    let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+    if is_max {
+        return;
+    }
+    let r = ctx.content_rect();
+    let Some(p) = ctx.input(|i| i.pointer.hover_pos()) else {
+        return;
+    };
+    let edge = 5.0;
+    let corner = 11.0;
+    // Evita conflitti col pulsante Chiudi in alto a destra (solo sui 3 px estremi del bordo).
+    let left_c = p.x - r.left() < corner;
+    let right_c = r.right() - p.x < corner;
+    let top_c = p.y - r.top() < corner;
+    let bot_c = r.bottom() - p.y < corner;
+    let left_e = p.x - r.left() < edge;
+    let right_e = r.right() - p.x < edge;
+    let top_e = p.y - r.top() < 4.0;
+    let bot_e = r.bottom() - p.y < edge;
+
+    let hit = if left_e && top_c || top_e && left_c {
+        Some((ResizeDirection::NorthWest, CursorIcon::ResizeNwSe))
+    } else if right_e && top_c || top_e && right_c {
+        Some((ResizeDirection::NorthEast, CursorIcon::ResizeNeSw))
+    } else if left_e && bot_c || bot_e && left_c {
+        Some((ResizeDirection::SouthWest, CursorIcon::ResizeNeSw))
+    } else if right_e && bot_c || bot_e && right_c {
+        Some((ResizeDirection::SouthEast, CursorIcon::ResizeNwSe))
+    } else if left_e {
+        Some((ResizeDirection::West, CursorIcon::ResizeHorizontal))
+    } else if right_e {
+        Some((ResizeDirection::East, CursorIcon::ResizeHorizontal))
+    } else if top_e {
+        Some((ResizeDirection::North, CursorIcon::ResizeVertical))
+    } else if bot_e {
+        Some((ResizeDirection::South, CursorIcon::ResizeVertical))
+    } else {
+        None
+    };
+
+    if let Some((dir, icon)) = hit {
+        ctx.set_cursor_icon(icon);
+        if ctx.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary)) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
+        }
+    }
+}
+
+fn close_on_outside_click(ui: &egui::Ui, popup: Rect, trigger: Rect, flag: &mut bool) {
+    if !*flag || popup == Rect::NOTHING {
+        return;
+    }
+    let clicked_pos: Option<Pos2> = ui.ctx().input(|i| {
+        if i.pointer.any_pressed() {
+            i.pointer.interact_pos()
+        } else {
+            None
+        }
+    });
+    if let Some(p) = clicked_pos
+        && !popup.contains(p)
+        && !trigger.contains(p)
+    {
+        *flag = false;
+    }
+}
+
+/// "This tab has crashed" page with a reload button (§3.12).
+fn crash_page(ui: &mut egui::Ui, rect: Rect, t: &TabModel, c: &Colors, out: &mut ShellOutput) {
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::top_down(egui::Align::Center)),
+    );
+    child.painter().rect_filled(rect, 0.0, c.bg);
+    child.add_space((rect.height() * 0.3).min(220.0));
+    child.label(
+        egui::RichText::new("Questa scheda si è arrestata")
+            .size(24.0)
+            .strong()
+            .color(c.text),
+    );
+    child.add_space(8.0);
+    child.label(egui::RichText::new(&t.url).color(c.text_dim));
+    child.add_space(16.0);
+    if child.button("Ricarica scheda").clicked() {
+        out.actions.push(Action::Recover(t.id));
+    }
+}
+
+fn host_letter(t: &TabModel) -> String {
+    if t.is_native() {
+        return "+".into();
+    }
+    let host = t.url.split("://").nth(1).unwrap_or(&t.url);
+    let host = host.trim_start_matches("www.");
+    match host.chars().next() {
+        Some(c) if c.is_alphabetic() => c.to_uppercase().to_string(),
+        Some(_) => "•".to_string(),
+        None => String::new(),
+    }
+}
+
+/// Splits `content` into two panes and the gap between them.
+pub fn split_rects(content: Rect, dir: SplitDir, ratio: f32) -> (Rect, Rect, Rect) {
+    match dir {
+        SplitDir::Vertical => {
+            let w1 = ((content.width() - SPLIT_GAP) * ratio).round();
+            let a = Rect::from_min_size(content.min, Vec2::new(w1, content.height()));
+            let gap = Rect::from_min_size(
+                pos2(a.right(), content.top()),
+                Vec2::new(SPLIT_GAP, content.height()),
+            );
+            let b = Rect::from_min_max(pos2(gap.right(), content.top()), content.max);
+            (a, b, gap)
+        }
+        SplitDir::Horizontal => {
+            let h1 = ((content.height() - SPLIT_GAP) * ratio).round();
+            let a = Rect::from_min_size(content.min, Vec2::new(content.width(), h1));
+            let gap = Rect::from_min_size(
+                pos2(content.left(), a.bottom()),
+                Vec2::new(content.width(), SPLIT_GAP),
+            );
+            let b = Rect::from_min_max(pos2(content.left(), gap.bottom()), content.max);
+            (a, b, gap)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_rects_tile_the_content() {
+        let content = Rect::from_min_size(pos2(0.0, 80.0), Vec2::new(1000.0, 600.0));
+        let (a, b, gap) = split_rects(content, SplitDir::Vertical, 0.5);
+        assert_eq!(a.left(), 0.0);
+        assert_eq!(a.right(), gap.left());
+        assert_eq!(gap.right(), b.left());
+        assert_eq!(b.right(), 1000.0);
+        let (a, b, gap) = split_rects(content, SplitDir::Horizontal, 0.25);
+        assert_eq!(a.bottom(), gap.top());
+        assert_eq!(gap.bottom(), b.top());
+        assert_eq!(b.bottom(), 680.0);
+    }
+}

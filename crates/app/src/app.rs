@@ -1,0 +1,2150 @@
+//! The browser application: glues model + shell (egui) + engine (WebView2) + resource manager.
+
+use crate::features::{BlockFilter, Features, host_of};
+use crate::resources::Resources;
+use crate::selftest::SelfTest;
+use adblock_ext::darkmode::{DarkMode, FORCE_DARK_SCRIPT};
+use common::paths::AppPaths;
+use crossbeam_channel::Receiver;
+use engine::{Engine, EngineEvent, PxRect, TabId, TabOptions};
+use resource_mgr::Clock;
+use resource_mgr::policy::{self, TabRun, TabSnapshot, Transition};
+use std::collections::HashMap;
+use ui::actions::{Action, ZoomOp};
+use ui::model::{Model, NEWTAB_URL, TabState};
+use ui::monitor::{ResRow, ResourceInfo};
+use ui::{Shell, ShellOutput};
+
+mod background;
+mod ext;
+mod gweb;
+mod update;
+
+struct PendingLogin {
+    url: String,
+    user: String,
+    pass: String,
+}
+
+fn is_secure_context(url: &str) -> bool {
+    url.starts_with("https://")
+        || ["http://localhost", "http://127.0.0.1", "http://[::1]"]
+            .iter()
+            .any(|p| {
+                let Some(rest) = url.strip_prefix(p) else {
+                    return false;
+                };
+                let rest = match rest.strip_prefix(':') {
+                    Some(port) => port.trim_start_matches(|c: char| c.is_ascii_digit()),
+                    None => rest,
+                };
+                rest.is_empty() || rest.starts_with(['/', '?', '#'])
+            })
+}
+
+/// Rettangoli (punti egui) di popup, menu, finestre e avvisi visibili sopra le pagine.
+fn overlay_rects(ctx: &egui::Context) -> Vec<egui::Rect> {
+    ctx.memory(|m| {
+        let mut v: Vec<egui::Rect> = m
+            .areas()
+            .visible_layer_ids()
+            .into_iter()
+            .filter(|l| l.order != egui::Order::Background)
+            .filter_map(|l| m.area_rect(l.id))
+            .filter(|r| r.is_positive())
+            .collect();
+        // ordine stabile: il confronto tra frame non deve vedere cambi fittizi
+        v.sort_by(|a, b| {
+            (a.min.x, a.min.y, a.max.x, a.max.y)
+                .partial_cmp(&(b.min.x, b.min.y, b.max.x, b.max.y))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        v
+    })
+}
+
+/// PC con al massimo questa RAM: Ultra-Risparmio attivato al primo avvio (profilo automatico).
+const LOW_RAM_GB: u64 = 8;
+
+/// Una sola volta per profilo: sui PC con poca RAM e profilo "auto" attiva l'Ultra-Risparmio.
+/// Restituisce true se le impostazioni sono cambiate (vanno salvate).
+fn apply_low_ram_default(st: &mut common::settings::Settings, ram_gb: u64) -> bool {
+    if st.low_ram_checked {
+        return false;
+    }
+    st.low_ram_checked = true;
+    if st.resource_profile == "auto" && ram_gb <= LOW_RAM_GB {
+        st.ultra_ram = true;
+    }
+    true
+}
+
+fn download_failure_text(reason: Option<&str>) -> String {
+    match reason {
+        Some(r) => format!("Download non riuscito: {r}"),
+        None => "Download non riuscito".to_string(),
+    }
+}
+
+/// Solo indirizzi web ripetibili (niente `blob:`/`data:`, legati alla pagina che li ha creati).
+fn can_retry_download(url: &str) -> bool {
+    (url.starts_with("https://") || url.starts_with("http://")) && url.len() <= 8192
+}
+
+/// `href` di un messaggio `loc`, accettato solo se mittente e destinazione hanno la stessa
+/// origine (schema + host + porta) dell'URL reale della WebView: `pushState` non puo' cambiare
+/// origine, quindi qualsiasi altro valore e' un tentativo di falsificare barra e lucchetto.
+fn validated_loc(real: &str, source: &str, href: &str) -> Option<String> {
+    let origin = vault::normalize_origin(real)?;
+    let same = |u: &str| vault::normalize_origin(u).as_deref() == Some(origin.as_str());
+    (same(source) && same(href) && href.len() <= 2048).then(|| href.to_string())
+}
+
+pub struct BrowserApp {
+    pub model: Model,
+    pub shell: Shell,
+    pub engine: Engine,
+    pub paths: AppPaths,
+    pub test: Option<SelfTest>,
+    pub res: Resources,
+    pub feat: Features,
+    cosmetic_done: HashMap<TabId, String>,
+    theme_mtime: Option<std::time::SystemTime>,
+    pub hwnd: Option<isize>,
+    pub home: String,
+    pub last_output: ShellOutput,
+    pub ppp: f32,
+    pub window_px: (u32, u32),
+    ext_urls: Receiver<String>,
+    session_dirty: bool,
+    /// Schede che hanno avviato i download in corso, per URL (in ordine di avvio).
+    dl_owner: HashMap<String, Vec<TabId>>,
+    /// Download eseguibili in attesa di conferma: id -> (URL, percorso proposto).
+    dl_confirm: HashMap<u64, (String, std::path::PathBuf)>,
+    /// Fini "interrotte" attese per download annullati dall'utente (gia' registrati).
+    dl_suppress: HashMap<String, u32>,
+    pub lib: crate::library::Library,
+    password_tabs: std::collections::HashSet<TabId>,
+    pending_login: Option<PendingLogin>,
+    fill_key: Option<(TabId, String, bool, bool, usize)>,
+    ctx: egui::Context,
+    last_title: String,
+    cloud: crate::cloud::Cloud,
+    sync_enabled: bool,
+    last_sync: std::time::Instant,
+    was_minimized: bool,
+    consent_tab: Option<TabId>,
+    dark_title: Option<bool>,
+    sent_fullscreen: bool,
+    child_focused: bool,
+    /// Aree egui sopra le pagine (punti) all'ultimo frame: buchi nelle WebView.
+    pub(crate) overlay_holes: Vec<egui::Rect>,
+    ext: ext::ExtState,
+    gweb: gweb::WebState,
+    bg: background::BgState,
+    /// Controllo/download aggiornamenti da GitHub.
+    pub updater: crate::updater::Updater,
+    pub(crate) upd: update::UpdateState,
+}
+
+fn download_dir() -> std::path::PathBuf {
+    directories::UserDirs::new()
+        .and_then(|d| d.download_dir().map(|p| p.to_path_buf()))
+        .unwrap_or_else(std::env::temp_dir)
+}
+
+impl BrowserApp {
+    pub fn new(
+        ctx: &egui::Context,
+        paths: AppPaths,
+        urls: Receiver<String>,
+        test: Option<SelfTest>,
+        initial_url: Option<String>,
+    ) -> Self {
+        crate::winstyle::install_fonts(ctx);
+        let wake_ctx = ctx.clone();
+        let mut feat = Features::load(&paths);
+        let dl = if test.is_some() {
+            // il selftest non scrive mai nella cartella Download dell'utente
+            let d = paths.root().join("downloads");
+            let _ = std::fs::create_dir_all(&d);
+            d
+        } else if feat.settings.download_dir.is_empty() {
+            download_dir()
+        } else {
+            std::path::PathBuf::from(&feat.settings.download_dir)
+        };
+        let mut engine = Engine::new(paths.profile_dir("Personale"), dl, move || {
+            wake_ctx.request_repaint()
+        });
+        let wake_ctx = ctx.clone();
+        feat.start_adblock_worker(&paths, move || wake_ctx.request_repaint());
+        engine.set_filter(std::sync::Arc::new(BlockFilter(feat.adblock.clone())));
+        engine.set_extra_scripts(feat.extra_scripts(&paths));
+        let wake_ctx = ctx.clone();
+        let res = Resources::new(move || wake_ctx.request_repaint());
+        if test.is_none() && apply_low_ram_default(&mut feat.settings, res.ram_gb) {
+            feat.save();
+        }
+        // il selftest scarica senza finestre modali
+        engine.set_ask_download_path(feat.settings.ask_download_path && test.is_none());
+        engine.set_ram_policy(engine::RamPolicy {
+            ultra: feat.settings.ultra_ram || feat.settings.resource_profile == "eco",
+            gpu: feat.settings.hw_accel,
+            // il selftest riproduce un audio fixture senza clic
+            autoplay: feat.settings.autoplay_media || test.is_some(),
+        });
+        ctx.set_zoom_factor(f32::from(feat.settings.ui_scale.clamp(85, 125)) / 100.0);
+        let wake_ctx = ctx.clone();
+        let (lib, lib_warning) =
+            crate::library::Library::new(&paths, "eco", move || wake_ctx.request_repaint());
+        let cloud_ctx = ctx.clone();
+        let cloud = crate::cloud::Cloud::start(
+            lib.storage.clone(),
+            paths.root().to_path_buf(),
+            move || cloud_ctx.request_repaint(),
+            test.as_ref().and_then(|t| t.google_base()),
+        );
+        let mut model = Model::new();
+        model.workspaces = feat.settings.workspaces.clone();
+        model.active_ws = feat.settings.active_workspace.clone();
+        model.theme = match feat.settings.theme.as_str() {
+            "light" => ui::ThemeMode::Light,
+            "dark" => ui::ThemeMode::Dark,
+            _ => ui::ThemeMode::System,
+        };
+        // Default stile Chrome (schede orizzontali in cima); "sidebar" attiva la sidebar verticale.
+        model.layout = if feat.settings.tab_layout == "sidebar" {
+            ui::TabLayout::Vertical
+        } else {
+            ui::TabLayout::Horizontal
+        };
+        model.bookmarks_bar = feat.settings.show_bookmarks_bar;
+        model.system_accent = crate::winstyle::system_accent();
+        model.ui_cfg = ui::model::UiConfig {
+            density: match feat.settings.ui_density.as_str() {
+                "compact" => ui::model::UiDensity::Compact,
+                "comfortable" => ui::model::UiDensity::Comfortable,
+                "normal" => ui::model::UiDensity::Normal,
+                _ => ui::model::UiDensity::Compact,
+            },
+            corner_radius: feat.settings.corner_radius.min(16),
+            show_home_button: feat.settings.show_home_button,
+            show_ram_badge: feat.settings.show_ram_badge,
+            newtab_blank: feat.settings.newtab_blank,
+        };
+        let wake_ctx = ctx.clone();
+        let updater = crate::updater::Updater::new(
+            move || wake_ctx.request_repaint(),
+            feat.settings.auto_update && test.is_none(),
+            test.is_none(),
+        );
+        let mut app = Self {
+            model,
+            shell: Shell::new(),
+            engine,
+            paths,
+            test,
+            res,
+            feat,
+            cosmetic_done: HashMap::new(),
+            theme_mtime: None,
+            hwnd: None,
+            home: NEWTAB_URL.to_string(),
+            last_output: ShellOutput::default(),
+            ppp: 1.0,
+            window_px: (0, 0),
+            ext_urls: urls,
+            session_dirty: false,
+            dl_owner: HashMap::new(),
+            dl_confirm: HashMap::new(),
+            dl_suppress: HashMap::new(),
+            lib,
+            password_tabs: std::collections::HashSet::new(),
+            pending_login: None,
+            fill_key: None,
+            ctx: ctx.clone(),
+            last_title: String::new(),
+            cloud,
+            sync_enabled: false,
+            last_sync: std::time::Instant::now(),
+            was_minimized: false,
+            consent_tab: None,
+            dark_title: None,
+            sent_fullscreen: false,
+            child_focused: false,
+            overlay_holes: Vec::new(),
+            ext: ext::ExtState::new(),
+            gweb: gweb::WebState {
+                probe_due: true,
+                ..Default::default()
+            },
+            bg: background::BgState::default(),
+            updater,
+            upd: update::UpdateState::default(),
+        };
+        app.init_background();
+        app.shell.onboarding.open = !app.feat.settings.onboarded && app.test.is_none();
+        app.cloud
+            .send(crate::cloud::Cmd::Tz(crate::cloud::tz_offset_minutes()));
+        app.cloud
+            .send(crate::cloud::Cmd::SetWorkspace(app.model.active_ws.clone()));
+        app.poll_theme_file();
+        if let Some(w) = lib_warning {
+            app.shell.notice = Some(w);
+        }
+        if let Some(e) = app.feat.settings_error.take() {
+            app.shell.notice = Some(format!("settings.toml non valido (uso i default): {e}"));
+        }
+        app.apply_resource_settings();
+        crate::library::set_auto_lock_minutes(app.feat.settings.vault_lock_minutes);
+        if app.test.is_none() && app.feat.settings.startup == "restore" {
+            app.restore_session();
+        }
+        if let Some(u) = initial_url {
+            app.open_url(&u, false);
+        } else if app.test.is_none() && app.feat.settings.startup == "url" {
+            let u = app.feat.settings.startup_url.clone();
+            if !u.trim().is_empty() {
+                app.open_url(&ui::omnibox::resolve(&u), false);
+            }
+        }
+        if app.model.tabs.is_empty() {
+            app.model.open(NEWTAB_URL, false);
+        }
+        app
+    }
+
+    pub fn password_tab(&self, id: TabId) -> bool {
+        self.password_tabs.contains(&id)
+    }
+
+    pub fn shell_fill_options(&self) -> Vec<(String, String)> {
+        self.shell.fill_options.clone()
+    }
+
+    pub fn shell_top_sites_len_is_zero(&self) -> bool {
+        self.shell.top_sites.is_empty()
+    }
+
+    fn update_fill_options(&mut self) {
+        let Some(t) = self.model.active_tab() else {
+            return;
+        };
+        let key = (
+            t.id,
+            t.url.clone(),
+            self.password_tabs.contains(&t.id),
+            self.lib.vault_unlocked(),
+            self.lib.data.vault_items.len(),
+        );
+        if self.fill_key.as_ref() == Some(&key) {
+            return;
+        }
+        self.shell.fill_options = if key.2 && key.3 && is_secure_context(&key.1) {
+            self.lib.vault_matches(&key.1)
+        } else {
+            Vec::new()
+        };
+        self.fill_key = Some(key);
+    }
+
+    // ---- session ---------------------------------------------------------------------
+
+    fn session_path(&self) -> std::path::PathBuf {
+        self.paths.root().join("session.json")
+    }
+
+    /// Restores tabs; only the active one gets a WebView (the others stay "hibernated": 0 MB).
+    fn restore_session(&mut self) {
+        let Ok(text) = std::fs::read_to_string(self.session_path()) else {
+            return;
+        };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+            tracing::warn!("session.json unreadable, ignoring");
+            return;
+        };
+        let Some(map) = v["ws"].as_object() else {
+            return;
+        };
+        for (ws, entry) in map {
+            if !self.model.workspaces.iter().any(|w| &w.id == ws) {
+                continue;
+            }
+            let Some(tabs) = entry["tabs"].as_array() else {
+                continue;
+            };
+            let active = entry["active"].as_u64().unwrap_or(0) as usize;
+            let is_active_ws = *ws == self.model.active_ws;
+            let mut ids = Vec::new();
+            for t in tabs {
+                let url = t["url"].as_str().unwrap_or(NEWTAB_URL);
+                let id = if is_active_ws {
+                    self.model.open(url, true)
+                } else {
+                    self.model.open_parked(ws, url).id
+                };
+                let m = if is_active_ws {
+                    self.model.tab_mut(id)
+                } else {
+                    self.model
+                        .parked
+                        .get_mut(ws)
+                        .and_then(|p| p.tabs.iter_mut().find(|t| t.id == id))
+                };
+                if let Some(m) = m {
+                    m.title = t["title"].as_str().unwrap_or("").to_string();
+                    m.custom_title = t["custom_title"].as_str().unwrap_or("").to_string();
+                    m.pinned = t["pinned"].as_bool().unwrap_or(false);
+                    m.group = t["group"].as_str().unwrap_or("").to_string();
+                    m.scroll = (
+                        t["scroll_x"].as_f64().unwrap_or(0.0),
+                        t["scroll_y"].as_f64().unwrap_or(0.0),
+                    );
+                    if !m.is_native() {
+                        m.state = TabState::Hibernated;
+                    }
+                }
+                ids.push(id);
+            }
+            if let Some(id) = ids.get(active).copied() {
+                if is_active_ws {
+                    self.model.active = id;
+                } else if let Some(p) = self.model.parked.get_mut(ws) {
+                    p.active = id;
+                }
+            }
+        }
+    }
+
+    fn tabs_json(tabs: &[ui::model::TabModel], active: TabId) -> serde_json::Value {
+        let list: Vec<_> = tabs
+            .iter()
+            .map(|t| {
+                serde_json::json!({
+                    "url": t.url, "title": t.title, "custom_title": t.custom_title,
+                    "pinned": t.pinned, "group": t.group,
+                    "scroll_x": t.scroll.0, "scroll_y": t.scroll.1,
+                })
+            })
+            .collect();
+        let idx = tabs.iter().position(|t| t.id == active).unwrap_or(0);
+        serde_json::json!({"active": idx, "tabs": list})
+    }
+
+    pub fn save_session(&self) {
+        let mut ws = serde_json::Map::new();
+        for (id, p) in &self.model.parked {
+            ws.insert(id.clone(), Self::tabs_json(&p.tabs, p.active));
+        }
+        ws.insert(
+            self.model.active_ws.clone(),
+            Self::tabs_json(&self.model.tabs, self.model.active),
+        );
+        let doc = serde_json::json!({"version": 2, "active_ws": self.model.active_ws, "ws": ws});
+        if let Err(e) =
+            common::fsutil::write_atomic(&self.session_path(), doc.to_string().as_bytes())
+        {
+            tracing::warn!("cannot save session: {e}");
+        }
+    }
+
+    // ---- helpers ---------------------------------------------------------------------
+
+    pub fn open_url(&mut self, url: &str, background: bool) -> TabId {
+        self.session_dirty = true;
+        self.model.open(url, background)
+    }
+
+    fn px(&self, r: egui::Rect) -> PxRect {
+        PxRect {
+            x: (r.min.x * self.ppp).round() as i32,
+            y: (r.min.y * self.ppp).round() as i32,
+            w: (r.width() * self.ppp).round().max(1.0) as u32,
+            h: (r.height() * self.ppp).round().max(1.0) as u32,
+        }
+    }
+
+    fn focused_tab(&self) -> TabId {
+        match self.model.split {
+            Some(s) if s.focus_second => s.other,
+            _ => self.model.active,
+        }
+    }
+
+    // ---- events from WebViews --------------------------------------------------------
+
+    fn apply_engine_events(&mut self) {
+        for ev in self.engine.drain_events() {
+            match ev {
+                EngineEvent::Navigated { tab, url } => {
+                    if let Some(t) = self.model.tab_mut(tab)
+                        && !url.is_empty()
+                        && !url.starts_with("about:blank")
+                    {
+                        self.lib.record_visit(&url, &t.title);
+                        t.push_nav(&url);
+                        t.url = url;
+                        self.session_dirty = true;
+                    }
+                }
+                EngineEvent::Title { tab, title } => {
+                    if let Some(t) = self.model.tab_mut(tab) {
+                        self.lib.record_title(&t.url, &title);
+                        t.title = title.clone();
+                        self.session_dirty = true;
+                    }
+                    self.on_gmail_title(tab, &title);
+                }
+                EngineEvent::Loading { tab, loading } => {
+                    if let Some(t) = self.model.tab_mut(tab) {
+                        t.loading = loading;
+                        if loading {
+                            t.blocked = 0;
+                            self.engine.reset_blocked(tab);
+                        }
+                    }
+                    if loading {
+                        self.cosmetic_done.remove(&tab);
+                    } else if self
+                        .model
+                        .tab(tab)
+                        .is_some_and(|t| gweb::is_google_url(&t.url))
+                    {
+                        // login/logout Google nel browser: ricontrolla i cookie di sessione
+                        self.probe_google_web();
+                    }
+                    if !loading && let Some((x, y)) = self.res.pending_scroll.remove(&tab) {
+                        let _ = self.engine.eval(tab, &format!("window.scrollTo({x},{y})"));
+                    }
+                }
+                EngineEvent::NewTab { url, .. } => {
+                    if url.starts_with("http://") || url.starts_with("https://") {
+                        self.open_url(&url, false);
+                    }
+                }
+                EngineEvent::Ipc { tab, msg, source } => self.apply_ipc(tab, &msg, &source),
+                EngineEvent::Blocked { tab, count } => {
+                    if let Some(t) = self.model.tab_mut(tab) {
+                        t.blocked = count;
+                    }
+                }
+                EngineEvent::Eval { tab, tag, json } => {
+                    self.res.evals.push((tab, tag, json));
+                }
+                EngineEvent::Key { key, .. } => {
+                    let m = key.mods;
+                    if let Some(a) = self.shell.handle_page_key(key.vk, m.ctrl, m.shift, m.alt) {
+                        self.apply(a);
+                    }
+                }
+                EngineEvent::Audio { tab, playing } => {
+                    if let Some(t) = self.model.tab_mut(tab) {
+                        t.audio = playing;
+                    }
+                }
+                EngineEvent::State { tab, json } => {
+                    if self.res.pending_hibernate.remove(&tab) {
+                        self.finalize_hibernate(tab, &json);
+                    } else {
+                        self.res.last_state.insert(tab, json);
+                    }
+                }
+                EngineEvent::Crashed { tab, kind } => {
+                    tracing::warn!("tab {tab} crashed (kind {kind})");
+                    self.engine.close_tab(tab);
+                    if let Some(t) = self.model.tab_mut(tab) {
+                        t.crashed = true;
+                        t.loading = false;
+                    }
+                }
+                EngineEvent::FullScreen { on, .. } => self.shell.fullscreen = on,
+                EngineEvent::GoogleSession { profile, signed_in } => {
+                    self.on_google_session(&profile, signed_in);
+                }
+                EngineEvent::WebNotification {
+                    tab,
+                    origin,
+                    title,
+                    body,
+                } => self.on_web_notification(tab, &origin, &title, &body),
+                EngineEvent::NotificationPermission { tab, origin } => {
+                    // un'altra richiesta ancora aperta viene chiusa (negata senza salvare)
+                    if let Some((old, _)) = self.shell.permission_prompt.take()
+                        && old != tab
+                    {
+                        self.engine.answer_notification_permission(old, None);
+                    }
+                    self.shell.permission_prompt = Some((tab, host_of(&origin)));
+                }
+                EngineEvent::DownloadStarted { tab, url, path } => {
+                    if let Some(t) = self.model.tab_mut(tab) {
+                        t.downloads += 1;
+                    }
+                    self.lib.download_started(&url, &path.display().to_string());
+                    self.dl_owner.entry(url).or_default().push(tab);
+                    self.shell.notice = Some(format!("Download: {}", path.display()));
+                }
+                EngineEvent::DownloadConfirm {
+                    id,
+                    url,
+                    name,
+                    path,
+                    ..
+                } => {
+                    self.dl_confirm.insert(id, (url, path));
+                    self.shell.download_prompts.push((id, name));
+                    self.shell.notice = Some("Download sospeso: conferma richiesta".into());
+                }
+                EngineEvent::DownloadSaveAs { id, url, path, .. } => {
+                    self.save_download_as(id, url, &path);
+                }
+                EngineEvent::DownloadFinished { url, path, success } => {
+                    // fine di un download gia' annullato dall'utente: gia' registrato
+                    if !success && let Some(n) = self.dl_suppress.get_mut(&url) {
+                        *n -= 1;
+                        if *n == 0 {
+                            self.dl_suppress.remove(&url);
+                        }
+                        continue;
+                    }
+                    let reason = self.engine.take_download_reason(&url);
+                    self.lib.download_finished(
+                        &url,
+                        success,
+                        path.as_ref().map(|p| p.display().to_string()).as_deref(),
+                    );
+                    self.release_download_owner(&url);
+                    self.engine.prune_downloads();
+                    self.shell.notice = Some(if success {
+                        format!(
+                            "Download completato: {}",
+                            path.map(|p| p.display().to_string()).unwrap_or_default()
+                        )
+                    } else {
+                        download_failure_text(reason)
+                    });
+                }
+            }
+        }
+    }
+
+    /// Toglie un download in corso dal contatore della scheda che lo ha avviato.
+    fn release_download_owner(&mut self, url: &str) {
+        let Some(list) = self.dl_owner.get_mut(url) else {
+            return;
+        };
+        let tab = (!list.is_empty()).then(|| list.remove(0));
+        if list.is_empty() {
+            self.dl_owner.remove(url);
+        }
+        if let Some(tab) = tab
+            && let Some(t) = self.model.tab_mut(tab)
+        {
+            t.downloads = t.downloads.saturating_sub(1);
+        }
+    }
+
+    /// Risposta alla conferma di un download eseguibile.
+    fn answer_download(&mut self, id: u64, allow: bool) {
+        let pending = self.dl_confirm.remove(&id);
+        if allow
+            && self.feat.settings.ask_download_path
+            && let Some((url, path)) = pending
+        {
+            // confermato: come per gli altri file, si sceglie dove salvarlo
+            self.save_download_as(id, url, &path);
+            return;
+        }
+        let live = self.engine.answer_download(id, allow);
+        self.engine.prune_downloads();
+        if allow {
+            self.shell.notice = Some(if live {
+                "Download avviato".into()
+            } else {
+                "Download non piu' disponibile".into()
+            });
+            return;
+        }
+        if let Some((url, _)) = pending {
+            self.download_cancelled_by_user(url);
+        }
+        self.shell.notice = Some("Download annullato".into());
+    }
+
+    /// Download annullato prima di iniziare: riga "annullato" e contatore della scheda.
+    fn download_cancelled_by_user(&mut self, url: String) {
+        self.lib.download_cancelled(&url);
+        self.release_download_owner(&url);
+        // WebView2 puo' segnalare in seguito la fine (interrotta) dello stesso download
+        *self.dl_suppress.entry(url).or_insert(0) += 1;
+    }
+
+    /// "Salva con nome" di Windows per un download sospeso: salva dove sceglie l'utente,
+    /// oppure annulla se la finestra viene chiusa.
+    fn save_download_as(&mut self, id: u64, url: String, proposed: &std::path::Path) {
+        let hwnd = self.hwnd.unwrap_or(0);
+        let choice = crate::dialogs::save_file(hwnd, "Salva con nome", proposed);
+        let live = self.engine.answer_download_to(id, choice.as_deref());
+        self.engine.prune_downloads();
+        crate::dialogs::focus_parent(hwnd);
+        match choice {
+            Some(p) if live => {
+                if p != proposed {
+                    self.lib
+                        .download_moved(&proposed.display().to_string(), &p.display().to_string());
+                }
+                self.shell.notice = Some(format!("Download: {}", p.display()));
+            }
+            Some(_) => self.shell.notice = Some("Download non piu' disponibile".into()),
+            None => {
+                if live {
+                    self.download_cancelled_by_user(url);
+                }
+                self.shell.notice = Some("Download annullato".into());
+            }
+        }
+    }
+
+    /// URL top-level reale della WebView, solo se il messaggio arriva dallo stesso frame.
+    fn trusted_top_url(&self, tab: TabId, source: &str) -> Option<String> {
+        let top = self.engine.url(tab).ok()?;
+        let origin = vault::normalize_origin(&top)?;
+        (vault::normalize_origin(source).as_deref() == Some(origin.as_str())).then_some(top)
+    }
+
+    fn apply_ipc(&mut self, tab: TabId, msg: &str, source: &str) {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(msg) else {
+            return;
+        };
+        // stato "modulo modificato"/"camera-microfono" solo dal documento attuale della scheda:
+        // un messaggio tardivo della pagina precedente non deve proteggere la nuova
+        let same_doc = matches!(v["t"].as_str(), Some("dirty" | "media"))
+            && self.trusted_top_url(tab, source).is_some();
+        let Some(t) = self.model.tab_mut(tab) else {
+            return;
+        };
+        match v["t"].as_str() {
+            Some("loc") => {
+                // L'URL mostrato (barra, lucchetto) non puo' uscire dall'origine reale della WebView.
+                let real = self.engine.url(tab).unwrap_or_default();
+                if let Some(h) = v["href"]
+                    .as_str()
+                    .and_then(|h| validated_loc(&real, source, h))
+                {
+                    t.url = h;
+                    let url = t.url.clone();
+                    if self.cosmetic_done.get(&tab) != Some(&url) {
+                        self.cosmetic_done.insert(tab, url.clone());
+                        if let Some(js) = self.feat.cosmetic_js(&url) {
+                            let _ = self.engine.eval(tab, &js);
+                        }
+                    }
+                }
+                if let Some(title) = v["title"].as_str()
+                    && !title.is_empty()
+                {
+                    t.title = title.chars().take(256).collect();
+                }
+            }
+            Some("cls") => {
+                let url = t.url.clone();
+                let list = |k: &str| -> Vec<String> {
+                    v[k].as_array()
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|x| x.as_str())
+                                .take(4000)
+                                .map(|s| s.to_string())
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                };
+                let sel = self
+                    .feat
+                    .adblock
+                    .generic_selectors(&url, &list("classes"), &list("ids"));
+                if !sel.is_empty() {
+                    let css: String = sel
+                        .iter()
+                        .map(|s| format!("{s}{{display:none!important}}\n"))
+                        .collect();
+                    let js = format!(
+                        "(function(){{var s=document.createElement('style');s.setAttribute('data-chrust','generic');s.textContent={};(document.head||document.documentElement).appendChild(s)}})();",
+                        adblock_ext::userscript::json_string(&css)
+                    );
+                    let _ = self.engine.eval(tab, &js);
+                }
+            }
+            Some("gacct") => {
+                let mut name = v["name"].as_str().unwrap_or("").to_string();
+                let mut email = v["email"].as_str().unwrap_or("").to_string();
+                if email.is_empty()
+                    && let Some((n, e)) = v["label"].as_str().and_then(gweb::parse_aria_label)
+                {
+                    (name, email) = (n, e);
+                }
+                self.on_google_account(tab, &name, &email, source);
+            }
+            Some("gmail") => {
+                let unread = v["unread"].as_u64().unwrap_or(0).min(999_999) as u32;
+                let items = v["items"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .map(|e| {
+                                (
+                                    e["f"].as_str().unwrap_or("").to_string(),
+                                    e["s"].as_str().unwrap_or("").to_string(),
+                                )
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                self.on_gmail_feed(tab, unread, items, source);
+            }
+            Some("dirty") if same_doc => t.dirty = v["v"].as_bool().unwrap_or(false),
+            Some("media") if same_doc => t.media_capture = v["v"].as_bool().unwrap_or(false),
+            Some("pw") => {
+                if self.trusted_top_url(tab, source).is_none() {
+                    return;
+                }
+                if v["v"].as_bool().unwrap_or(false) {
+                    self.password_tabs.insert(tab);
+                } else {
+                    self.password_tabs.remove(&tab);
+                }
+            }
+            Some("login") => {
+                let Some(url) = self.trusted_top_url(tab, source) else {
+                    return;
+                };
+                if !is_secure_context(&url) {
+                    return;
+                }
+                let user: String = v["user"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .chars()
+                    .take(256)
+                    .collect();
+                let pass: String = v["pass"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .chars()
+                    .take(512)
+                    .collect();
+                if pass.is_empty()
+                    || !self.lib.vault_unlocked()
+                    || self.lib.vault_has_login(&url, &user, &pass)
+                {
+                    if !self.lib.vault_unlocked() && !pass.is_empty() {
+                        self.shell.notice =
+                            Some("Archivio password bloccato: credenziali non salvate".into());
+                    }
+                    return;
+                }
+                self.shell.login_prompt = Some(format!(
+                    "Salvare la password{} per {}?",
+                    if user.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" di {user}")
+                    },
+                    host_of(&url)
+                ));
+                if !self.feat.settings.vault_save_prompt {
+                    return;
+                }
+                self.pending_login = Some(PendingLogin { url, user, pass });
+            }
+            _ => {}
+        }
+    }
+
+    // ---- resource management (§5.5) --------------------------------------------------
+
+    fn visible_ids(&self) -> Vec<TabId> {
+        self.last_output.panes.iter().map(|(id, _)| *id).collect()
+    }
+
+    /// Estimated RAM of one live tab: WebView2 total split among the live WebViews.
+    pub fn est_tab_mb(&self) -> f64 {
+        let live = self.engine.tab_count().max(1) as f64;
+        ((self.res.latest.tree_mb - self.res.latest.shell_mb) / live).max(0.0)
+    }
+
+    pub fn snapshots(&self) -> Vec<TabSnapshot> {
+        let visible = self.visible_ids();
+        self.model
+            .tabs
+            .iter()
+            .map(|t| TabSnapshot {
+                id: t.id,
+                url: t.url.clone(),
+                run: match t.state {
+                    TabState::Active => TabRun::Active,
+                    TabState::Frozen => TabRun::Frozen,
+                    TabState::Hibernated => TabRun::Hibernated,
+                },
+                visible: visible.contains(&t.id),
+                pinned: t.pinned,
+                last_used_ms: t.last_used_ms,
+                audio_playing: t.audio,
+                media_capture: t.media_capture,
+                dirty: t.dirty,
+                downloading: t.downloads > 0,
+                native_page: t.is_native() || t.crashed,
+            })
+            .collect()
+    }
+
+    /// Applies idle thresholds, RAM cap and memory-pressure rules (§5.5.2).
+    pub fn run_policy(&mut self) {
+        let now = self.res.clock.now_ms();
+        let snaps = self.snapshots();
+        let cfg = &self.res.cfg;
+        let mut plan: Vec<(TabId, Transition)> = policy::plan_idle(&snaps, now, cfg);
+        let per_tab = self.est_tab_mb();
+        let mut freed = 0usize;
+        for id in policy::plan_ram_cap(&snaps, self.res.latest.tree_mb, per_tab, cfg) {
+            plan.push((id, Transition::Hibernate));
+            freed += 1;
+        }
+        let free_pct = if self.res.got_snapshot {
+            self.res.latest.free_pct
+        } else {
+            100.0
+        };
+        for id in policy::plan_pressure(&snaps, free_pct, now, cfg) {
+            plan.push((id, Transition::Hibernate));
+        }
+        if freed > 0 {
+            self.shell.notice = Some(format!("Liberati {:.0} MB", per_tab * freed as f64));
+        }
+        for (id, tr) in plan {
+            match tr {
+                Transition::Freeze => self.freeze_tab(id),
+                Transition::Hibernate => self.hibernate_tab(id),
+            }
+        }
+    }
+
+    pub fn freeze_tab(&mut self, id: TabId) {
+        let Some(t) = self.model.tab(id) else { return };
+        if t.state != TabState::Active
+            || !self.engine.has_tab(id)
+            || self.visible_ids().contains(&id)
+        {
+            return;
+        }
+        match self.engine.freeze(id) {
+            Ok(()) => {
+                if let Some(t) = self.model.tab_mut(id) {
+                    t.state = TabState::Frozen;
+                }
+            }
+            Err(e) => tracing::warn!("freeze {id} failed: {e}"),
+        }
+    }
+
+    /// Starts hibernation: first ask the page for its state, then destroy the WebView.
+    pub fn hibernate_tab(&mut self, id: TabId) {
+        if !self.engine.has_tab(id) || self.visible_ids().contains(&id) {
+            return;
+        }
+        if self.res.pending_hibernate.contains(&id) {
+            return;
+        }
+        match self.engine.request_state(id) {
+            Ok(()) => {
+                self.res.pending_hibernate.insert(id);
+                let est = self.est_tab_mb();
+                self.res.pending_est.insert(id, est);
+            }
+            Err(_) => self.finalize_hibernate(id, "null"),
+        }
+    }
+
+    fn finalize_hibernate(&mut self, id: TabId, json: &str) {
+        let state: serde_json::Value =
+            serde_json::from_str(json).unwrap_or(serde_json::Value::Null);
+        // A form edited since the last check protects the tab (§5.5.2).
+        if state["dirty"].as_bool() == Some(true) {
+            if let Some(t) = self.model.tab_mut(id) {
+                t.dirty = true;
+            }
+            return;
+        }
+        let est = self
+            .res
+            .pending_est
+            .remove(&id)
+            .unwrap_or_else(|| self.est_tab_mb());
+        if self.visible_ids().contains(&id) {
+            return;
+        }
+        if let Some(t) = self.model.tab_mut(id) {
+            t.scroll = (
+                state["x"].as_f64().unwrap_or(0.0),
+                state["y"].as_f64().unwrap_or(0.0),
+            );
+            t.state = TabState::Hibernated;
+            t.loading = false;
+        }
+        self.engine.close_tab(id);
+        self.res.saved_mb += est;
+        self.session_dirty = true;
+    }
+
+    fn hibernate_inactive(&mut self) {
+        let snaps = self.snapshots();
+        for t in &snaps {
+            if policy::can_hibernate(t, &self.res.cfg) {
+                self.hibernate_tab(t.id);
+            }
+        }
+    }
+
+    fn resource_info(&self) -> ResourceInfo {
+        let now = self.res.clock.now_ms();
+        let est = self.est_tab_mb();
+        let snaps = self.snapshots();
+        let rows = self
+            .model
+            .tabs
+            .iter()
+            .map(|t| {
+                let s = snaps.iter().find(|s| s.id == t.id);
+                let protected = if t.audio {
+                    Some("audio")
+                } else if t.media_capture {
+                    Some("camera/mic")
+                } else if t.dirty {
+                    Some("modulo")
+                } else if t.downloads > 0 {
+                    Some("download")
+                } else if s.is_some_and(|s| s.visible) {
+                    Some("visibile")
+                } else if t.pinned {
+                    Some("fissata")
+                } else if policy::is_whitelisted(&t.url, &self.res.cfg.whitelist) {
+                    Some("whitelist")
+                } else {
+                    None
+                };
+                ResRow {
+                    id: t.id,
+                    title: t.display_title(),
+                    state: t.state,
+                    est_mb: if self.engine.has_tab(t.id) { est } else { 0.0 },
+                    idle_s: now.saturating_sub(t.last_used_ms) / 1000,
+                    protected,
+                }
+            })
+            .collect();
+        ResourceInfo {
+            profile: self.res.profile.name().to_string(),
+            total_mb: self.res.latest.tree_mb,
+            shell_mb: self.res.latest.shell_mb,
+            saved_mb: self.res.saved_mb,
+            cap_mb: self.res.cfg.thresholds.ram_cap_mb,
+            free_pct: self.res.latest.free_pct,
+            shell_cpu: self.res.latest.shell_cpu_pct,
+            webview_procs: self.res.latest.webview_procs,
+            rows,
+        }
+    }
+
+    // ---- actions ---------------------------------------------------------------------
+
+    pub fn apply(&mut self, action: Action) {
+        self.session_dirty = true;
+        let focused = self.focused_tab();
+        match action {
+            Action::NewTab => {
+                self.model.open(NEWTAB_URL, false);
+                self.shell.request_url_focus();
+            }
+            Action::CloseTab(id) => self.close_tab(id),
+            Action::CloseActive => self.close_tab(focused),
+            Action::ReopenTab => {
+                self.model.reopen_closed();
+            }
+            Action::Activate(id) => {
+                if self.model.tab(id).is_some() {
+                    self.model.active = id;
+                }
+            }
+            Action::Quit => {
+                let ctx = self.ctx.clone();
+                self.quit(&ctx);
+            }
+            Action::AnswerNotifications { tab, allow } => {
+                self.engine.answer_notification_permission(tab, Some(allow));
+            }
+            Action::AnswerDownload { id, allow } => self.answer_download(id, allow),
+            Action::DownloadCancel(path) => {
+                let p = std::path::PathBuf::from(&path);
+                if self.engine.cancel_download(&p) {
+                    let url = self.lib.download_url_for(&path);
+                    self.lib.download_cancelled_path(&path);
+                    if let Some(url) = url {
+                        self.release_download_owner(&url);
+                        *self.dl_suppress.entry(url).or_insert(0) += 1;
+                    }
+                    self.shell.notice = Some("Download annullato".into());
+                } else {
+                    self.shell.notice = Some("Il download non e' piu' in corso".into());
+                }
+            }
+            Action::DownloadRetry(url) => {
+                if !can_retry_download(&url) {
+                    self.shell.notice = Some("Questo download non puo' essere ripetuto".into());
+                } else {
+                    // la scheda attiva richiede di nuovo il file: un allegato parte come download
+                    // senza lasciare la pagina. Mai su una scheda con un modulo non salvato
+                    // (se il server risponde con una pagina la si perderebbe): nuova scheda.
+                    let active = self.model.active;
+                    let dirty = self.model.tab(active).is_some_and(|t| t.dirty);
+                    if !dirty
+                        && self.engine.has_tab(active)
+                        && self.engine.load_url(active, &url).is_ok()
+                    {
+                        self.shell.notice = Some("Download riavviato".into());
+                    } else {
+                        self.model.open(&url, false);
+                        self.shell.notice = Some("Download riavviato in una nuova scheda".into());
+                    }
+                }
+            }
+            Action::NextTab => self.model.next(),
+            Action::PrevTab => self.model.prev(),
+            Action::NthTab(n) => self.model.select_nth(n),
+            Action::Navigate {
+                input,
+                new_tab,
+                split,
+            } => {
+                let url = ui::omnibox::resolve_with(
+                    &input,
+                    &self.feat.settings.search_engine,
+                    &self.feat.settings.search_custom,
+                );
+                if split {
+                    if self.model.split.is_none() {
+                        self.model.toggle_split();
+                    }
+                    if let Some(s) = self.model.split {
+                        self.navigate_tab(s.other, &url);
+                        self.model.split = Some(ui::model::Split {
+                            focus_second: true,
+                            ..s
+                        });
+                    }
+                } else if new_tab {
+                    self.model.open(&url, false);
+                } else {
+                    self.navigate_tab(focused, &url);
+                }
+            }
+            Action::Back => {
+                self.step_history(focused, true);
+            }
+            Action::Forward => {
+                self.step_history(focused, false);
+            }
+            Action::Reload { hard } => {
+                if self.engine.has_tab(focused) {
+                    if hard {
+                        let _ = self.engine.eval(focused, "location.reload(true)");
+                    } else {
+                        let _ = self.engine.reload(focused);
+                    }
+                }
+            }
+            Action::Stop => {
+                let _ = self.engine.stop(focused);
+            }
+            Action::Home => {
+                let home = self.home.clone();
+                self.navigate_tab(focused, &home);
+            }
+            Action::ToggleTheme => {
+                use ui::ThemeMode::*;
+                let dark_now = ui::theme::palette(self.model.theme, self.shell.system_dark).dark;
+                self.model.theme = if dark_now { Light } else { Dark };
+                self.model.custom_theme = None;
+                let _ = std::fs::remove_file(self.paths.theme());
+                self.theme_mtime = None;
+                self.save_ui_prefs();
+            }
+            Action::ToggleLayout => {
+                self.model.toggle_layout();
+                self.save_ui_prefs();
+            }
+            Action::ToggleSplit => {
+                self.model.toggle_split();
+            }
+            Action::SwapSplit => self.model.swap_split(),
+            Action::OpenInSplit(id) => self.model.open_in_split(id),
+            Action::DuplicateTab(id) => {
+                self.model.duplicate(id);
+            }
+            Action::TogglePin(id) => self.model.toggle_pin(id),
+            Action::ToggleMute(id) => {
+                self.model.toggle_mute(id);
+                let muted = self.model.tab(id).is_some_and(|t| t.muted);
+                if self.engine.has_tab(id) {
+                    let _ = self.engine.set_muted(id, muted);
+                }
+            }
+            Action::CloseOthers(id) => {
+                for gone in self.model.close_others(id) {
+                    self.engine.close_tab(gone);
+                }
+            }
+            Action::CloseRight(id) => {
+                for gone in self.model.close_right(id) {
+                    self.engine.close_tab(gone);
+                }
+            }
+            Action::MoveTab { from, to } => self.model.move_tab(from, to),
+            Action::DevTools => {
+                let _ = self.engine.open_devtools(focused);
+            }
+            Action::Print => {
+                let _ = self.engine.print(focused);
+            }
+            Action::ViewSource => {
+                if let Some(t) = self.model.tab(focused)
+                    && !t.is_native()
+                {
+                    let src = format!("view-source:{}", t.url);
+                    self.model.open(&src, false);
+                }
+            }
+            Action::Zoom(op) => self.zoom(focused, op),
+            Action::FindNext { text, forward } => {
+                if !text.is_empty() {
+                    let esc = text.replace('\\', "\\\\").replace('\'', "\\'");
+                    let _ = self.engine.eval(
+                        focused,
+                        &format!("window.find('{esc}', false, {}, true)", !forward),
+                    );
+                }
+            }
+            Action::FindClose => {
+                let _ = self
+                    .engine
+                    .eval(focused, "getSelection().removeAllRanges()");
+                let _ = self.engine.focus(focused);
+            }
+            Action::ToggleFullscreen => self.shell.fullscreen = !self.shell.fullscreen,
+            Action::FocusUrlBar => self.shell.request_url_focus(),
+            Action::Recover(id) => {
+                if let Some(t) = self.model.tab_mut(id) {
+                    t.crashed = false;
+                }
+            }
+            Action::FreezeTab(id) => self.freeze_tab(id),
+            Action::HibernateTab(id) => self.hibernate_tab(id),
+            Action::HibernateInactive => self.hibernate_inactive(),
+            Action::OpenMonitor => self.shell.monitor_open = true,
+            Action::SwitchWorkspace(id) => self.switch_workspace(&id),
+            Action::WorkspaceNth(n) => {
+                if let Some(w) = self.model.workspaces.get(n.saturating_sub(1)) {
+                    let id = w.id.clone();
+                    self.switch_workspace(&id);
+                }
+            }
+            Action::NewWorkspace => {
+                const COLORS: [[u8; 3]; 5] = [
+                    [0xB4, 0x53, 0x09],
+                    [0x15, 0x80, 0x3D],
+                    [0x7E, 0x22, 0xCE],
+                    [0xBE, 0x18, 0x5D],
+                    [0x0E, 0x74, 0x90],
+                ];
+                let n = self.model.workspaces.len();
+                let id = self
+                    .model
+                    .add_workspace(&format!("Workspace {}", n + 1), COLORS[n % COLORS.len()]);
+                self.save_workspaces();
+                self.switch_workspace(&id);
+            }
+            Action::ToggleShield => {
+                let host = self
+                    .model
+                    .active_tab()
+                    .map(|t| host_of(&t.url))
+                    .unwrap_or_default();
+                if !host.is_empty() {
+                    let off = self.feat.toggle_site(&host);
+                    self.shell.notice = Some(if off {
+                        format!("Blocco pubblicità disattivato su {host}")
+                    } else {
+                        format!("Blocco pubblicità attivo su {host}")
+                    });
+                    let id = self.model.active;
+                    let _ = self.engine.reload(id);
+                }
+            }
+            Action::CycleDarkMode => self.cycle_dark_mode(),
+            Action::OpenThemeEditor => self.shell.theme_editor_open = true,
+            Action::OpenUserScriptsFolder => {
+                let dir = self.paths.userscripts();
+                let _ = std::fs::create_dir_all(&dir);
+                let _ = std::process::Command::new("explorer").arg(&dir).spawn();
+            }
+            Action::ReloadUserScripts => {
+                let scripts = self.feat.extra_scripts(&self.paths);
+                self.engine.set_extra_scripts(scripts);
+                self.shell.notice = Some(format!(
+                    "Userscript: {} - CSS: {} (validi per le nuove schede)",
+                    self.feat.script_count, self.feat.css_count
+                ));
+            }
+            Action::SaveUiPrefs => self.save_ui_prefs(),
+            a @ (Action::UpdateInstall
+            | Action::UpdateLater
+            | Action::UpdateCancel
+            | Action::UpdateCheckNow) => self.update_action(&a),
+            Action::OpenPage(page) => {
+                self.lib.page_opened(page);
+                let on_blank = self
+                    .model
+                    .tab(focused)
+                    .is_some_and(|t| t.native_page() == Some(ui::model::NativePage::NewTab));
+                if on_blank {
+                    self.navigate_tab(focused, page.url());
+                } else if let Some(existing) = self
+                    .model
+                    .tabs
+                    .iter()
+                    .find(|t| t.native_page() == Some(page))
+                    .map(|t| t.id)
+                {
+                    self.model.active = existing;
+                } else {
+                    self.model.open(page.url(), false);
+                }
+            }
+            Action::SettingsSet { key, value } => self.settings_set(&key, &value),
+            Action::Cmd { name, arg } => self.cmd(&name, &arg),
+            Action::SuggestFetch(q) => self.suggest_fetch(q),
+            Action::OpenAppearance => self.shell.theme_editor_open = true,
+            Action::OpenFolder(kind) => self.open_folder(&kind),
+            Action::GoogleToggleSidebar => self.shell.sidebar_open = !self.shell.sidebar_open,
+            Action::GoogleConnect {
+                client_id,
+                client_secret,
+            } => self.cloud.send(crate::cloud::Cmd::Connect {
+                client_id,
+                client_secret,
+            }),
+            Action::GoogleDisconnect => self.cloud.send(crate::cloud::Cmd::Disconnect),
+            Action::GoogleRefresh => self.cloud.send(crate::cloud::Cmd::Refresh),
+            Action::GmailMarkRead(id) => self.cloud.send(crate::cloud::Cmd::MarkRead(id)),
+            Action::GmailArchive(id) => self.cloud.send(crate::cloud::Cmd::Archive(id)),
+            Action::DriveSearch(q) => self.cloud.send(crate::cloud::Cmd::Search(q)),
+            Action::TaskAdd { list, title } => {
+                self.cloud.send(crate::cloud::Cmd::TaskAdd { list, title })
+            }
+            Action::TaskComplete { list, task } => self
+                .cloud
+                .send(crate::cloud::Cmd::TaskComplete { list, task }),
+            Action::TaskDelete { list, task } => self
+                .cloud
+                .send(crate::cloud::Cmd::TaskDelete { list, task }),
+            Action::NoteSave(text) => self.cloud.send(crate::cloud::Cmd::NoteSave(text)),
+            Action::SyncEnable(master) => self.cloud.send(crate::cloud::Cmd::SyncEnable { master }),
+            Action::SyncNow => self.sync_now(),
+            Action::SyncDisable => self.cloud.send(crate::cloud::Cmd::SyncDisable),
+            Action::VaultSavePending => {
+                self.shell.login_prompt = None;
+                if let Some(p) = self.pending_login.take() {
+                    self.shell.notice =
+                        Some(match self.lib.vault_save_login(&p.url, &p.user, &p.pass) {
+                            Ok(()) => "Credenziali salvate".into(),
+                            Err(e) => format!("Credenziali non salvate: {e}"),
+                        });
+                }
+            }
+            Action::VaultDismissPending => {
+                self.shell.login_prompt = None;
+                self.pending_login = None;
+            }
+            Action::VaultFillWith(id) => {
+                let url = self.engine.url(focused).unwrap_or_default();
+                let allowed = is_secure_context(&url)
+                    && self.lib.vault_matches(&url).iter().any(|(i, _)| *i == id);
+                if allowed
+                    && let Some(origin) = vault::normalize_origin(&url)
+                    && let Some((user, pass)) = self.lib.vault_credentials(&id)
+                {
+                    // la pagina puo' aver navigato altrove tra il controllo e l'esecuzione: lo
+                    // script ricontrolla l'origine nel documento in cui gira
+                    let js = format!(
+                        "(function(o,u,p){{if(location.origin!==o)return;var set=function(el,v){{var d=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value');d.set.call(el,v);el.dispatchEvent(new Event('input',{{bubbles:true}}));el.dispatchEvent(new Event('change',{{bubbles:true}}))}};var pw=document.querySelector('input[type=password]');if(!pw)return;var us=null;var ins=document.querySelectorAll('input');for(var i=0;i<ins.length;i++){{if(ins[i]===pw)break;var t=(ins[i].type||'text').toLowerCase();if(t==='text'||t==='email'||t==='tel')us=ins[i]}}if(us&&u)set(us,u);set(pw,p)}})({},{},{});",
+                        adblock_ext::userscript::json_string(&origin),
+                        adblock_ext::userscript::json_string(&user),
+                        adblock_ext::userscript::json_string(&pass)
+                    );
+                    let _ = self.engine.eval(focused, &js);
+                }
+            }
+            Action::ToggleBookmarksBar => {
+                self.model.bookmarks_bar = !self.model.bookmarks_bar;
+                self.save_ui_prefs();
+            }
+            Action::ClipboardPaste { home, go } => {
+                if let Some(raw) = crate::dialogs::read_clipboard_text(self.hwnd.unwrap_or(0)) {
+                    let clean = raw.replace(['\r', '\n'], " ").trim().to_string();
+                    if go && !clean.is_empty() {
+                        self.apply(Action::Navigate {
+                            input: clean,
+                            new_tab: false,
+                            split: false,
+                        });
+                    } else {
+                        self.shell.apply_pasted_text(&self.ctx, home, raw);
+                    }
+                }
+            }
+            other => {
+                let (url, title) = self
+                    .model
+                    .tab(focused)
+                    .map(|t| (t.url.clone(), t.title.clone()))
+                    .unwrap_or_default();
+                let env = crate::library::Env {
+                    ctx: &self.ctx,
+                    hwnd: self.hwnd.unwrap_or(0),
+                    url: &url,
+                    title: &title,
+                };
+                if let Some(n) = self.lib.handle(&other, &env) {
+                    self.shell.notice = Some(n);
+                }
+            }
+        }
+    }
+
+    fn apply_dark_scripts(&mut self) {
+        let scripts = self.feat.extra_scripts(&self.paths);
+        self.engine.set_extra_scripts(scripts);
+    }
+
+    fn open_folder(&self, kind: &str) {
+        let (target, is_file) = match kind {
+            "data" => (self.paths.root().to_path_buf(), false),
+            "userscripts" => (self.paths.userscripts(), false),
+            "usercss" => (self.paths.usercss(), false),
+            "logs" => (self.paths.logs(), false),
+            "settings" => (self.paths.settings(), true),
+            "theme" => (self.paths.theme(), true),
+            _ => return,
+        };
+        if !is_file {
+            let _ = std::fs::create_dir_all(&target);
+        } else if !target.exists() {
+            let _ = std::fs::write(&target, "");
+        }
+        let program = if is_file { "notepad" } else { "explorer" };
+        if let Err(e) = std::process::Command::new(program).arg(&target).spawn() {
+            tracing::warn!("apertura di {} non riuscita: {e}", target.display());
+        }
+    }
+
+    fn read_stamped(path: &std::path::Path) -> Option<cloud_sync::Stamped> {
+        let value = std::fs::read_to_string(path).ok()?;
+        let ms = std::fs::metadata(path)
+            .and_then(|m| m.modified())
+            .ok()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_millis() as i64;
+        Some(cloud_sync::Stamped {
+            updated_at: ms,
+            value,
+        })
+    }
+
+    fn sync_now(&mut self) {
+        if !self.sync_enabled {
+            return;
+        }
+        self.last_sync = std::time::Instant::now();
+        let tabs = self
+            .model
+            .tabs
+            .iter()
+            .filter(|t| !t.is_native() && t.url.starts_with("http"))
+            .map(|t| (t.title.clone(), t.url.clone()))
+            .collect();
+        let extra = crate::cloud::LocalExtra {
+            settings: Self::read_stamped(&self.paths.settings()),
+            theme: Self::read_stamped(&self.paths.theme()),
+            userscripts: Vec::new(),
+            vault: self.lib.vault_entries(),
+            tabs,
+            device_name: std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".into()),
+        };
+        self.cloud.send(crate::cloud::Cmd::Sync(Box::new(extra)));
+    }
+
+    fn apply_synced(&mut self, merged: &cloud_sync::Bundle, device_id: &str) {
+        if let Some(entries) = &merged.vault {
+            self.lib.vault_merge(entries.clone());
+        }
+        if let Some(t) = &merged.theme {
+            let local = Self::read_stamped(&self.paths.theme()).map_or(0, |l| l.updated_at);
+            if t.updated_at > local && ui::theme::Palette::from_toml(&t.value).is_ok() {
+                let _ = common::fsutil::write_atomic(&self.paths.theme(), t.value.as_bytes());
+            }
+        }
+        if let Some(t) = &merged.settings {
+            let local = Self::read_stamped(&self.paths.settings()).map_or(0, |l| l.updated_at);
+            if t.updated_at > local && common::settings::Settings::is_valid_toml(&t.value) {
+                let _ = common::fsutil::write_atomic(&self.paths.settings(), t.value.as_bytes());
+            }
+        }
+        self.shell.google.devices = merged
+            .devices
+            .iter()
+            .filter(|(id, _)| id.as_str() != device_id)
+            .map(|(_, d)| ui::google::DeviceItem {
+                name: d.name.clone(),
+                tabs: d.tabs.clone(),
+            })
+            .collect();
+        self.lib.reload_after_sync();
+    }
+
+    fn poll_cloud(&mut self) {
+        use crate::cloud::Event;
+        self.shell.google.now_ms = storage::now_ms();
+        self.shell.google.tz_offset_min = crate::cloud::tz_offset_minutes();
+        let active = self.model.active_ws.clone();
+        while let Ok(ev) = self.cloud.rx.try_recv() {
+            let g = &mut self.shell.google;
+            match ev {
+                Event::Status {
+                    ws,
+                    state,
+                    email,
+                    error,
+                } if ws == active => {
+                    g.state = state;
+                    g.email = email;
+                    g.error = error;
+                    if state != ui::google::AccountState::Connected {
+                        g.unread = 0;
+                        g.threads.clear();
+                        g.events.clear();
+                    }
+                }
+                Event::Mail {
+                    ws,
+                    unread,
+                    threads,
+                } if ws == active => {
+                    g.unread = unread;
+                    if let Some(list) = threads {
+                        g.threads = list
+                            .into_iter()
+                            .map(|t| ui::google::ThreadItem {
+                                url: google_hub::gmail::thread_url(&g.email, &t.id),
+                                id: t.id,
+                                from: t.from,
+                                subject: t.subject,
+                                snippet: t.snippet,
+                                date_ms: t.date_ms,
+                                unread: t.unread,
+                            })
+                            .collect();
+                    }
+                }
+                Event::Calendar { ws, events } if ws == active => {
+                    g.events = events
+                        .into_iter()
+                        .map(|e| ui::google::EventItem {
+                            summary: e.summary,
+                            start_ms: e.start_ms,
+                            end_ms: e.end_ms,
+                            all_day: e.all_day,
+                            meet_url: e.meet_url,
+                            link: e.link,
+                        })
+                        .collect();
+                }
+                Event::Tasks { ws, lists } if ws == active => {
+                    g.task_lists = lists
+                        .into_iter()
+                        .map(|(l, t)| ui::google::TaskListItem {
+                            id: l.id,
+                            title: l.title,
+                            tasks: t
+                                .into_iter()
+                                .filter(|x| !x.done)
+                                .map(|x| ui::google::TaskItem {
+                                    id: x.id,
+                                    title: x.title,
+                                })
+                                .collect(),
+                        })
+                        .collect();
+                }
+                Event::Drive { ws, files } if ws == active => {
+                    g.drive = files
+                        .into_iter()
+                        .map(|f| ui::google::FileItem {
+                            name: f.name,
+                            link: f.link,
+                            mime: f.mime,
+                        })
+                        .collect();
+                }
+                Event::Note { ws, text } if ws == active => {
+                    g.note = text;
+                    g.note_revision += 1;
+                }
+                Event::ClientId(id) => g.client_id = id,
+                Event::OpenConsent(url) => {
+                    let id = self.open_url(&url, false);
+                    self.consent_tab = Some(id);
+                }
+                Event::Toast(msg) => {
+                    if self.feat.settings.notifications {
+                        self.notify_toast(msg);
+                    }
+                }
+                Event::SyncState { enabled, status } => {
+                    self.sync_enabled = enabled;
+                    g.sync_enabled = enabled;
+                    g.sync_status = status;
+                    if enabled && self.last_sync.elapsed().as_secs() > 5 {
+                        self.sync_now();
+                    }
+                }
+                Event::Synced { merged, device_id } => self.apply_synced(&merged, &device_id),
+                _ => {}
+            }
+        }
+        if self.sync_enabled && self.last_sync.elapsed() >= std::time::Duration::from_secs(600) {
+            self.sync_now();
+        }
+    }
+
+    /// Hot reload of `theme.toml`: a broken file keeps the previous theme and shows the error.
+    fn poll_theme_file(&mut self) {
+        let path = self.paths.theme();
+        let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        if mtime == self.theme_mtime {
+            return;
+        }
+        self.theme_mtime = mtime;
+        let Some(_) = mtime else {
+            self.model.custom_theme = None;
+            return;
+        };
+        match std::fs::read_to_string(&path) {
+            Ok(text) => match ui::theme::Palette::from_toml(&text) {
+                Ok(p) => self.model.custom_theme = Some(p),
+                Err(e) => {
+                    self.shell.notice = Some(format!(
+                        "theme.toml non valido (tema precedente mantenuto): {e}"
+                    ));
+                }
+            },
+            Err(e) => tracing::warn!("cannot read theme.toml: {e}"),
+        }
+    }
+
+    fn save_theme(&mut self, p: ui::theme::Palette) {
+        let path = self.paths.theme();
+        if let Err(e) = common::fsutil::write_atomic(&path, p.to_toml().as_bytes()) {
+            tracing::warn!("cannot save theme.toml: {e}");
+        }
+        self.theme_mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+    }
+
+    fn save_workspaces(&mut self) {
+        self.feat.settings.workspaces = self.model.workspaces.clone();
+        self.feat.settings.active_workspace = self.model.active_ws.clone();
+        self.feat.save();
+    }
+
+    fn save_ui_prefs(&mut self) {
+        self.feat.settings.theme = match self.model.theme {
+            ui::ThemeMode::Light => "light".into(),
+            ui::ThemeMode::Dark => "dark".into(),
+            ui::ThemeMode::System => "system".into(),
+        };
+        self.feat.settings.tab_layout = match self.model.layout {
+            ui::TabLayout::Horizontal => "strip".into(),
+            ui::TabLayout::Vertical => "sidebar".into(),
+        };
+        self.feat.settings.ui_density = match self.model.ui_cfg.density {
+            ui::model::UiDensity::Compact => "compact".into(),
+            ui::model::UiDensity::Normal => "normal".into(),
+            ui::model::UiDensity::Comfortable => "comfortable".into(),
+        };
+        self.feat.settings.corner_radius = self.model.ui_cfg.corner_radius;
+        self.feat.settings.show_home_button = self.model.ui_cfg.show_home_button;
+        self.feat.settings.show_ram_badge = self.model.ui_cfg.show_ram_badge;
+        self.feat.settings.show_bookmarks_bar = self.model.bookmarks_bar;
+        self.feat.settings.newtab_blank = self.model.ui_cfg.newtab_blank;
+        self.feat.save();
+    }
+
+    /// Parks the current tabs (their WebViews are destroyed) and shows another workspace.
+    pub fn switch_workspace(&mut self, id: &str) {
+        self.cloud
+            .send(crate::cloud::Cmd::SetWorkspace(id.to_string()));
+        for tab in self.model.switch_workspace(id) {
+            self.engine.close_tab(tab);
+            self.res.pending_hibernate.remove(&tab);
+            self.cosmetic_done.remove(&tab);
+        }
+        self.save_workspaces();
+        self.session_dirty = true;
+    }
+
+    /// Dark mode for websites: Off -> Auto (prefers-color-scheme) -> Force (+ inversion).
+    fn cycle_dark_mode(&mut self) {
+        let next = match self.feat.dark_mode() {
+            DarkMode::Off => DarkMode::Auto,
+            DarkMode::Auto => DarkMode::Force,
+            DarkMode::Force => DarkMode::Off,
+        };
+        self.feat.set_dark_mode(next);
+        let scripts = self.feat.extra_scripts(&self.paths);
+        self.engine.set_extra_scripts(scripts);
+        let ids: Vec<TabId> = self.model.tabs.iter().map(|t| t.id).collect();
+        for id in ids {
+            if !self.engine.has_tab(id) {
+                continue;
+            }
+            let _ = self
+                .engine
+                .set_dark(id, (next != DarkMode::Off).then_some(true));
+            let js = if next == DarkMode::Force {
+                FORCE_DARK_SCRIPT.to_string()
+            } else {
+                "document.querySelectorAll('style[data-chrust=forcedark]').forEach(function(e){e.remove()})"
+                    .to_string()
+            };
+            let _ = self.engine.eval(id, &js);
+        }
+        self.shell.notice = Some(
+            match next {
+                DarkMode::Off => "Dark mode siti: spento",
+                DarkMode::Auto => "Dark mode siti: automatico",
+                DarkMode::Force => "Dark mode siti: forzato",
+            }
+            .to_string(),
+        );
+    }
+
+    fn zoom(&mut self, id: TabId, op: ZoomOp) {
+        let Some(t) = self.model.tab_mut(id) else {
+            return;
+        };
+        t.zoom = match op {
+            ZoomOp::In => (t.zoom + 0.1).min(5.0),
+            ZoomOp::Out => (t.zoom - 0.1).max(0.25),
+            ZoomOp::Reset => 1.0,
+        };
+        let (z, host) = (t.zoom, host_of(&t.url));
+        self.lib.set_zoom(&host, z);
+        let _ = self.engine.zoom(id, z);
+    }
+
+    /// Loads `url` in tab `id`: native new-tab pages get a WebView on demand.
+    fn navigate_tab(&mut self, id: TabId, url: &str) {
+        self.navigate_tab_inner(id, url, true);
+    }
+
+    fn navigate_tab_inner(&mut self, id: TabId, url: &str, record: bool) {
+        let Some(t) = self.model.tab_mut(id) else {
+            return;
+        };
+        let had_view = self.engine.has_tab(id);
+        if record {
+            t.push_nav(url);
+        }
+        t.url = url.to_string();
+        t.title.clear();
+        t.scroll = (0.0, 0.0);
+        let native = ui::model::NativePage::from_url(url).is_some();
+        if native {
+            t.loading = false;
+        }
+        if !native && had_view {
+            let _ = self.engine.load_url(id, url);
+        } else if native && had_view {
+            self.engine.close_tab(id);
+        }
+    }
+
+    fn step_history(&mut self, id: TabId, back: bool) {
+        let Some(t) = self.model.tab_mut(id) else {
+            return;
+        };
+        let was_native = t.is_native();
+        let target = if back {
+            t.step_back()
+        } else {
+            t.step_forward()
+        };
+        let Some(target) = target else {
+            return;
+        };
+        let target_native = ui::model::NativePage::from_url(&target).is_some();
+        if !was_native && !target_native && self.engine.has_tab(id) {
+            let can_wv = if back {
+                self.engine.can_go_back(id)
+            } else {
+                self.engine.can_go_forward(id)
+            };
+            if can_wv {
+                if let Some(t) = self.model.tab_mut(id) {
+                    t.nav_jumping = true;
+                }
+                let res = if back {
+                    self.engine.go_back(id)
+                } else {
+                    self.engine.go_forward(id)
+                };
+                if res.is_ok() {
+                    return;
+                }
+                if let Some(t) = self.model.tab_mut(id) {
+                    t.nav_jumping = false;
+                }
+            }
+        }
+        self.navigate_tab_inner(id, &target, false);
+    }
+
+    fn close_tab(&mut self, id: TabId) {
+        self.model.close(id);
+        self.engine.close_tab(id);
+        self.res.pending_hibernate.remove(&id);
+        if self.model.tabs.is_empty() {
+            self.model.open(NEWTAB_URL, false);
+        }
+    }
+
+    // ---- frame -----------------------------------------------------------------------
+
+    /// Creates missing WebViews for visible tabs (waking hibernated ones) and places everything.
+    fn sync_views(&mut self, frame: &eframe::Frame) {
+        let out = std::mem::take(&mut self.last_output);
+        let now = self.res.clock.now_ms();
+        let mut placements = Vec::new();
+        for (id, rect) in &out.panes {
+            let Some(t) = self.model.tab(*id) else {
+                continue;
+            };
+            if t.is_native() || t.crashed {
+                continue;
+            }
+            let px = self.px(*rect);
+            if !self.engine.has_tab(*id) {
+                let (url, scroll, muted) = (t.url.clone(), t.scroll, t.muted);
+                let zoom = if (t.zoom - 1.0).abs() < f64::EPSILON {
+                    self.lib.zoom_for(&host_of(&url))
+                } else {
+                    t.zoom
+                };
+                let dark = match self.feat.dark_mode() {
+                    DarkMode::Off if !self.feat.dark_for(&host_of(&url)) => None,
+                    _ => Some(true),
+                };
+                let opts = TabOptions {
+                    profile: self.model.active_ws.clone(),
+                    dark,
+                };
+                match self.engine.create_tab(*id, frame, &url, px, &opts) {
+                    Ok(()) => {
+                        if scroll != (0.0, 0.0) {
+                            self.res.pending_scroll.insert(*id, scroll);
+                        }
+                        if muted {
+                            let _ = self.engine.set_muted(*id, true);
+                        }
+                        if (zoom - 1.0).abs() > f64::EPSILON {
+                            let _ = self.engine.zoom(*id, zoom);
+                        }
+                    }
+                    Err(e) => {
+                        tracing::error!("cannot create WebView: {e}");
+                        continue;
+                    }
+                }
+            }
+            if let Some(m) = self.model.tab_mut(*id) {
+                m.state = TabState::Active;
+                m.last_used_ms = now;
+            }
+            placements.push((*id, px));
+        }
+        // Popup e menu egui sopra le pagine: la WebView viene ritagliata sotto di essi
+        // (resta visibile intorno). Solo un overlay senza area egui nasconde tutto.
+        let holes: Vec<PxRect> = self
+            .overlay_holes
+            .iter()
+            .map(|r| self.px(r.expand(1.0)))
+            .collect();
+        if out.covering && holes.is_empty() {
+            self.engine.hide_all();
+        } else {
+            self.engine.layout(&placements);
+            self.engine.clip_views(&holes);
+        }
+        self.last_output = out;
+    }
+}
+
+impl eframe::App for BrowserApp {
+    /// Eseguito da eframe anche a finestra nascosta (in quel caso `ui()` non gira).
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.background_tick(ctx);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.ppp = ctx.pixels_per_point();
+        let screen = ctx.content_rect();
+        self.window_px = (
+            (screen.width() * self.ppp).round() as u32,
+            (screen.height() * self.ppp).round() as u32,
+        );
+        if self.hwnd.is_none() {
+            self.hwnd = engine::capture::hwnd_of(frame).ok();
+            if let Some(h) = self.hwnd {
+                crate::winstyle::set_rounded_corners(h);
+            }
+        }
+        self.shell.system_dark = ctx.system_theme() == Some(egui::Theme::Dark);
+        if let Some(h) = self.hwnd {
+            let dark = ctx.global_style().visuals.dark_mode;
+            if self.dark_title != Some(dark) {
+                self.dark_title = Some(dark);
+                crate::winstyle::set_dark_title(h, dark);
+            }
+        }
+
+        while let Ok(url) = self.ext_urls.try_recv() {
+            if !url.is_empty() {
+                self.open_url(&url, false);
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+        self.apply_engine_events();
+        let polled = self.res.poll();
+        if polled {
+            // schede in background: memoria al minimo e working set dei renderer ridotto
+            self.engine.housekeeping();
+            if self.gweb.probe_due {
+                self.gweb.probe_due = false;
+                self.probe_google_web();
+            }
+        }
+        if polled && self.test.is_none() {
+            self.run_policy();
+        }
+        if polled || self.shell.monitor_open {
+            self.shell.res = self.resource_info();
+        }
+        self.shell.blocked_total = self
+            .feat
+            .adblock
+            .blocked_total
+            .load(std::sync::atomic::Ordering::Relaxed);
+        self.shell.dark_mode_label = match self.feat.dark_mode() {
+            DarkMode::Off => "Spento",
+            DarkMode::Auto => "Auto",
+            DarkMode::Force => "Forzato",
+        };
+
+        self.poll_theme_file();
+        self.ext_poll(&ctx);
+        self.poll_cloud();
+        self.poll_updates(&ctx);
+        if self.shell.settings.data_dir.is_empty() {
+            self.refresh_settings_view();
+        }
+        if let Some(n) = self.lib.tick(&ctx) {
+            self.shell.notice = Some(n);
+        }
+        if self.lib.dirty {
+            self.shell.data = self.lib.data.clone();
+            self.shell.top_sites = self.lib.top_sites.clone();
+            self.lib.dirty = false;
+        }
+        self.update_fill_options();
+        let host = self
+            .model
+            .active_tab()
+            .map(|t| host_of(&t.url))
+            .unwrap_or_default();
+        let off = !self.feat.settings.adblock_enabled || self.feat.adblock.bypass(&host);
+        if let Some(t) = self.model.tab_mut(self.model.active) {
+            t.shield_off = off;
+        }
+
+        let out = self.shell.show(ui, &mut self.model);
+        if let Some(p) = out.theme_save {
+            self.save_theme(p);
+        }
+        if out.theme_reset {
+            let _ = std::fs::remove_file(self.paths.theme());
+            self.theme_mtime = None;
+        }
+        if let Some(h) = self.hwnd {
+            if out.refocus_parent {
+                crate::dialogs::focus_parent(h);
+                self.child_focused = false;
+            } else {
+                let child_now = crate::dialogs::child_has_focus(h);
+                if child_now && !self.child_focused && ctx.egui_wants_keyboard_input() {
+                    // L'utente ha cliccato dentro la pagina WebView2: cediamo il focus egui
+                    // cosi' Ctrl+C / Ctrl+V lavorano puliti dentro la pagina web.
+                    ctx.memory_mut(|m| {
+                        if let Some(f) = m.focused() {
+                            m.surrender_focus(f);
+                        }
+                    });
+                }
+                self.child_focused = child_now;
+            }
+        }
+        let actions = out.actions.clone();
+        self.last_output = out;
+        for a in actions {
+            self.apply(a);
+        }
+        let holes = overlay_rects(&ctx);
+        if holes != self.overlay_holes {
+            // le aree chiuse spariscono dall'elenco al frame successivo
+            ctx.request_repaint();
+            self.overlay_holes = holes;
+        }
+        self.sync_views(frame);
+        if self.sent_fullscreen != self.shell.fullscreen {
+            self.sent_fullscreen = self.shell.fullscreen;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.sent_fullscreen));
+        }
+
+        let title = match self.model.active_tab() {
+            Some(t) => format!("{} — {}", t.display_title(), common::APP_NAME),
+            None => common::APP_NAME.to_string(),
+        };
+        if title != self.last_title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.last_title = title;
+        }
+
+        if let Some(mut t) = self.test.take() {
+            crate::selftest::drive(&mut t, self, &ctx, frame);
+            if t.finished {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            self.test = Some(t);
+        }
+        if self.session_dirty && self.test.is_none() {
+            self.save_session();
+            self.session_dirty = false;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        apply_low_ram_default, can_retry_download, download_failure_text, is_secure_context,
+        validated_loc,
+    };
+
+    #[test]
+    fn low_ram_pc_gets_ultra_saver_once() {
+        let mut st = common::settings::Settings::default();
+        assert!(apply_low_ram_default(&mut st, 8));
+        assert!(st.ultra_ram && st.low_ram_checked);
+        // la scelta dell'utente resta: niente riattivazione ai riavvii successivi
+        st.ultra_ram = false;
+        assert!(!apply_low_ram_default(&mut st, 8));
+        assert!(!st.ultra_ram);
+        let mut big = common::settings::Settings::default();
+        assert!(apply_low_ram_default(&mut big, 16));
+        assert!(!big.ultra_ram);
+        let mut custom = common::settings::Settings {
+            resource_profile: "custom".into(),
+            ..Default::default()
+        };
+        apply_low_ram_default(&mut custom, 4);
+        assert!(!custom.ultra_ram);
+    }
+
+    #[test]
+    fn failed_downloads_explain_why_and_only_web_urls_retry() {
+        assert_eq!(
+            download_failure_text(Some(engine::engine::interrupt_reason_text(6))),
+            "Download non riuscito: bloccato da SmartScreen: file pericoloso"
+        );
+        assert_eq!(download_failure_text(None), "Download non riuscito");
+        assert!(can_retry_download("https://a.test/f.zip"));
+        assert!(!can_retry_download("blob:https://a.test/123"));
+        assert!(!can_retry_download("data:text/plain,x"));
+        assert!(!can_retry_download("file:///C:/x"));
+        assert!(!can_retry_download("javascript:alert(1)"));
+    }
+
+    #[test]
+    fn loc_cannot_leave_the_real_origin() {
+        let real = "http://evil.test/login";
+        // spoofing verso un'altra origine o verso https: rifiutato
+        assert_eq!(
+            validated_loc(real, real, "https://accounts.google.com/"),
+            None
+        );
+        assert_eq!(validated_loc(real, real, "https://evil.test/a"), None);
+        assert_eq!(
+            validated_loc(real, real, "http://evil.test@bank.com/"),
+            None
+        );
+        // mittente di un'altra origine (iframe) rifiutato
+        assert_eq!(
+            validated_loc(real, "http://other.test/", "http://evil.test/x"),
+            None
+        );
+        // pagine non web: nessun loc accettato
+        assert_eq!(
+            validated_loc("about:blank", "about:blank", "about:blank"),
+            None
+        );
+        // pushState/hash sulla stessa origine: accettato
+        assert_eq!(
+            validated_loc(real, real, "http://evil.test/app#/inbox").as_deref(),
+            Some("http://evil.test/app#/inbox")
+        );
+        assert_eq!(
+            validated_loc("https://a.test:443/", "https://a.test/", "https://A.test/x").as_deref(),
+            Some("https://A.test/x")
+        );
+    }
+
+    #[test]
+    fn secure_context_rejects_userinfo_tricks() {
+        assert!(is_secure_context("https://example.org/a"));
+        assert!(is_secure_context("http://localhost:3000/x"));
+        assert!(is_secure_context("http://127.0.0.1"));
+        assert!(!is_secure_context("http://localhost:1@evil.com/"));
+        assert!(!is_secure_context("http://localhost.evil.com/"));
+        assert!(!is_secure_context("http://example.org/"));
+    }
+}

@@ -1,0 +1,2057 @@
+//! Tab/WebView registry living on the main thread.
+
+use crate::EngineError;
+use crate::keys::{KeyPress, Mods, is_browser_shortcut};
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::rc::Rc;
+use wry::dpi::{PhysicalPosition, PhysicalSize};
+use wry::raw_window_handle::HasWindowHandle;
+use wry::{
+    NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder,
+    WebViewBuilderExtWindows, WebViewExtWindows,
+};
+
+pub type TabId = u64;
+
+/// Decides whether a network request must be blocked (implemented by the ad blocker).
+pub trait RequestFilter: Send + Sync {
+    fn should_block(&self, url: &str, source_url: &str, kind: &str) -> bool;
+}
+
+/// Per-tab creation options.
+#[derive(Debug, Clone, Default)]
+pub struct TabOptions {
+    /// WebView2 profile (Workspace): isolated cookies and storage inside the shared environment.
+    pub profile: String,
+    /// `Some(true)` asks sites for their dark theme, `Some(false)` light, `None` follows the OS.
+    pub dark: Option<bool>,
+}
+
+/// Rectangle in physical pixels, relative to the main window client area.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PxRect {
+    pub x: i32,
+    pub y: i32,
+    pub w: u32,
+    pub h: u32,
+}
+
+impl PxRect {
+    fn to_wry(self) -> Rect {
+        Rect {
+            position: PhysicalPosition::new(self.x, self.y).into(),
+            size: PhysicalSize::new(self.w.max(1), self.h.max(1)).into(),
+        }
+    }
+}
+
+/// Events produced by WebViews, drained by the UI once per frame.
+#[derive(Debug, Clone)]
+pub enum EngineEvent {
+    Navigated {
+        tab: TabId,
+        url: String,
+    },
+    Title {
+        tab: TabId,
+        title: String,
+    },
+    Loading {
+        tab: TabId,
+        loading: bool,
+    },
+    /// A page asked for a new window (`target=_blank`, `window.open`).
+    NewTab {
+        from: TabId,
+        url: String,
+    },
+    DownloadStarted {
+        tab: TabId,
+        url: String,
+        path: PathBuf,
+    },
+    DownloadFinished {
+        url: String,
+        path: Option<PathBuf>,
+        success: bool,
+    },
+    /// Download di un file eseguibile sospeso: rispondere con `Engine::answer_download`
+    /// (o `Engine::answer_download_to` dopo aver chiesto dove salvarlo).
+    DownloadConfirm {
+        tab: TabId,
+        id: u64,
+        url: String,
+        name: String,
+        /// Percorso proposto (cartella download + nome libero).
+        path: PathBuf,
+    },
+    /// "Chiedi dove salvare ogni file": download sospeso finche' l'utente sceglie il
+    /// percorso; rispondere con `Engine::answer_download_to`.
+    DownloadSaveAs {
+        tab: TabId,
+        id: u64,
+        url: String,
+        path: PathBuf,
+    },
+    /// Message from the injected page script (max 64 KB, see §6).
+    Ipc {
+        tab: TabId,
+        msg: String,
+        /// URL del frame che ha inviato il messaggio.
+        source: String,
+    },
+    /// Number of requests blocked so far in this tab.
+    Blocked {
+        tab: TabId,
+        count: u32,
+    },
+    /// Result of `eval_cb`.
+    Eval {
+        tab: TabId,
+        tag: u64,
+        json: String,
+    },
+    /// Audio started/stopped in the page (`IsDocumentPlayingAudio`).
+    Audio {
+        tab: TabId,
+        playing: bool,
+    },
+    /// Scroll position and dirty-form state requested with `request_state`.
+    State {
+        tab: TabId,
+        json: String,
+    },
+    /// Renderer or browser process failed (§3.12): the UI shows the "tab crashed" page.
+    Crashed {
+        tab: TabId,
+        kind: i32,
+    },
+    /// An element (video) entered/left HTML fullscreen (§3.14).
+    FullScreen {
+        tab: TabId,
+        on: bool,
+    },
+    /// Browser shortcut pressed while the page had the focus.
+    Key {
+        tab: TabId,
+        key: KeyPress,
+    },
+    /// Notifica web (`new Notification(...)` / service worker) intercettata: l'app la mostra
+    /// come notifica di Windows; il clic va riportato con `Engine::click_notification`.
+    WebNotification {
+        tab: TabId,
+        origin: String,
+        title: String,
+        body: String,
+    },
+    /// Un sito chiede di inviare notifiche: rispondere con `Engine::answer_notification_permission`.
+    NotificationPermission {
+        tab: TabId,
+        origin: String,
+    },
+    /// Risultato di `probe_google_session`: nel profilo c'e' (o no) un login Google valido.
+    GoogleSession {
+        profile: String,
+        signed_in: bool,
+    },
+}
+
+/// Opzioni di risparmio memoria dell'ambiente WebView2.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RamPolicy {
+    /// "Ultra-Risparmio RAM": meno renderer e livello memoria basso anche sulla scheda attiva.
+    pub ultra: bool,
+    /// Accelerazione grafica: senza, niente processo GPU di WebView2 (~250-300 MB in meno).
+    pub gpu: bool,
+    /// Riproduzione con audio senza gesto dell'utente (default: policy standard di Chromium).
+    pub autoplay: bool,
+}
+
+/// Argomenti Chromium dell'ambiente condiviso (un solo browser process, meno renderer).
+pub fn browser_args(policy: RamPolicy) -> String {
+    let limit = if policy.ultra { 2 } else { 4 };
+    // heap V8 compatto: ~35 MB in meno su una web app pesante come WhatsApp
+    let js = if policy.ultra {
+        "\"--optimize-for-size --max-lazy\""
+    } else {
+        "--optimize-for-size"
+    };
+    // Niente `--disable-site-isolation-trials`: l'isolamento dei siti (difesa Spectre) resta
+    // attivo anche in Ultra. SmartScreen (reputazione download/phishing) resta attivo.
+    let ultra = if policy.ultra {
+        " --enable-low-end-device-mode --disable-gpu-shader-disk-cache \
+          --enable-features=MemorySaverModeAggressive"
+    } else {
+        ""
+    };
+    let gpu = if policy.gpu { "" } else { " --disable-gpu" };
+    let autoplay = if policy.autoplay {
+        " --autoplay-policy=no-user-gesture-required"
+    } else {
+        ""
+    };
+    format!(
+        "--disable-features=msWebOOUI,msPdfOOUI,SpareRendererForSitePerProcess,BackForwardCache,Prerender2,Translate \
+         --process-per-site --renderer-process-limit={limit} \
+         --disk-cache-size=67108864 --media-cache-size=33554432 --js-flags={js}{ultra}{gpu}{autoplay}"
+    )
+}
+
+/// Secondi in background dopo i quali una scheda scende al livello memoria basso.
+const BACKGROUND_TRIM_SECS: u64 = 30;
+
+type Queue = Rc<RefCell<VecDeque<EngineEvent>>>;
+type Waker = std::sync::Arc<dyn Fn() + Send + Sync>;
+
+const MAX_IPC_BYTES: usize = 64 * 1024;
+
+/// Restituisce `(user_agent, sec_ch_ua, sec_ch_ua_full)` privi di qualsiasi riferimento a Edge,
+/// mantenendo la versione reale del motore Chromium e aggiungendo il brand `Chrust`.
+pub fn chrust_identity(runtime_ver: Option<&str>) -> (String, String, String) {
+    let full = runtime_ver
+        .map(str::trim)
+        .filter(|v| !v.is_empty() && v.chars().next().is_some_and(|c| c.is_ascii_digit()))
+        .unwrap_or("134.0.0.0");
+    let major = full.split('.').next().unwrap_or("134");
+    let ua = format!(
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36"
+    );
+    let ch_ua =
+        format!("\"Chromium\";v=\"{major}\", \"Google Chrome\";v=\"{major}\", \"Chrust\";v=\"1\"");
+    let ch_full = format!(
+        "\"Chromium\";v=\"{full}\", \"Google Chrome\";v=\"{full}\", \"Chrust\";v=\"1.2.0\""
+    );
+    (ua, ch_ua, ch_full)
+}
+
+/// Script injected in every page: purges Edge Client Hints, reports location and dirty-form state.
+const INIT_SCRIPT: &str = r#"(function(){
+if(window.__chrust)return;window.__chrust=1;
+try{var uad=navigator.userAgentData;if(uad&&uad.brands){
+var m=(navigator.userAgent.match(/Chrome\/(\d+)/)||[0,'134'])[1];
+var mapB=function(arr,full){var out=(arr||[]).filter(function(b){return !/Edge/i.test(b.brand)});
+if(!out.some(function(b){return b.brand==='Google Chrome'}))out.push({brand:'Google Chrome',version:full?m+'.0.0.0':m});
+if(!out.some(function(b){return b.brand==='Chrust'}))out.push({brand:'Chrust',version:full?'1.2.0':'1'});
+return out};
+var br=Object.freeze(mapB(uad.brands,false));
+var origHE=uad.getHighEntropyValues?uad.getHighEntropyValues.bind(uad):null;
+var proxy={brands:br,mobile:!!uad.mobile,platform:uad.platform||'Windows',
+toJSON:function(){return {brands:br,mobile:!!uad.mobile,platform:uad.platform||'Windows'}},
+getHighEntropyValues:function(hints){return origHE?origHE(hints).then(function(r){var c=Object.assign({},r);
+if(c.brands)c.brands=mapB(c.brands,false);if(c.fullVersionList)c.fullVersionList=mapB(c.fullVersionList,true);
+return c}):Promise.resolve({brands:br,mobile:false,platform:'Windows'})}};
+Object.defineProperty(Navigator.prototype,'userAgentData',{get:function(){return proxy},configurable:true});
+}}catch(e){}
+var post=function(o){try{window.ipc.postMessage(JSON.stringify(o))}catch(e){}};
+var loc=function(){post({t:'loc',href:location.href,title:document.title})};
+['pushState','replaceState'].forEach(function(k){var f=history[k];history[k]=function(){var r=f.apply(this,arguments);setTimeout(loc,0);return r}});
+addEventListener('popstate',loc);addEventListener('hashchange',loc);
+addEventListener('DOMContentLoaded',loc);
+var seen={};var scan=function(){var c={},i={},n=0;var all=document.querySelectorAll('[class],[id]');
+for(var k=0;k<all.length&&n<4000;k++){var e=all[k];if(e.id&&!seen['#'+e.id]){seen['#'+e.id]=1;i[e.id]=1;n++}
+var cl=e.classList;if(cl)for(var j=0;j<cl.length;j++){if(!seen['.'+cl[j]]){seen['.'+cl[j]]=1;c[cl[j]]=1;n++}}}
+if(n)post({t:'cls',classes:Object.keys(c),ids:Object.keys(i)})};
+addEventListener('DOMContentLoaded',scan);addEventListener('load',function(){setTimeout(scan,1200)});
+var dirty=false;
+document.addEventListener('input',function(){if(!dirty){dirty=true;post({t:'dirty',v:true})}},true);
+document.addEventListener('submit',function(){dirty=false;post({t:'dirty',v:false})},true);
+var top=window===window.top;
+var cred=function(){if(!top)return;var p=document.querySelector('input[type=password]');if(!p||!p.value)return;
+var u=null,ins=document.querySelectorAll('input');
+for(var i=0;i<ins.length;i++){if(ins[i]===p)break;var t=(ins[i].type||'text').toLowerCase();
+if((t==='text'||t==='email'||t==='tel')&&ins[i].value)u=ins[i]}
+post({t:'login',user:u?u.value:'',pass:p.value})};
+document.addEventListener('submit',cred,true);
+document.addEventListener('click',function(e){var b=e.target&&e.target.closest&&e.target.closest('button,input[type=submit]');
+if(b&&b.form&&b.form.querySelector('input[type=password]'))cred()},true);
+var pw=function(){if(top)post({t:'pw',v:!!document.querySelector('input[type=password]')})};
+addEventListener('DOMContentLoaded',pw);addEventListener('load',function(){setTimeout(pw,1200)});
+var live=0,mediaOn=false;
+var track=function(st){try{var ts=st.getTracks();live+=ts.length;if(!mediaOn&&live>0){mediaOn=true;post({t:'media',v:true})}
+ts.forEach(function(t){t.addEventListener('ended',function(){live--;if(live<=0&&mediaOn){mediaOn=false;live=0;post({t:'media',v:false})}})})}catch(e){}return st};
+if(navigator.mediaDevices){['getUserMedia','getDisplayMedia'].forEach(function(k){var f=navigator.mediaDevices[k];
+if(f){navigator.mediaDevices[k]=function(){return f.apply(this,arguments).then(track)}}})}
+window.__chrustState=function(){return {x:scrollX,y:scrollY,dirty:dirty}};
+var gh=/(^|\.)(google\.[a-z.]+|youtube\.com)$/.test(location.hostname);
+if(top&&gh){var acct=function(){var n='',e='',lab='';
+var a=document.querySelector('a[aria-label*="Account Google:"],a[aria-label*="Google Account:"],a[aria-label*="Compte Google"],a[aria-label*="Google-Konto"],a[aria-label*="Cuenta de Google"]');
+if(a){var l=a.getAttribute('aria-label')||'';lab=l;var m=l.match(/:\s*([^\n(]*?)\s*[\n(]+\s*([^\s()]+@[^\s()]+)\s*\)?/);if(m){n=m[1];e=m[2]}}
+if(!e){var d=document.querySelector('[data-email]');if(d)e=d.getAttribute('data-email')||''}
+if(!e&&location.hostname==='myaccount.google.com'){var t=document.body?document.body.innerText:'';var mm=t.match(/([^\s@]+@[^\s@]+\.[a-z]{2,})/i);if(mm)e=mm[1];
+var h=document.querySelector('h1');if(h&&!n)n=(h.innerText||'').replace(/^(Benvenuto|Welcome)[,\s]*/i,'').trim()}
+if(e||lab)post({t:'gacct',name:n,email:e,label:lab})};
+addEventListener('load',function(){setTimeout(acct,1500);setTimeout(acct,5000)})}
+if(top&&location.hostname==='mail.google.com'){var u=function(x){return x.replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&#39;/g,"'").replace(/&amp;/g,'&')};
+var feed=function(){fetch('/mail/u/0/feed/atom',{credentials:'include'}).then(function(r){return r.text()}).then(function(x){
+var c=(x.match(/<fullcount>(\d+)<\/fullcount>/)||[])[1]||'0';var es=[];var re=/<entry>([\s\S]*?)<\/entry>/g,m;
+while((m=re.exec(x))&&es.length<5){var t=(m[1].match(/<title>([\s\S]*?)<\/title>/)||[])[1]||'';var n=(m[1].match(/<author>[\s\S]*?<name>([\s\S]*?)<\/name>/)||[])[1]||'';es.push({f:u(n),s:u(t)})}
+post({t:'gmail',unread:parseInt(c,10)||0,items:es})}).catch(function(){})};
+addEventListener('load',function(){setTimeout(feed,2500)});setInterval(feed,120000)}
+})();"#;
+
+struct Tab {
+    view: WebView,
+    profile: String,
+    blocked: Rc<std::cell::Cell<u32>>,
+    visible: bool,
+    frozen: bool,
+    bounds: Option<PxRect>,
+    /// Livello memoria WebView2 attualmente impostato su "basso".
+    mem_low: bool,
+    /// Da quando la scheda non e' visibile.
+    hidden_since: Option<std::time::Instant>,
+    /// Working set gia' ridotto dall'ultima volta che era visibile.
+    trimmed: bool,
+    /// Ritaglio attuale della WebView (bounds, buchi locali) sotto i popup egui.
+    clip: (Option<PxRect>, Vec<PxRect>),
+}
+
+pub struct Engine {
+    web_context: WebContext,
+    tabs: HashMap<TabId, Tab>,
+    events: Queue,
+    waker: Waker,
+    download_dir: PathBuf,
+    state_tx: crossbeam_channel::Sender<(TabId, String)>,
+    state_rx: crossbeam_channel::Receiver<(TabId, String)>,
+    eval_tx: crossbeam_channel::Sender<(TabId, u64, String)>,
+    eval_rx: crossbeam_channel::Receiver<(TabId, u64, String)>,
+    filter: Option<std::sync::Arc<dyn RequestFilter>>,
+    extra_scripts: Vec<String>,
+    ram: RamPolicy,
+    /// Numero di processi renderer ridotti con `EmptyWorkingSet` (diagnostica/selftest).
+    trimmed_total: Rc<std::cell::Cell<u32>>,
+    /// Ultima notifica web mostrata per scheda (per riportare il clic alla pagina).
+    notifications: Rc<RefCell<HashMap<TabId, Notification>>>,
+    /// Richieste di permesso notifiche in attesa della risposta dell'utente.
+    permission_requests: Rc<RefCell<HashMap<TabId, PendingPermission>>>,
+    /// Download di file eseguibili sospesi in attesa della conferma dell'utente (id -> scheda).
+    download_requests: Rc<RefCell<HashMap<u64, (TabId, PendingDownload)>>>,
+    next_download: Rc<std::cell::Cell<u64>>,
+    /// Sospende ogni download finche' l'utente non sceglie dove salvarlo.
+    ask_download_path: Rc<std::cell::Cell<bool>>,
+    /// Percorsi gia' assegnati a download di questa sessione (anche se ancora in corso).
+    reserved_downloads: Rc<RefCell<std::collections::HashSet<PathBuf>>>,
+    /// Operazioni di download vive, per percorso finale (per annullarle dall'elenco).
+    download_ops: Rc<RefCell<HashMap<PathBuf, DownloadOp>>>,
+    /// Tempo speso nel filtro richieste sul thread UI (misura continua, costo trascurabile).
+    filter_stats: Rc<std::cell::Cell<FilterStats>>,
+    /// Motivo dell'ultimo download interrotto, per URL (letto una volta da `take_download_reason`).
+    download_reasons: Rc<RefCell<HashMap<String, &'static str>>>,
+    /// Cartella dati WebView2 (marker delle migrazioni per profilo).
+    data_dir: PathBuf,
+    /// One WebContext per data directory is unnecessary: profiles share the environment.
+    _marker: (),
+}
+
+type Notification = webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Notification;
+type PendingPermission = (
+    webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2PermissionRequestedEventArgs,
+    webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Deferral,
+);
+type DownloadOp = webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2DownloadOperation;
+
+/// Testo per `COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON` (valori stabili dell'SDK WebView2).
+pub fn interrupt_reason_text(reason: i32) -> &'static str {
+    match reason {
+        6 => "bloccato da SmartScreen: file pericoloso",
+        8 | 9 => "bloccato dai criteri di sicurezza di Windows",
+        2 => "accesso negato alla cartella dei download",
+        3 => "spazio su disco insufficiente",
+        4 => "nome del file troppo lungo",
+        5 => "file troppo grande per il disco",
+        12..=16 => "errore di rete",
+        17..=25 => "il server ha rifiutato o interrotto il download",
+        26 | 27 => "annullato",
+        28 => "messo in pausa",
+        29 => "processo di download terminato in modo anomalo",
+        _ => "errore durante il salvataggio del file",
+    }
+}
+
+/// Costo del gestore `WebResourceRequested` (eseguito sul thread UI per ogni richiesta).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FilterStats {
+    pub requests: u64,
+    pub total_us: u64,
+    pub max_us: u64,
+}
+
+impl FilterStats {
+    fn add(self, us: u64) -> Self {
+        Self {
+            requests: self.requests + 1,
+            total_us: self.total_us + us,
+            max_us: self.max_us.max(us),
+        }
+    }
+
+    /// Tempo medio per richiesta in microsecondi.
+    pub fn avg_us(&self) -> f64 {
+        if self.requests == 0 {
+            0.0
+        } else {
+            self.total_us as f64 / self.requests as f64
+        }
+    }
+}
+
+/// Registra la durata del gestore anche quando esce in anticipo con `?`.
+struct TimedFilter<'a>(&'a std::cell::Cell<FilterStats>, std::time::Instant);
+
+impl Drop for TimedFilter<'_> {
+    fn drop(&mut self) {
+        let us = u64::try_from(self.1.elapsed().as_micros()).unwrap_or(u64::MAX);
+        self.0.set(self.0.get().add(us));
+    }
+}
+type PendingDownload = (
+    webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2DownloadStartingEventArgs,
+    webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Deferral,
+);
+
+/// Parti di `holes` che cadono dentro `b`, in coordinate locali alla WebView.
+fn local_holes(b: PxRect, holes: &[PxRect]) -> Vec<PxRect> {
+    let (bx2, by2) = (b.x + b.w as i32, b.y + b.h as i32);
+    holes
+        .iter()
+        .filter_map(|h| {
+            let x1 = h.x.max(b.x);
+            let y1 = h.y.max(b.y);
+            let x2 = (h.x + h.w as i32).min(bx2);
+            let y2 = (h.y + h.h as i32).min(by2);
+            (x2 > x1 && y2 > y1).then(|| PxRect {
+                x: x1 - b.x,
+                y: y1 - b.y,
+                w: (x2 - x1) as u32,
+                h: (y2 - y1) as u32,
+            })
+        })
+        .collect()
+}
+
+/// Regione della finestra contenitore di wry: tutta la WebView meno i buchi (nessuna
+/// regione se non ci sono buchi). Anche i clic nei buchi arrivano cosi' a egui.
+fn set_view_region(view: &WebView, b: PxRect, holes: &[PxRect]) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Gdi::{
+        CombineRgn, CreateRectRgn, DeleteObject, RGN_DIFF, SetWindowRgn,
+    };
+    use wry::WebViewExtWindows;
+    let mut hwnd = HWND::default();
+    // SAFETY: il controller e' un oggetto COM valido posseduto dalla WebView.
+    if unsafe { view.controller().ParentWindow(&mut hwnd) }.is_err() || hwnd.is_invalid() {
+        return false;
+    }
+    // SAFETY: le regioni GDI create qui sono distrutte (buchi) o cedute al sistema con
+    // `SetWindowRgn` (che ne diventa proprietario se riesce; altrimenti la distruggiamo).
+    unsafe {
+        if holes.is_empty() {
+            return SetWindowRgn(hwnd, None, true) != 0;
+        }
+        let rgn = CreateRectRgn(0, 0, b.w as i32, b.h as i32);
+        for h in holes {
+            let hole = CreateRectRgn(h.x, h.y, h.x + h.w as i32, h.y + h.h as i32);
+            CombineRgn(Some(rgn), Some(rgn), Some(hole), RGN_DIFF);
+            let _ = DeleteObject(hole.into());
+        }
+        if SetWindowRgn(hwnd, Some(rgn), true) == 0 {
+            let _ = DeleteObject(rgn.into());
+            return false;
+        }
+        true
+    }
+}
+
+/// True se il file scaricato e' eseguibile: il download richiede conferma (come Chrome/Edge).
+pub use common::files::is_risky_file as is_risky_download;
+
+/// Primo percorso libero `dir\nome`, `dir\nome (1).ext`, ...: non sovrascrive file esistenti
+/// ne' percorsi gia' assegnati ad altri download della sessione.
+fn unique_download_path(
+    dir: &std::path::Path,
+    name: &std::ffi::OsStr,
+    reserved: &mut std::collections::HashSet<PathBuf>,
+) -> PathBuf {
+    let first = dir.join(name);
+    let free = |p: &PathBuf, r: &std::collections::HashSet<PathBuf>| !p.exists() && !r.contains(p);
+    let path = if free(&first, reserved) {
+        first
+    } else {
+        let p = std::path::Path::new(name);
+        let stem = p.file_stem().map_or_else(
+            || "download".to_string(),
+            |s| s.to_string_lossy().into_owned(),
+        );
+        let ext = p
+            .extension()
+            .map(|e| format!(".{}", e.to_string_lossy()))
+            .unwrap_or_default();
+        (1..10_000)
+            .map(|i| dir.join(format!("{stem} ({i}){ext}")))
+            .find(|c| free(c, reserved))
+            .unwrap_or(first)
+    };
+    reserved.insert(path.clone());
+    path
+}
+
+/// Chiude un download sospeso: `allow = false` lo annulla.
+fn finish_download((args, deferral): PendingDownload, allow: bool) {
+    // SAFETY: args e deferral sono oggetti COM vivi tenuti dalla mappa fino a qui.
+    unsafe {
+        let _ = args.SetCancel(!allow);
+        let _ = deferral.Complete();
+    }
+}
+
+/// Chiude una richiesta di permesso; `allow = None` lascia decidere a WebView2 (nega).
+fn finish_permission((args, deferral): PendingPermission, allow: Option<bool>) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_PERMISSION_STATE_ALLOW, COREWEBVIEW2_PERMISSION_STATE_DENY,
+        ICoreWebView2PermissionRequestedEventArgs3,
+    };
+    use windows::core::Interface;
+    // SAFETY: args e deferral sono oggetti COM vivi tenuti dalla mappa fino a qui.
+    unsafe {
+        // `None` (scheda chiusa, richiesta sostituita): no solo per questa volta. Con lo
+        // stato DEFAULT WebView2 negherebbe da solo salvando il no nel profilo.
+        let _ = args.SetState(if allow == Some(true) {
+            COREWEBVIEW2_PERMISSION_STATE_ALLOW
+        } else {
+            COREWEBVIEW2_PERMISSION_STATE_DENY
+        });
+        // come Chrome: la scelta esplicita resta salvata nel profilo per quel sito
+        if let Ok(a3) = args.cast::<ICoreWebView2PermissionRequestedEventArgs3>() {
+            let _ = a3.SetSavesInProfile(allow.is_some());
+        }
+        let _ = deferral.Complete();
+    }
+}
+
+impl Engine {
+    /// `waker` is called (from the main thread) whenever an event is queued.
+    pub fn new(
+        data_dir: PathBuf,
+        download_dir: PathBuf,
+        waker: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
+        let (state_tx, state_rx) = crossbeam_channel::unbounded();
+        let (eval_tx, eval_rx) = crossbeam_channel::unbounded();
+        Self {
+            web_context: WebContext::new(Some(data_dir.clone())),
+            data_dir,
+            tabs: HashMap::new(),
+            events: Rc::new(RefCell::new(VecDeque::new())),
+            waker: std::sync::Arc::new(waker),
+            state_tx,
+            state_rx,
+            eval_tx,
+            eval_rx,
+            filter: None,
+            extra_scripts: Vec::new(),
+            ram: RamPolicy::default(),
+            trimmed_total: Rc::new(std::cell::Cell::new(0)),
+            notifications: Rc::new(RefCell::new(HashMap::new())),
+            permission_requests: Rc::new(RefCell::new(HashMap::new())),
+            download_requests: Rc::new(RefCell::new(HashMap::new())),
+            next_download: Rc::new(std::cell::Cell::new(1)),
+            ask_download_path: Rc::new(std::cell::Cell::new(false)),
+            reserved_downloads: Rc::new(RefCell::new(std::collections::HashSet::new())),
+            download_ops: Rc::new(RefCell::new(HashMap::new())),
+            filter_stats: Rc::new(std::cell::Cell::new(FilterStats::default())),
+            download_reasons: Rc::new(RefCell::new(HashMap::new())),
+            _marker: (),
+            download_dir,
+        }
+    }
+
+    pub fn tab_count(&self) -> usize {
+        self.tabs.len()
+    }
+
+    pub fn has_tab(&self, id: TabId) -> bool {
+        self.tabs.contains_key(&id)
+    }
+
+    /// Takes all pending events.
+    pub fn drain_events(&self) -> Vec<EngineEvent> {
+        while let Ok((tab, json)) = self.state_rx.try_recv() {
+            self.events
+                .borrow_mut()
+                .push_back(EngineEvent::State { tab, json });
+        }
+        while let Ok((tab, tag, json)) = self.eval_rx.try_recv() {
+            self.events
+                .borrow_mut()
+                .push_back(EngineEvent::Eval { tab, tag, json });
+        }
+        self.events.borrow_mut().drain(..).collect()
+    }
+
+    fn push(events: &Queue, waker: &Waker, ev: EngineEvent) {
+        events.borrow_mut().push_back(ev);
+        waker();
+    }
+
+    /// Creates the WebView of tab `id` (ids are owned by the UI model; hidden until `layout`).
+    pub fn create_tab(
+        &mut self,
+        id: TabId,
+        parent: &impl HasWindowHandle,
+        url: &str,
+        bounds: PxRect,
+        opts: &TabOptions,
+    ) -> Result<(), EngineError> {
+        let (ev, wk) = (self.events.clone(), self.waker.clone());
+        let environment = self.tabs.values().next().map(|t| t.view.environment());
+        let (ua, _, _) = chrust_identity(wry::webview_version().ok().as_deref());
+        let mut builder = WebViewBuilder::new_with_web_context(&mut self.web_context)
+            .with_user_agent(&ua)
+            .with_devtools(true)
+            .with_autoplay(self.ram.autoplay)
+            .with_visible(false)
+            .with_bounds(bounds.to_wry())
+            .with_initialization_script(INIT_SCRIPT);
+        tracing::info!("tab {id}: {} extra scripts", self.extra_scripts.len());
+        for script in &self.extra_scripts {
+            builder = builder.with_initialization_script(script.clone());
+        }
+        if !opts.profile.is_empty() {
+            builder = builder.with_profile_name(opts.profile.clone());
+        }
+        if let Some(dark) = opts.dark {
+            builder = builder.with_theme(if dark {
+                wry::Theme::Dark
+            } else {
+                wry::Theme::Light
+            });
+        }
+        if let Some(env) = environment {
+            // One shared environment = one browser process (§3.10).
+            builder = builder.with_environment(env);
+        } else {
+            // Il primo WebView crea l'ambiente: gli argomenti valgono per tutti i profili.
+            builder = builder.with_additional_browser_args(browser_args(self.ram));
+        }
+        if !url.is_empty() {
+            builder = builder.with_url(url);
+        }
+        let (e1, w1) = (ev.clone(), wk.clone());
+        builder = builder.with_on_page_load_handler(move |event, url| {
+            let loading = matches!(event, PageLoadEvent::Started);
+            Self::push(&e1, &w1, EngineEvent::Navigated { tab: id, url });
+            Self::push(&e1, &w1, EngineEvent::Loading { tab: id, loading });
+        });
+        let (e2, w2) = (ev.clone(), wk.clone());
+        builder = builder.with_document_title_changed_handler(move |title| {
+            Self::push(&e2, &w2, EngineEvent::Title { tab: id, title });
+        });
+        let (e3, w3) = (ev.clone(), wk.clone());
+        builder = builder.with_new_window_req_handler(move |url, _features| {
+            Self::push(&e3, &w3, EngineEvent::NewTab { from: id, url });
+            NewWindowResponse::Deny
+        });
+        let (e4, w4) = (ev.clone(), wk.clone());
+        builder = builder.with_ipc_handler(move |req| {
+            let source = req.uri().to_string();
+            let msg = req.into_body();
+            if msg.len() <= MAX_IPC_BYTES {
+                Self::push(
+                    &e4,
+                    &w4,
+                    EngineEvent::Ipc {
+                        tab: id,
+                        msg,
+                        source,
+                    },
+                );
+            }
+        });
+        let (e5, w5) = (ev.clone(), wk.clone());
+        let dl_dir = self.download_dir.clone();
+        let reserved = self.reserved_downloads.clone();
+        builder = builder.with_download_started_handler(move |url, path| {
+            let name = path
+                .file_name()
+                .map(|n| n.to_os_string())
+                .unwrap_or_else(|| "download".into());
+            // mai sovrascrivere un file esistente (o un altro download in corso con lo stesso nome)
+            *path = unique_download_path(&dl_dir, &name, &mut reserved.borrow_mut());
+            Self::push(
+                &e5,
+                &w5,
+                EngineEvent::DownloadStarted {
+                    tab: id,
+                    url,
+                    path: path.clone(),
+                },
+            );
+            true
+        });
+        let (e6, w6) = (ev, wk);
+        builder = builder.with_download_completed_handler(move |url, path, success| {
+            Self::push(
+                &e6,
+                &w6,
+                EngineEvent::DownloadFinished { url, path, success },
+            );
+        });
+        let view = builder.build_as_child(parent)?;
+        let blocked = Rc::new(std::cell::Cell::new(0u32));
+        self.install_filter_hook(id, &view, blocked.clone());
+        self.install_accelerator_hook(id, &view);
+        self.install_com_hooks(id, &view);
+        self.install_download_guard(id, &view);
+        self.install_audio_hook(id, &view);
+        self.reset_auto_denied_notifications(&view, &opts.profile);
+        self.tabs.insert(
+            id,
+            Tab {
+                view,
+                profile: opts.profile.clone(),
+                blocked,
+                visible: false,
+                frozen: false,
+                bounds: Some(bounds),
+                mem_low: false,
+                hidden_since: None,
+                trimmed: false,
+                clip: (None, Vec::new()),
+            },
+        );
+        Ok(())
+    }
+
+    /// ProcessFailed and ContainsFullScreenElementChanged events (§3.12, §3.14).
+    fn install_com_hooks(&self, id: TabId, view: &WebView) {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+            COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED,
+            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
+            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE,
+        };
+        use webview2_com::{
+            ContainsFullScreenElementChangedEventHandler, ProcessFailedEventHandler,
+        };
+        let core = view.webview();
+
+        let (ev, wk) = (self.events.clone(), self.waker.clone());
+        let failed = ProcessFailedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED;
+            // SAFETY: `args` is a live COM object for the duration of the callback.
+            unsafe { args.ProcessFailedKind(&mut kind)? };
+            let fatal = [
+                COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+                COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
+                COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED,
+                COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE,
+            ]
+            .contains(&kind);
+            if fatal {
+                Self::push(
+                    &ev,
+                    &wk,
+                    EngineEvent::Crashed {
+                        tab: id,
+                        kind: kind.0,
+                    },
+                );
+            }
+            Ok(())
+        }));
+        let mut token = 0i64;
+        // SAFETY: `core` is a valid COM interface owned by the WebView; handler and token are valid.
+        if let Err(e) = unsafe { core.add_ProcessFailed(&failed, &mut token) } {
+            tracing::warn!("ProcessFailed hook failed: {e}");
+        }
+
+        let (ev, wk) = (self.events.clone(), self.waker.clone());
+        let core2 = core.clone();
+        let fs = ContainsFullScreenElementChangedEventHandler::create(Box::new(move |_, _| {
+            let mut on = windows::core::BOOL(0);
+            // SAFETY: `core2` is a valid COM interface; `on` is a valid out pointer.
+            unsafe { core2.ContainsFullScreenElement(&mut on)? };
+            Self::push(
+                &ev,
+                &wk,
+                EngineEvent::FullScreen {
+                    tab: id,
+                    on: on.as_bool(),
+                },
+            );
+            Ok(())
+        }));
+        let mut token = 0i64;
+        // SAFETY: as above.
+        if let Err(e) = unsafe { core.add_ContainsFullScreenElementChanged(&fs, &mut token) } {
+            tracing::warn!("ContainsFullScreenElementChanged hook failed: {e}");
+        }
+        self.install_notification_hook(id, view);
+        self.install_permission_hook(id, view);
+    }
+
+    /// Una tantum per profilo: le versioni precedenti non gestivano il permesso notifiche e
+    /// WebView2 salvava un "nega" automatico (es. WhatsApp) mai scelto dall'utente. Lo riporta a
+    /// "chiedi", cosi' compare la barra Consenti/Blocca.
+    fn reset_auto_denied_notifications(&self, view: &WebView, profile: &str) {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS,
+            COREWEBVIEW2_PERMISSION_STATE, COREWEBVIEW2_PERMISSION_STATE_DEFAULT,
+            COREWEBVIEW2_PERMISSION_STATE_DENY, ICoreWebView2_13, ICoreWebView2Profile4,
+        };
+        use webview2_com::{
+            GetNonDefaultPermissionSettingsCompletedHandler, SetPermissionStateCompletedHandler,
+            take_pwstr,
+        };
+        use windows::core::{HSTRING, Interface, PWSTR};
+        let safe: String = profile
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect();
+        let marker = self.data_dir.join(format!("notif-reset-{safe}"));
+        if marker.exists() {
+            return;
+        }
+        let _ = std::fs::create_dir_all(&self.data_dir);
+        let _ = std::fs::write(&marker, b"1");
+        let Ok(core13) = view.webview().cast::<ICoreWebView2_13>() else {
+            return;
+        };
+        // SAFETY: valid COM interfaces owned by the WebView.
+        let Some(p4) = unsafe { core13.Profile() }
+            .ok()
+            .and_then(|p| p.cast::<ICoreWebView2Profile4>().ok())
+        else {
+            return;
+        };
+        let p4c = p4.clone();
+        let handler =
+            GetNonDefaultPermissionSettingsCompletedHandler::create(Box::new(move |hr, list| {
+                let Some(list) = list.filter(|_| hr.is_ok()) else {
+                    return Ok(());
+                };
+                let mut n = 0u32;
+                // SAFETY: live COM collection during the callback; PWSTR freed by take_pwstr.
+                unsafe {
+                    list.Count(&mut n)?;
+                    for i in 0..n {
+                        let s = list.GetValueAtIndex(i)?;
+                        let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
+                        let mut state = COREWEBVIEW2_PERMISSION_STATE::default();
+                        s.PermissionKind(&mut kind)?;
+                        s.PermissionState(&mut state)?;
+                        if kind != COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS
+                            || state != COREWEBVIEW2_PERMISSION_STATE_DENY
+                        {
+                            continue;
+                        }
+                        let mut o = PWSTR::null();
+                        s.PermissionOrigin(&mut o)?;
+                        let origin = HSTRING::from(take_pwstr(o));
+                        let done = SetPermissionStateCompletedHandler::create(Box::new(|_| Ok(())));
+                        let _ = p4c.SetPermissionState(
+                            kind,
+                            &origin,
+                            COREWEBVIEW2_PERMISSION_STATE_DEFAULT,
+                            &done,
+                        );
+                    }
+                }
+                Ok(())
+            }));
+        // SAFETY: valid interface and handler.
+        if let Err(e) = unsafe { p4.GetNonDefaultPermissionSettings(&handler) } {
+            tracing::debug!("GetNonDefaultPermissionSettings: {e}");
+        }
+    }
+
+    /// Notifiche web: invece della UI di WebView2 (visibile solo a finestra aperta) l'app le
+    /// mostra come notifiche di Windows. Runtime troppo vecchio: resta il comportamento di default.
+    fn install_notification_hook(&self, id: TabId, view: &WebView) {
+        use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_24;
+        use webview2_com::{NotificationReceivedEventHandler, take_pwstr};
+        use windows::core::{Interface, PWSTR};
+        let Ok(core24) = view.webview().cast::<ICoreWebView2_24>() else {
+            return;
+        };
+        let (ev, wk, store) = (
+            self.events.clone(),
+            self.waker.clone(),
+            self.notifications.clone(),
+        );
+        let handler = NotificationReceivedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            // SAFETY: `args` and the notification are live COM objects during the callback;
+            // PWSTR values returned by WebView2 are freed by `take_pwstr`.
+            let (origin, title, body, n) = unsafe {
+                let (mut o, mut t, mut b) = (PWSTR::null(), PWSTR::null(), PWSTR::null());
+                args.SenderOrigin(&mut o)?;
+                let n = args.Notification()?;
+                n.Title(&mut t)?;
+                n.Body(&mut b)?;
+                args.SetHandled(true)?;
+                let _ = n.ReportShown();
+                (take_pwstr(o), take_pwstr(t), take_pwstr(b), n)
+            };
+            store.borrow_mut().insert(id, n);
+            Self::push(
+                &ev,
+                &wk,
+                EngineEvent::WebNotification {
+                    tab: id,
+                    origin,
+                    title,
+                    body,
+                },
+            );
+            Ok(())
+        }));
+        let mut token = 0i64;
+        // SAFETY: valid COM interface owned by the WebView; handler and token are valid.
+        if let Err(e) = unsafe { core24.add_NotificationReceived(&handler, &mut token) } {
+            tracing::warn!("NotificationReceived hook failed: {e}");
+        }
+    }
+
+    /// Permesso notifiche: WebView2 senza handler lo nega in silenzio. Qui si rinvia la
+    /// risposta (deferral) e l'app chiede all'utente con una barra come Chrome. Gli altri
+    /// permessi (camera, microfono...) restano al prompt nativo di WebView2.
+    fn install_permission_hook(&self, id: TabId, view: &WebView) {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS,
+        };
+        use webview2_com::{PermissionRequestedEventHandler, take_pwstr};
+        use windows::core::PWSTR;
+        let (ev, wk, pending) = (
+            self.events.clone(),
+            self.waker.clone(),
+            self.permission_requests.clone(),
+        );
+        let handler = PermissionRequestedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
+            // SAFETY: `args` is a live COM object during the callback; the PWSTR is freed by
+            // `take_pwstr`; the deferral keeps the request open after the callback returns.
+            let (origin, deferral) = unsafe {
+                args.PermissionKind(&mut kind)?;
+                if kind != COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS {
+                    return Ok(());
+                }
+                let mut uri = PWSTR::null();
+                args.Uri(&mut uri)?;
+                (take_pwstr(uri), args.GetDeferral()?)
+            };
+            if let Some(old) = pending.borrow_mut().insert(id, (args, deferral)) {
+                finish_permission(old, None);
+            }
+            Self::push(
+                &ev,
+                &wk,
+                EngineEvent::NotificationPermission { tab: id, origin },
+            );
+            Ok(())
+        }));
+        let mut token = 0i64;
+        // SAFETY: valid COM interface owned by the WebView; handler and token are valid.
+        if let Err(e) = unsafe { view.webview().add_PermissionRequested(&handler, &mut token) } {
+            tracing::warn!("PermissionRequested hook failed: {e}");
+        }
+    }
+
+    /// Risposta dell'utente alla barra "vuole inviarti notifiche" (salvata nel profilo);
+    /// `None` = barra chiusa senza scegliere (negata solo per questa volta).
+    pub fn answer_notification_permission(&self, id: TabId, allow: Option<bool>) {
+        if let Some(p) = self.permission_requests.borrow_mut().remove(&id) {
+            finish_permission(p, allow);
+        }
+    }
+
+    /// Risposta dell'utente alla barra "file eseguibile": `allow = false` annulla il download.
+    /// Restituisce false se la richiesta non esiste piu' (scheda chiusa, gia' risposta).
+    pub fn answer_download(&self, id: u64, allow: bool) -> bool {
+        let pending = self.download_requests.borrow_mut().remove(&id);
+        match pending {
+            Some((_, p)) => {
+                finish_download(p, allow);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Annulla un download in corso (pulsante "Annulla" dell'elenco). False se non e' piu' vivo.
+    pub fn cancel_download(&self, path: &std::path::Path) -> bool {
+        use webview2_com::take_pwstr;
+        use windows::core::PWSTR;
+        let mut ops = self.download_ops.borrow_mut();
+        // chiave registrata all'avvio; in alternativa il percorso attuale dell'operazione
+        let key = if ops.contains_key(path) {
+            Some(path.to_path_buf())
+        } else {
+            ops.iter()
+                .find(|(_, op)| {
+                    let mut p = PWSTR::null();
+                    // SAFETY: interfaccia COM valida; la PWSTR e' liberata da `take_pwstr`.
+                    unsafe { op.ResultFilePath(&mut p) }.is_ok()
+                        && std::path::Path::new(&take_pwstr(p)) == path
+                })
+                .map(|(k, _)| k.clone())
+        };
+        let op = key.and_then(|k| ops.remove(&k));
+        drop(ops);
+        // SAFETY: interfaccia COM valida tenuta dalla mappa fino a qui.
+        op.is_some_and(|op| unsafe { op.Cancel() }.is_ok())
+    }
+
+    /// Attiva/disattiva "Chiedi dove salvare ogni file" (vale per i download successivi).
+    pub fn set_ask_download_path(&self, on: bool) {
+        self.ask_download_path.set(on);
+    }
+
+    /// Risposta alla finestra "Salva con nome": `Some(percorso)` salva li', `None` annulla.
+    /// Restituisce false se la richiesta non esiste piu' (scheda chiusa, gia' risposta).
+    pub fn answer_download_to(&self, id: u64, path: Option<&std::path::Path>) -> bool {
+        use windows::core::{HSTRING, PWSTR};
+        let pending = self.download_requests.borrow_mut().remove(&id);
+        let Some((_, (args, deferral))) = pending else {
+            return false;
+        };
+        let Some(new) = path else {
+            finish_download((args, deferral), false);
+            return true;
+        };
+        // SAFETY: `args` e' l'oggetto COM vivo della richiesta sospesa (deferral non ancora
+        // completato): WebView2 permette di cambiare il percorso finche' il deferral e' aperto.
+        let old = unsafe {
+            let mut p = PWSTR::null();
+            args.ResultFilePath(&mut p)
+                .ok()
+                .map(|_| PathBuf::from(webview2_com::take_pwstr(p)))
+        };
+        let set = unsafe { args.SetResultFilePath(&HSTRING::from(new.as_os_str())) };
+        if let Err(e) = set {
+            tracing::warn!("percorso download non impostato: {e}");
+            finish_download((args, deferral), false);
+            return true;
+        }
+        if let Some(old) = old {
+            let mut ops = self.download_ops.borrow_mut();
+            if let Some(op) = ops.remove(&old) {
+                ops.insert(new.to_path_buf(), op);
+            }
+            let mut reserved = self.reserved_downloads.borrow_mut();
+            reserved.remove(&old);
+            reserved.insert(new.to_path_buf());
+        }
+        finish_download((args, deferral), true);
+        true
+    }
+
+    /// Motivo dell'interruzione di un download appena fallito (se WebView2 l'ha riportato).
+    pub fn take_download_reason(&self, url: &str) -> Option<&'static str> {
+        self.download_reasons.borrow_mut().remove(url)
+    }
+
+    /// Statistiche del filtro richieste (AdBlock + Client Hints) da quando e' partito il motore.
+    pub fn filter_stats(&self) -> FilterStats {
+        self.filter_stats.get()
+    }
+
+    /// Dimentica le operazioni di download non piu' in corso (chiamata a ogni fine download).
+    pub fn prune_downloads(&self) {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            COREWEBVIEW2_DOWNLOAD_STATE, COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS,
+        };
+        self.download_ops.borrow_mut().retain(|_, op| {
+            let mut st = COREWEBVIEW2_DOWNLOAD_STATE::default();
+            // SAFETY: interfaccia COM valida tenuta dalla mappa.
+            unsafe { op.State(&mut st) }.is_ok() && st == COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS
+        });
+    }
+
+    /// Download in attesa di conferma (diagnostica/selftest).
+    pub fn pending_downloads(&self) -> usize {
+        self.download_requests.borrow().len()
+    }
+
+    /// Sospende (deferral) i download di file eseguibili finche' l'utente non conferma.
+    /// Registrato dopo il gestore di wry, quindi `ResultFilePath` e' gia' quello definitivo.
+    fn install_download_guard(&self, id: TabId, view: &WebView) {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON, COREWEBVIEW2_DOWNLOAD_STATE,
+            COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED, ICoreWebView2_4, ICoreWebView2Settings8,
+        };
+        use webview2_com::{DownloadStartingEventHandler, StateChangedEventHandler, take_pwstr};
+        use windows::core::{Interface, PWSTR};
+        // SmartScreen esplicito (reputazione di siti e download), indipendente dai default.
+        // SAFETY: interfacce COM valide possedute dalla WebView.
+        let reputation = unsafe { view.webview().Settings() }
+            .and_then(|s| s.cast::<ICoreWebView2Settings8>())
+            .and_then(|s| unsafe { s.SetIsReputationCheckingRequired(true) });
+        if let Err(e) = reputation {
+            tracing::warn!("SmartScreen (IsReputationCheckingRequired) non impostato: {e}");
+        }
+        let Ok(core4) = view.webview().cast::<ICoreWebView2_4>() else {
+            tracing::warn!("ICoreWebView2_4 non disponibile: nessuna conferma download");
+            return;
+        };
+        let (ev, wk) = (self.events.clone(), self.waker.clone());
+        let (pending, next) = (self.download_requests.clone(), self.next_download.clone());
+        let ops = self.download_ops.clone();
+        let reasons = self.download_reasons.clone();
+        let ask = self.ask_download_path.clone();
+        let handler = DownloadStartingEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            // SAFETY: `args` e' un oggetto COM vivo durante il callback; le PWSTR sono liberate
+            // da `take_pwstr`; il deferral tiene aperta la richiesta dopo il callback.
+            let (path, url, op) = unsafe {
+                let mut p = PWSTR::null();
+                args.ResultFilePath(&mut p)?;
+                let op = args.DownloadOperation()?;
+                let mut u = PWSTR::null();
+                op.Uri(&mut u)?;
+                (take_pwstr(p), take_pwstr(u), op)
+            };
+            // motivo dell'interruzione (SmartScreen, rete, disco...) letto da WebView2: wry passa
+            // solo "non riuscito". Il gestore di wry e' registrato prima, ma l'app legge il motivo
+            // solo dopo la fine del callback, quando entrambi sono gia' stati eseguiti.
+            let (reasons_cb, url_cb) = (reasons.clone(), url.clone());
+            let on_state = StateChangedEventHandler::create(Box::new(move |op, _| {
+                let Some(op) = op else { return Ok(()) };
+                let mut state = COREWEBVIEW2_DOWNLOAD_STATE::default();
+                let mut why = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON::default();
+                // SAFETY: oggetto COM vivo durante il callback.
+                unsafe {
+                    op.State(&mut state)?;
+                    let mut map = reasons_cb.borrow_mut();
+                    if state == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED {
+                        op.InterruptReason(&mut why)?;
+                        if map.len() >= 64 {
+                            map.clear(); // mai crescita illimitata
+                        }
+                        map.insert(url_cb.clone(), interrupt_reason_text(why.0));
+                    } else {
+                        // ripreso o completato: nessun motivo vecchio resta in memoria
+                        map.remove(&url_cb);
+                    }
+                }
+                Ok(())
+            }));
+            let mut tok = 0i64;
+            // SAFETY: interfaccia COM valida; handler e token validi.
+            if let Err(e) = unsafe { op.add_StateChanged(&on_state, &mut tok) } {
+                tracing::debug!("StateChanged download non registrato: {e}");
+            }
+            ops.borrow_mut().insert(PathBuf::from(&path), op);
+            let name = std::path::Path::new(&path)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let risky = is_risky_download(&name);
+            if !risky && !ask.get() {
+                return Ok(());
+            }
+            // SAFETY: come sopra.
+            let deferral = unsafe { args.GetDeferral()? };
+            let did = next.get();
+            next.set(did + 1);
+            pending.borrow_mut().insert(did, (id, (args, deferral)));
+            let path = PathBuf::from(path);
+            let event = if risky {
+                EngineEvent::DownloadConfirm {
+                    tab: id,
+                    id: did,
+                    url,
+                    name,
+                    path,
+                }
+            } else {
+                EngineEvent::DownloadSaveAs {
+                    tab: id,
+                    id: did,
+                    url,
+                    path,
+                }
+            };
+            Self::push(&ev, &wk, event);
+            Ok(())
+        }));
+        let mut token = 0i64;
+        // SAFETY: interfaccia COM valida posseduta dalla WebView; handler e token validi.
+        if let Err(e) = unsafe { core4.add_DownloadStarting(&handler, &mut token) } {
+            tracing::warn!("DownloadStarting hook failed: {e}");
+        }
+    }
+
+    /// L'utente ha cliccato la notifica di Windows: la pagina riceve `notification.onclick`
+    /// (es. WhatsApp apre la chat giusta).
+    pub fn click_notification(&self, id: TabId) {
+        if let Some(n) = self.notifications.borrow_mut().remove(&id) {
+            // SAFETY: valid COM interface kept alive by the map until now.
+            let _ = unsafe { n.ReportClicked() };
+        }
+    }
+
+    /// Network request filter (ad blocking + Sec-CH-UA Chrust Client Hints): `WebResourceRequested` on every request.
+    fn install_filter_hook(&self, id: TabId, view: &WebView, blocked: Rc<std::cell::Cell<u32>>) {
+        use webview2_com::Microsoft::Web::WebView2::Win32::*;
+        use webview2_com::{WebResourceRequestedEventHandler, take_pwstr};
+        use windows::Win32::System::Com::IStream;
+        use windows::core::{PCWSTR, PWSTR, w};
+        let filter = self.filter.clone();
+        let (_, ch_ua_s, ch_full_s) = chrust_identity(wry::webview_version().ok().as_deref());
+        let ch_ua_w: Vec<u16> = ch_ua_s.encode_utf16().chain(std::iter::once(0)).collect();
+        let ch_full_w: Vec<u16> = ch_full_s.encode_utf16().chain(std::iter::once(0)).collect();
+        let core = view.webview();
+        let env = view.environment();
+        let (ev, wk) = (self.events.clone(), self.waker.clone());
+        let core_cb = core.clone();
+        let stats = self.filter_stats.clone();
+        let handler = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+            let _timed = TimedFilter(&stats, std::time::Instant::now());
+            let Some(args) = args else { return Ok(()) };
+            // SAFETY: all COM objects are live for the duration of the callback; PWSTR values
+            // returned by WebView2 are freed by `take_pwstr`.
+            unsafe {
+                let request = args.Request()?;
+                if let Ok(headers) = request.Headers() {
+                    let mut has_ch = windows::core::BOOL(0);
+                    if headers.Contains(w!("Sec-CH-UA"), &mut has_ch).is_ok() && has_ch.as_bool() {
+                        let _ = headers.SetHeader(w!("Sec-CH-UA"), PCWSTR(ch_ua_w.as_ptr()));
+                    }
+                    let mut has_full = windows::core::BOOL(0);
+                    if headers
+                        .Contains(w!("Sec-CH-UA-Full-Version-List"), &mut has_full)
+                        .is_ok()
+                        && has_full.as_bool()
+                    {
+                        let _ = headers.SetHeader(
+                            w!("Sec-CH-UA-Full-Version-List"),
+                            PCWSTR(ch_full_w.as_ptr()),
+                        );
+                    }
+                }
+                let Some(filter) = &filter else {
+                    return Ok(());
+                };
+                let mut uri = PWSTR::null();
+                request.Uri(&mut uri)?;
+                let url = take_pwstr(uri);
+                let mut ctx = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
+                args.ResourceContext(&mut ctx)?;
+                let mut src = PWSTR::null();
+                core_cb.Source(&mut src)?;
+                let source = take_pwstr(src);
+                let kind = match ctx {
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT => "document",
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET => "stylesheet",
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE => "image",
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA => "media",
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT => "font",
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT => "script",
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST
+                    | COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH => "xmlhttprequest",
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET => "websocket",
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING => "ping",
+                    _ => "other",
+                };
+                if kind != "document" && filter.should_block(&url, &source, kind) {
+                    let resp = env.CreateWebResourceResponse(
+                        None::<&IStream>,
+                        403,
+                        w!("Blocked"),
+                        w!(""),
+                    )?;
+                    args.SetResponse(&resp)?;
+                    blocked.set(blocked.get() + 1);
+                    tracing::debug!("blocked {kind} {url}");
+                    Self::push(
+                        &ev,
+                        &wk,
+                        EngineEvent::Blocked {
+                            tab: id,
+                            count: blocked.get(),
+                        },
+                    );
+                }
+            }
+            Ok(())
+        }));
+        let mut token = 0i64;
+        // SAFETY: valid COM interface, handler and token; the filter pattern is a static string.
+        let r = unsafe {
+            core.AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)
+                .and_then(|()| core.add_WebResourceRequested(&handler, &mut token))
+        };
+        if let Err(e) = r {
+            tracing::warn!("WebResourceRequested hook failed: {e}");
+        }
+    }
+
+    /// Audio-playing events (`ICoreWebView2_8`), used to protect tabs from suspension.
+    fn install_audio_hook(&self, id: TabId, view: &WebView) {
+        use webview2_com::IsDocumentPlayingAudioChangedEventHandler;
+        use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_8;
+        use windows::core::Interface;
+        let Ok(core8) = view.webview().cast::<ICoreWebView2_8>() else {
+            return;
+        };
+        let (ev, wk) = (self.events.clone(), self.waker.clone());
+        let c8 = core8.clone();
+        let h = IsDocumentPlayingAudioChangedEventHandler::create(Box::new(move |_, _| {
+            let mut on = windows::core::BOOL(0);
+            // SAFETY: `c8` is a valid COM interface; `on` is a valid out pointer.
+            unsafe { c8.IsDocumentPlayingAudio(&mut on)? };
+            Self::push(
+                &ev,
+                &wk,
+                EngineEvent::Audio {
+                    tab: id,
+                    playing: on.as_bool(),
+                },
+            );
+            Ok(())
+        }));
+        let mut token = 0i64;
+        // SAFETY: valid interface, handler and token.
+        if let Err(e) = unsafe { core8.add_IsDocumentPlayingAudioChanged(&h, &mut token) } {
+            tracing::warn!("audio hook failed: {e}");
+        }
+    }
+
+    /// Forwards browser shortcuts typed inside the page to the UI (§3.5).
+    fn install_accelerator_hook(&self, id: TabId, view: &WebView) {
+        use webview2_com::AcceleratorKeyPressedEventHandler;
+        use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN;
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT,
+        };
+        let (ev, wk) = (self.events.clone(), self.waker.clone());
+        let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            let mut kind = COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN;
+            let mut vk = 0u32;
+            // SAFETY: `args` is a live COM object handed to us by WebView2 for this callback;
+            // the out pointers refer to valid stack locals.
+            unsafe {
+                args.KeyEventKind(&mut kind)?;
+                args.VirtualKey(&mut vk)?;
+            }
+            // SAFETY: GetKeyState has no preconditions.
+            let down = |k: u16| unsafe { GetKeyState(k as i32) } < 0;
+            let key = KeyPress {
+                vk,
+                mods: Mods {
+                    ctrl: down(VK_CONTROL.0),
+                    shift: down(VK_SHIFT.0),
+                    alt: down(VK_MENU.0),
+                },
+            };
+            if (kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
+                || kind
+                    == webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN)
+                && is_browser_shortcut(key)
+            {
+                // SAFETY: same live `args` object as above.
+                unsafe { args.SetHandled(true)? };
+                Self::push(&ev, &wk, EngineEvent::Key { tab: id, key });
+            }
+            Ok(())
+        }));
+        let controller = view.controller();
+        let mut token = 0i64;
+        // SAFETY: `controller` is a valid COM interface owned by the WebView; `handler`
+        // is a valid event handler and `token` a valid out pointer.
+        let r = unsafe { controller.add_AcceleratorKeyPressed(&handler, &mut token) };
+        if let Err(e) = r {
+            tracing::warn!("AcceleratorKeyPressed hook failed: {e}");
+        }
+    }
+
+    /// Shows the given tabs at the given rectangles and hides all the others.
+    /// Bounds are only pushed to WebView2 when they changed (§3.3).
+    pub fn layout(&mut self, placements: &[(TabId, PxRect)]) {
+        for (id, tab) in self.tabs.iter_mut() {
+            let want = placements.iter().find(|(t, _)| t == id).map(|(_, r)| *r);
+            match want {
+                Some(r) => {
+                    if tab.bounds != Some(r) && tab.view.set_bounds(r.to_wry()).is_ok() {
+                        tab.bounds = Some(r);
+                    }
+                    if tab.frozen {
+                        thaw_view(&tab.view);
+                        tab.frozen = false;
+                        tab.mem_low = false;
+                    }
+                    if !tab.visible && tab.view.set_visible(true).is_ok() {
+                        tab.visible = true;
+                    }
+                    tab.hidden_since = None;
+                    tab.trimmed = false;
+                    // In primo piano: livello normale (basso solo con Ultra-Risparmio).
+                    if tab.mem_low != self.ram.ultra && set_memory_target(&tab.view, self.ram.ultra)
+                    {
+                        tab.mem_low = self.ram.ultra;
+                    }
+                }
+                None => {
+                    if tab.visible && tab.view.set_visible(false).is_ok() {
+                        tab.visible = false;
+                    }
+                    tab.hidden_since.get_or_insert_with(std::time::Instant::now);
+                }
+            }
+        }
+    }
+
+    /// Hides every WebView (used while a modal egui panel covers the page, §3.4 fallback).
+    pub fn hide_all(&mut self) {
+        self.layout(&[]);
+    }
+
+    /// Ritaglia le WebView visibili sotto i rettangoli `holes` (popup, menu, avvisi egui, in
+    /// pixel della finestra): la pagina resta visibile intorno e i popup si vedono sopra.
+    /// Chiama Win32 solo quando il ritaglio cambia.
+    pub fn clip_views(&mut self, holes: &[PxRect]) {
+        for tab in self.tabs.values_mut() {
+            let Some(b) = tab.bounds.filter(|_| tab.visible) else {
+                continue;
+            };
+            let local = local_holes(b, holes);
+            let want = (Some(b), local);
+            if tab.clip == want {
+                continue;
+            }
+            if set_view_region(&tab.view, b, &want.1) {
+                tab.clip = want;
+            }
+        }
+    }
+
+    fn tab(&self, id: TabId) -> Result<&Tab, EngineError> {
+        self.tabs.get(&id).ok_or(EngineError::NoSuchTab(id))
+    }
+
+    pub fn load_url(&self, id: TabId, url: &str) -> Result<(), EngineError> {
+        Ok(self.tab(id)?.view.load_url(url)?)
+    }
+    pub fn reload(&self, id: TabId) -> Result<(), EngineError> {
+        Ok(self.tab(id)?.view.reload()?)
+    }
+    pub fn eval(&self, id: TabId, js: &str) -> Result<(), EngineError> {
+        Ok(self.tab(id)?.view.evaluate_script(js)?)
+    }
+    pub fn can_go_back(&self, id: TabId) -> bool {
+        let Ok(t) = self.tab(id) else {
+            return false;
+        };
+        let mut can = Default::default();
+        // SAFETY: `webview()` is a valid ICoreWebView2 owned by `t.view`.
+        let _ = unsafe { t.view.webview().CanGoBack(&mut can) };
+        can.as_bool()
+    }
+    pub fn can_go_forward(&self, id: TabId) -> bool {
+        let Ok(t) = self.tab(id) else {
+            return false;
+        };
+        let mut can = Default::default();
+        // SAFETY: `webview()` is a valid ICoreWebView2 owned by `t.view`.
+        let _ = unsafe { t.view.webview().CanGoForward(&mut can) };
+        can.as_bool()
+    }
+    pub fn go_back(&self, id: TabId) -> Result<(), EngineError> {
+        let t = self.tab(id)?;
+        // SAFETY: `webview()` is a valid ICoreWebView2 owned by `t.view`.
+        unsafe { t.view.webview().GoBack() }.map_err(|e| EngineError::Com(e.to_string()))
+    }
+    pub fn go_forward(&self, id: TabId) -> Result<(), EngineError> {
+        let t = self.tab(id)?;
+        // SAFETY: `webview()` is a valid ICoreWebView2 owned by `t.view`.
+        unsafe { t.view.webview().GoForward() }.map_err(|e| EngineError::Com(e.to_string()))
+    }
+    pub fn stop(&self, id: TabId) -> Result<(), EngineError> {
+        let t = self.tab(id)?;
+        // SAFETY: `webview()` is a valid ICoreWebView2 owned by `t.view`.
+        unsafe { t.view.webview().Stop() }.map_err(|e| EngineError::Com(e.to_string()))
+    }
+    pub fn zoom(&self, id: TabId, factor: f64) -> Result<(), EngineError> {
+        Ok(self.tab(id)?.view.zoom(factor)?)
+    }
+    pub fn open_devtools(&self, id: TabId) -> Result<(), EngineError> {
+        self.tab(id)?.view.open_devtools();
+        Ok(())
+    }
+    pub fn print(&self, id: TabId) -> Result<(), EngineError> {
+        Ok(self.tab(id)?.view.print()?)
+    }
+    pub fn focus(&self, id: TabId) -> Result<(), EngineError> {
+        Ok(self.tab(id)?.view.focus()?)
+    }
+    pub fn focus_parent(&self, id: TabId) -> Result<(), EngineError> {
+        Ok(self.tab(id)?.view.focus_parent()?)
+    }
+    pub fn url(&self, id: TabId) -> Result<String, EngineError> {
+        Ok(self.tab(id)?.view.url()?)
+    }
+    pub fn cookies(&self, id: TabId) -> Result<Vec<(String, String)>, EngineError> {
+        Ok(self
+            .tab(id)?
+            .view
+            .cookies()?
+            .into_iter()
+            .map(|c| (c.name().to_string(), c.value().to_string()))
+            .collect())
+    }
+    pub fn current_bounds(&self, id: TabId) -> Option<PxRect> {
+        self.tabs.get(&id).and_then(|t| t.bounds)
+    }
+    /// Bounds as reported by WebView2 itself (not the cached value), for verification.
+    pub fn actual_bounds(&self, id: TabId) -> Option<PxRect> {
+        let b = self.tabs.get(&id)?.view.bounds().ok()?;
+        let p = b.position.to_physical::<i32>(1.0);
+        let s = b.size.to_physical::<u32>(1.0);
+        Some(PxRect {
+            x: p.x,
+            y: p.y,
+            w: s.width,
+            h: s.height,
+        })
+    }
+    pub fn is_visible(&self, id: TabId) -> bool {
+        self.tabs.get(&id).is_some_and(|t| t.visible)
+    }
+
+    /// Installs the request filter used by tabs created from now on.
+    /// Cartella dei download per le schede create da ora in poi.
+    /// Cartella in cui finiscono i download (salvo "Salva con nome").
+    pub fn download_dir(&self) -> &std::path::Path {
+        &self.download_dir
+    }
+
+    pub fn set_download_dir(&mut self, dir: PathBuf) {
+        self.download_dir = dir;
+    }
+
+    /// Cancella cache e cookie del profilo (serve una WebView di quel profilo: mai di un altro).
+    pub fn clear_browsing_data(&self, profile: &str) -> Result<(), EngineError> {
+        let tab = self
+            .tabs
+            .values()
+            .find(|t| t.profile == profile)
+            .ok_or(EngineError::NoSuchTab(0))?;
+        Ok(tab.view.clear_all_browsing_data()?)
+    }
+
+    pub fn set_filter(&mut self, f: std::sync::Arc<dyn RequestFilter>) {
+        self.filter = Some(f);
+    }
+
+    /// Userscripts / custom CSS registered as "document created" scripts of new tabs.
+    pub fn set_extra_scripts(&mut self, scripts: Vec<String>) {
+        self.extra_scripts = scripts;
+    }
+
+    pub fn blocked_count(&self, id: TabId) -> u32 {
+        self.tabs.get(&id).map_or(0, |t| t.blocked.get())
+    }
+
+    pub fn reset_blocked(&self, id: TabId) {
+        if let Some(t) = self.tabs.get(&id) {
+            t.blocked.set(0);
+        }
+    }
+
+    /// Switches the preferred color scheme of a live tab (`None` = follow the OS).
+    pub fn set_dark(&self, id: TabId, dark: Option<bool>) -> Result<(), EngineError> {
+        let theme = match dark {
+            Some(true) => wry::Theme::Dark,
+            Some(false) => wry::Theme::Light,
+            None => wry::Theme::Auto,
+        };
+        Ok(self.tab(id)?.view.set_theme(theme)?)
+    }
+
+    /// Evaluates `js` and delivers the JSON result as `EngineEvent::Eval { tag }`.
+    pub fn eval_cb(&self, id: TabId, js: &str, tag: u64) -> Result<(), EngineError> {
+        let tx = self.eval_tx.clone();
+        let wk = self.waker.clone();
+        self.tab(id)?
+            .view
+            .evaluate_script_with_callback(js, move |json| {
+                let _ = tx.send((id, tag, json));
+                wk();
+            })?;
+        Ok(())
+    }
+
+    /// Soft suspend (§3.9): the tab must be hidden; TrySuspend then low memory target.
+    pub fn freeze(&mut self, id: TabId) -> Result<(), EngineError> {
+        use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
+        use webview2_com::TrySuspendCompletedHandler;
+        use windows::core::Interface;
+        let tab = self.tabs.get_mut(&id).ok_or(EngineError::NoSuchTab(id))?;
+        if tab.visible {
+            return Err(EngineError::Capture("cannot suspend a visible tab".into()));
+        }
+        if tab.frozen {
+            return Ok(());
+        }
+        let core3 = tab
+            .view
+            .webview()
+            .cast::<ICoreWebView2_3>()
+            .map_err(|e| EngineError::Capture(e.to_string()))?;
+        let done = TrySuspendCompletedHandler::create(Box::new(|_hr, _ok| Ok(())));
+        // SAFETY: valid COM interface and completion handler; the controller is hidden.
+        unsafe { core3.TrySuspend(&done) }.map_err(|e| EngineError::Capture(e.to_string()))?;
+        let _ = tab.view.set_memory_usage_level(wry::MemoryUsageLevel::Low);
+        tab.mem_low = true;
+        tab.frozen = true;
+        Ok(())
+    }
+
+    pub fn is_frozen(&self, id: TabId) -> bool {
+        self.tabs.get(&id).is_some_and(|t| t.frozen)
+    }
+
+    pub fn set_muted(&self, id: TabId, muted: bool) -> Result<(), EngineError> {
+        use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_8;
+        use windows::core::Interface;
+        let core8 = self
+            .tab(id)?
+            .view
+            .webview()
+            .cast::<ICoreWebView2_8>()
+            .map_err(|e| EngineError::Capture(e.to_string()))?;
+        // SAFETY: valid COM interface.
+        unsafe { core8.SetIsMuted(muted) }.map_err(|e| EngineError::Capture(e.to_string()))
+    }
+
+    /// Asks the page for scroll position and dirty state; answer arrives as `EngineEvent::State`.
+    pub fn request_state(&self, id: TabId) -> Result<(), EngineError> {
+        let tx = self.state_tx.clone();
+        let wk = self.waker.clone();
+        self.tab(id)?.view.evaluate_script_with_callback(
+            "window.__chrustState ? window.__chrustState() : null",
+            move |json| {
+                let _ = tx.send((id, json));
+                wk();
+            },
+        )?;
+        Ok(())
+    }
+
+    /// Imposta la politica RAM. Gli argomenti del browser valgono solo per l'ambiente ancora da
+    /// creare; il livello memoria delle schede si aggiorna subito.
+    pub fn set_ram_policy(&mut self, policy: RamPolicy) {
+        self.ram = policy;
+        for tab in self.tabs.values_mut() {
+            let want = policy.ultra || !tab.visible && tab.hidden_since.is_some() && tab.mem_low;
+            if tab.mem_low != want && set_memory_target(&tab.view, want) {
+                tab.mem_low = want;
+            }
+        }
+    }
+
+    pub fn ram_policy(&self) -> RamPolicy {
+        self.ram
+    }
+
+    /// Livello memoria di una scheda letto da WebView2 (`true` = basso).
+    pub fn memory_target_is_low(&self, id: TabId) -> Option<bool> {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+            ICoreWebView2_19,
+        };
+        use windows::core::Interface;
+        let core = self
+            .tabs
+            .get(&id)?
+            .view
+            .webview()
+            .cast::<ICoreWebView2_19>()
+            .ok()?;
+        let mut level = COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL(0);
+        // SAFETY: valid COM interface; `level` is a valid out pointer.
+        unsafe { core.MemoryUsageTargetLevel(&mut level) }.ok()?;
+        Some(level == COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW)
+    }
+
+    /// Forza il livello memoria di una scheda (`true` = basso). Ritorna false se non supportato.
+    pub fn set_memory_low(&mut self, id: TabId, low: bool) -> bool {
+        let Some(tab) = self.tabs.get_mut(&id) else {
+            return false;
+        };
+        let ok = set_memory_target(&tab.view, low);
+        if ok {
+            tab.mem_low = low;
+        }
+        ok
+    }
+
+    /// Finestra ridotta a icona o nascosta nell'area di notifica: le schede visibili diventano
+    /// "in background" per la pagina (`document.hidden`, cosi' le chat inviano notifiche) e
+    /// scendono al livello memoria basso; al ripristino tornano normali salvo Ultra.
+    pub fn set_window_hidden(&mut self, hidden: bool) {
+        let want = hidden || self.ram.ultra;
+        for tab in self.tabs.values_mut().filter(|t| t.visible) {
+            let _ = tab.view.set_visible(!hidden);
+            if tab.mem_low != want && set_memory_target(&tab.view, want) {
+                tab.mem_low = want;
+            }
+        }
+        // nessun renderer e' in primo piano: libera subito la RAM fisica (le pagine che
+        // servono, es. notifiche, rientrano su richiesta)
+        if hidden && let Some(env) = self.tabs.values().next().map(|t| t.view.environment()) {
+            trim_renderers(&env, None, Vec::new(), self.trimmed_total.clone());
+        }
+    }
+
+    pub fn trimmed_total(&self) -> u32 {
+        self.trimmed_total.get()
+    }
+
+    /// Manutenzione periodica (ogni ~5 s): schede in background oltre 30 s -> livello memoria
+    /// basso e `EmptyWorkingSet` sui renderer che servono solo schede nascoste o congelate.
+    pub fn housekeeping(&mut self) {
+        let now = std::time::Instant::now();
+        let mut hidden_hosts: Vec<String> = Vec::new();
+        let mut visible_hosts: Vec<String> = Vec::new();
+        for tab in self.tabs.values_mut() {
+            let host = tab.view.url().ok().map(|u| host_of(&u)).unwrap_or_default();
+            if tab.visible {
+                visible_hosts.push(host);
+                continue;
+            }
+            let since = *tab.hidden_since.get_or_insert(now);
+            let aged = now.duration_since(since).as_secs() >= BACKGROUND_TRIM_SECS;
+            if (aged || tab.frozen) && !tab.mem_low && set_memory_target(&tab.view, true) {
+                tab.mem_low = true;
+            }
+            if (aged || tab.frozen) && !tab.trimmed {
+                tab.trimmed = true;
+                hidden_hosts.push(host);
+            } else {
+                visible_hosts.push(host); // ancora "calda": i suoi renderer non si toccano
+            }
+        }
+        hidden_hosts.retain(|h| !h.is_empty() && !visible_hosts.contains(h));
+        if hidden_hosts.is_empty() {
+            return;
+        }
+        let Some(env) = self.tabs.values().next().map(|t| t.view.environment()) else {
+            return;
+        };
+        trim_renderers(
+            &env,
+            Some(hidden_hosts),
+            visible_hosts,
+            self.trimmed_total.clone(),
+        );
+    }
+
+    /// Verifica se il profilo ha un login Google (cookie di sessione). Il risultato arriva come
+    /// `EngineEvent::GoogleSession`. Ritorna false se il profilo non ha schede WebView.
+    pub fn probe_google_session(&self, profile: &str) -> bool {
+        use webview2_com::GetCookiesCompletedHandler;
+        use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_2;
+        use windows::core::{Interface, PWSTR, w};
+        let Some(tab) = self.tabs.values().find(|t| t.profile == profile) else {
+            return false;
+        };
+        let Ok(core2) = tab.view.webview().cast::<ICoreWebView2_2>() else {
+            return false;
+        };
+        // SAFETY: valid COM interface owned by the WebView.
+        let Ok(manager) = (unsafe { core2.CookieManager() }) else {
+            return false;
+        };
+        let (ev, wk) = (self.events.clone(), self.waker.clone());
+        let profile_name = profile.to_string();
+        let handler = GetCookiesCompletedHandler::create(Box::new(move |hr, list| {
+            let mut signed_in = false;
+            if hr.is_ok()
+                && let Some(list) = list
+            {
+                let mut n = 0u32;
+                // SAFETY: `list` is a live COM object for the duration of the callback.
+                unsafe { list.Count(&mut n)? };
+                for i in 0..n {
+                    // SAFETY: index < Count; out strings are released by `take_pwstr`.
+                    unsafe {
+                        let cookie = list.GetValueAtIndex(i)?;
+                        let mut name = PWSTR::null();
+                        cookie.Name(&mut name)?;
+                        let name = webview2_com::take_pwstr(name);
+                        if matches!(
+                            name.as_str(),
+                            "SID" | "__Secure-1PSID" | "__Secure-3PSID" | "SAPISID"
+                        ) {
+                            signed_in = true;
+                        }
+                    }
+                }
+            }
+            Self::push(
+                &ev,
+                &wk,
+                EngineEvent::GoogleSession {
+                    profile: profile_name.clone(),
+                    signed_in,
+                },
+            );
+            Ok(())
+        }));
+        // SAFETY: valid manager, static URI and handler.
+        unsafe { manager.GetCookies(w!("https://accounts.google.com"), &handler) }.is_ok()
+    }
+
+    /// Destroys the WebView of a tab (drop closes the controller).
+    pub fn close_tab(&mut self, id: TabId) -> bool {
+        self.notifications.borrow_mut().remove(&id);
+        if let Some(p) = self.permission_requests.borrow_mut().remove(&id) {
+            finish_permission(p, None);
+        }
+        // download eseguibili ancora da confermare: annullati con la scheda
+        let orphans: Vec<u64> = self
+            .download_requests
+            .borrow()
+            .iter()
+            .filter(|(_, (tab, _))| *tab == id)
+            .map(|(k, _)| *k)
+            .collect();
+        for k in orphans {
+            self.answer_download(k, false);
+        }
+        self.tabs.remove(&id).is_some()
+    }
+}
+
+/// Resume + normal memory target (§3.9). Best effort: the view may not be suspended.
+fn thaw_view(view: &WebView) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_3;
+    use windows::core::Interface;
+    if let Ok(core3) = view.webview().cast::<ICoreWebView2_3>() {
+        // SAFETY: valid COM interface.
+        if let Err(e) = unsafe { core3.Resume() } {
+            tracing::debug!("Resume: {e}");
+        }
+    }
+    let _ = view.set_memory_usage_level(wry::MemoryUsageLevel::Normal);
+}
+
+fn host_of(url: &str) -> String {
+    url.split("://")
+        .nth(1)
+        .unwrap_or("")
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .split('@')
+        .next_back()
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase()
+}
+
+/// `ICoreWebView2_19::SetMemoryUsageTargetLevel`; false se il runtime e' troppo vecchio.
+fn set_memory_target(view: &WebView, low: bool) -> bool {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+        ICoreWebView2_19,
+    };
+    use windows::core::Interface;
+    let Ok(core) = view.webview().cast::<ICoreWebView2_19>() else {
+        return false;
+    };
+    let level = if low {
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+    } else {
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+    };
+    // SAFETY: valid COM interface owned by the WebView.
+    unsafe { core.SetMemoryUsageTargetLevel(level) }.is_ok()
+}
+
+/// Riduce il working set dei renderer i cui frame appartengono solo a siti di schede nascoste
+/// (`hidden = None`: tutti i renderer, finestra ridotta a icona).
+fn trim_renderers(
+    env: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment,
+    hidden: Option<Vec<String>>,
+    visible: Vec<String>,
+    counter: Rc<std::cell::Cell<u32>>,
+) {
+    use webview2_com::GetProcessExtendedInfosCompletedHandler;
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_PROCESS_KIND, COREWEBVIEW2_PROCESS_KIND_RENDERER, ICoreWebView2Environment13,
+    };
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::ProcessStatus::EmptyWorkingSet;
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_SET_QUOTA,
+    };
+    use windows::core::{Interface, PWSTR};
+    let Ok(env13) = env.cast::<ICoreWebView2Environment13>() else {
+        return;
+    };
+    let handler = GetProcessExtendedInfosCompletedHandler::create(Box::new(move |hr, list| {
+        let Some(list) = list.filter(|_| hr.is_ok()) else {
+            return Ok(());
+        };
+        let mut n = 0u32;
+        // SAFETY: `list` is a live COM collection for the duration of the callback.
+        unsafe { list.Count(&mut n)? };
+        for i in 0..n {
+            // SAFETY: index < Count; every COM object below is live during the callback.
+            let target = unsafe {
+                let info = list.GetValueAtIndex(i)?;
+                let process = info.ProcessInfo()?;
+                let mut kind = COREWEBVIEW2_PROCESS_KIND(0);
+                process.Kind(&mut kind)?;
+                let mut pid = 0i32;
+                process.ProcessId(&mut pid)?;
+                if hidden.is_none() {
+                    // finestra a icona: ogni processo WebView2 (browser, GPU, utility, renderer)
+                    (pid, Vec::new())
+                } else if kind != COREWEBVIEW2_PROCESS_KIND_RENDERER {
+                    continue;
+                } else {
+                    let it = info.AssociatedFrameInfos()?.GetIterator()?;
+                    let mut hosts = Vec::new();
+                    let mut has = windows::core::BOOL(0);
+                    it.HasCurrent(&mut has)?;
+                    while has.as_bool() && hosts.len() < 64 {
+                        let frame = it.GetCurrent()?;
+                        let mut src = PWSTR::null();
+                        frame.Source(&mut src)?;
+                        hosts.push(host_of(&webview2_com::take_pwstr(src)));
+                        let mut more = windows::core::BOOL(0);
+                        it.MoveNext(&mut more)?;
+                        has = more;
+                    }
+                    (pid, hosts)
+                }
+            };
+            let (pid, hosts) = target;
+            let only_hidden = hidden.as_ref().is_none_or(|hidden| {
+                !hosts.is_empty()
+                    && hosts
+                        .iter()
+                        .all(|h| hidden.contains(h) && !visible.contains(h))
+            });
+            if !only_hidden || pid <= 0 {
+                continue;
+            }
+            // SAFETY: handle opened with the minimum rights and closed right after.
+            unsafe {
+                if let Ok(h) = OpenProcess(
+                    PROCESS_QUERY_INFORMATION | PROCESS_SET_QUOTA,
+                    false,
+                    pid as u32,
+                ) {
+                    if EmptyWorkingSet(h).is_ok() {
+                        counter.set(counter.get() + 1);
+                    }
+                    let _ = CloseHandle(h);
+                }
+            }
+        }
+        Ok(())
+    }));
+    // SAFETY: valid interface and handler.
+    if let Err(e) = unsafe { env13.GetProcessExtendedInfos(&handler) } {
+        tracing::debug!("GetProcessExtendedInfos: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{browser_args, chrust_identity, unique_download_path};
+
+    #[test]
+    fn download_never_overwrites() {
+        let dir = std::env::temp_dir().join(format!("chrust-dl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.pdf"), b"x").unwrap();
+        let mut reserved = std::collections::HashSet::new();
+        let p1 = unique_download_path(&dir, "a.pdf".as_ref(), &mut reserved);
+        assert_eq!(p1, dir.join("a (1).pdf"));
+        // stesso nome mentre il primo e' ancora in corso (file non ancora creato)
+        let p2 = unique_download_path(&dir, "a.pdf".as_ref(), &mut reserved);
+        assert_eq!(p2, dir.join("a (2).pdf"));
+        let p3 = unique_download_path(&dir, "new.txt".as_ref(), &mut reserved);
+        assert_eq!(p3, dir.join("new.txt"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn popup_holes_are_clipped_to_the_view() {
+        use super::{PxRect, local_holes};
+        let view = PxRect {
+            x: 300,
+            y: 100,
+            w: 800,
+            h: 600,
+        };
+        let holes = [
+            // menu che sborda dalla barra laterale dentro la pagina
+            PxRect {
+                x: 200,
+                y: 150,
+                w: 250,
+                h: 100,
+            },
+            // popup del tutto fuori dalla pagina
+            PxRect {
+                x: 0,
+                y: 0,
+                w: 100,
+                h: 50,
+            },
+        ];
+        let local = local_holes(view, &holes);
+        assert_eq!(
+            local,
+            vec![PxRect {
+                x: 0,
+                y: 50,
+                w: 150,
+                h: 100
+            }]
+        );
+        assert!(local_holes(view, &[]).is_empty());
+    }
+
+    #[test]
+    fn browser_args_keep_security_features() {
+        for ultra in [false, true] {
+            for gpu in [false, true] {
+                let a = browser_args(super::RamPolicy {
+                    ultra,
+                    gpu,
+                    autoplay: false,
+                });
+                assert!(!a.contains("autoplay"), "{a}");
+                assert!(!a.contains("SmartScreen"), "{a}");
+                assert!(!a.contains("site-isolation"), "{a}");
+            }
+        }
+    }
+
+    #[test]
+    fn identity_has_no_edge_and_includes_chrust() {
+        let (ua, ch, full) = chrust_identity(Some("143.0.3650.96"));
+        assert!(!ua.contains("Edg"));
+        assert!(!ch.contains("Edge"));
+        assert!(!full.contains("Edge"));
+        assert!(ua.contains("Chrome/143.0.0.0"));
+        assert!(ch.contains("\"Chrust\";v=\"1\""));
+        assert!(full.contains("\"Chrust\";v=\"1.2.0\""));
+    }
+}

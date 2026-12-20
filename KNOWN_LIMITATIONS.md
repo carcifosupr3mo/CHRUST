@@ -1,0 +1,80 @@
+# KNOWN_LIMITATIONS.md
+
+- Estensioni del Chrome Web Store non supportate (sostituite da funzioni native + userscript).
+- Chrome Sync ufficiale non disponibile per browser terzi (sostituito dal Sync cifrato su Drive).
+- Google Keep senza API pubblica (pannello web temporaneo).
+- Password e cookie di Chrome non decifrabili direttamente (import tramite CSV).
+- EcoQoS/priorità ridotta sui renderer sospesi e `EmptyWorkingSet`: non applicati, perché WebView2 non permette di associare in modo affidabile un renderer a una scheda; la riduzione RAM si basa su `TrySuspend` + `MemoryUsageTargetLevel=Low` e sulla distruzione della WebView (ibernazione).
+- RAM e CPU "per scheda" nel Monitor sono stime (RAM totale WebView2 divisa per le schede vive); la CPU mostrata è quella della shell.
+- Le schede ibernate ripristinano URL, titolo e scroll; la cronologia indietro/avanti interna della scheda non viene ricostruita. Nessuna miniatura WebP (nessun encoder WebP lato Rust senza dipendenze pesanti).
+- Il prompt dei permessi (camera/microfono/...) è quello nativo di WebView2, non un overlay egui; i popup con `window.opener` si aprono come schede normali.
+
+
+## Fase 3
+- Il blocco pubblicità esclude solo le web-app sensibili di Google Workspace/Auth (`accounts.google.com`, `mail.google.com`, `docs.google.com`, `drive.google.com`, `meet.google.com`, `calendar.google.com`, `contacts.google.com`, `keep.google.com`) per non rompere editor e chiamate, mentre resta **attivo su YouTube (`youtube.com`) e Google Search (`www.google.com`)**.
+- Aggiornamento automatico delle liste filtro non ancora attivo (liste incluse nell'eseguibile).
+- Dark mode "Force" è un'inversione CSS: immagini/video sono ri-invertiti ma alcune pagine possono avere resa imperfetta.
+- Cosmetic filtering generico non applicato su host IP/localhost (limite della libreria `adblock`).
+- Cambiando workspace le WebView del precedente vengono chiuse: i cookie di sessione (senza scadenza) vanno persi, quelli persistenti restano.
+- Userscript `@run-at document-start`: `document.documentElement` può non esistere ancora (come negli altri gestori di userscript).
+
+## Fase 4
+- L'archivio password si blocca per inattivita (15 min) ma non alla chiusura/blocco della sessione Windows.
+- I parametri Argon2 usano sempre il profilo Eco (64 MiB, t=3) indipendentemente dall'hardware.
+- Le credenziali in attesa di salvataggio restano in memoria fino a conferma o rifiuto (nessuno zeroize lato app).
+- Lo zoom per sito si applica alla creazione della WebView; navigando verso un altro host nella stessa scheda resta lo zoom della scheda.
+- L'import da Chrome/Edge legge solo preferiti e cronologia dei profili locali; le password richiedono l'export CSV.
+- Gli appunti: la password copiata puo restare nella cronologia appunti di Windows (Win+V); la pulizia dopo 30 s svuota gli appunti anche se nel frattempo e stato copiato altro, e non avviene se l'app si chiude prima.
+- `vault.key` e protetta con DPAPI senza entropia aggiuntiva: un processo dello stesso utente puo ottenere la chiave. Windows Hello e un controllo applicativo, non una barriera contro codice dello stesso utente.
+- Sovrascrittura del CSV importato non efficace su SSD o file system con journaling.
+- Google: l'accesso normale (accounts.google.com) non richiede configurazione. Solo il Sync cifrato su Drive e le API avanzate richiedono un Client ID OAuth proprio (procedura nella pagina "Account Google"); con app in "Test" i token scadono dopo 7 giorni.
+- Notifiche di sistema: usano il fumetto dell'icona nell'area di notifica (Windows le mostra come toast con il nome "Chrust"), non le API toast WinRT: niente pulsanti di risposta rapida e niente immagine del mittente. Se "Non disturbare" e' attivo finiscono solo nel Centro notifiche.
+- Sync: i userscript non sono ancora inclusi nel bundle; le impostazioni remote si applicano al riavvio; la cronologia sincronizzata e limitata a 90 giorni.
+- Keep non ha API pubbliche per account personali: si apre keep.google.com in una scheda normale.
+- Jump list della barra delle applicazioni non implementata (richiede IPropertyStore/PROPVARIANT); "Nuova scheda" resta disponibile da riga di comando e dal menu.
+- Una scheda non si trascina fuori in una nuova finestra: finestra singola con workspace.
+- Dopo l'aggiornamento dell'exe installato l'istanza in esecuzione va riavviata a mano.
+
+## Misure della release (Windows 11, 14 thread, 31 GB RAM, Intel integrata)
+- Eseguibile: 23,2 MB (target < 40 MB). Nessuna DLL del runtime C/C++ importata (CRT statico).
+- RAM della sola shell (private bytes, nuova scheda): circa 77 MB (target < 80 MB). Ottenuta con il renderer `glow` di eframe; con `wgpu` erano circa 420 MB.
+- CPU a riposo: 0,05 % (target < 0,5 %).
+- Avvio fino alla finestra visibile: 2,1-2,7 s (target < 1,5 s, non raggiunto). Circa 0,8 s passano prima di `main` (caricamento dell'exe e scansione antivirus aziendale), circa 0,7 s per finestra e contesto GL, il resto per WebView2 e il ripristino della sessione.
+- Riduzione RAM con 20 schede (16 ibernate, 4 protette perche visibile/audio/modulo modificato): 41 % (target 60 %, non raggiunto): il processo browser, GPU e rete di WebView2 resta condiviso e pesa circa 800 MB.
+- Contenuti DRM: dipendono da WebView2; non verificati su Netflix, Spotify e Prime Video in questo ambiente.
+- L'exe non e firmato: SmartScreen puo mostrare "Windows ha protetto il PC" al primo avvio (Ulteriori informazioni, Esegui comunque).
+- Password e cookie di Chrome non sono decifrabili direttamente: import via CSV, login ai siti da rifare una volta.
+## Redesign UI
+- Il popup tracker mostra totale pagina/sessione (non le categorie Pubblicitari/Analisi/Social/Fingerprinting: l'engine non le distingue).
+- Non replicati perche senza funzione reale: Nuova finestra/incognito, Estensioni, Navigazione ospite, scorrimento sincronizzato. Il dialogo "Chiudere la finestra?" non c'e': la X nasconde nell'area di notifica (o chiude se l'opzione e' spenta) e le schede vengono sempre ripristinate.
+- Verifica visiva fatta sulle due immagini panoramiche e sui popover del selftest; i 60 PNG di `ui_spec\` non sono stati confrontati uno a uno.
+- L'installazione utente in `%LOCALAPPDATA%\Programs\Chrust` non era presente: non reinstallata.
+## v1.1.0
+- Rimappatura scorciatoie: solo per i tasti gestiti dalla shell egui; i tasti catturati dalla pagina WebView mantengono i valori di default.
+- Cambio cartella download: effettivo per le schede create dopo la modifica.
+- Con finestre molto strette (< ~750 px logici con pannello destro aperto) Impostazioni e pagine native vanno a capo/compattano i controlli.
+- Google Autocomplete invia il testo digitato a suggestqueries.google.com: disattivabile in Impostazioni > Privacy.
+- I PNG di `ui_spec\` non sono stati confrontati uno a uno per le nuove pagine (Home, Impostazioni): ispezione visiva sugli screenshot del selftest.
+## v1.2.0
+- Il limite dei processi renderer (`--renderer-process-limit`, anche Ultra) vale dal prossimo avvio: l'ambiente WebView2 e' condiviso e gli argomenti si applicano solo al primo creato.
+- Le mail non lette compaiono solo dopo aver aperto almeno una scheda Gmail (feed atom same-origin); il formato del feed puo' cambiare.
+- Nome/email Google sono estratti dal DOM (aria-label dell'account): se Google cambia markup resta "Account Google attivo".
+- Il trim per-renderer (`EmptyWorkingSet`) e' euristico: associa i renderer agli host dei frame delle schede nascoste.
+- Il menu contestuale scheda in fondo alla sidebar puo' toccare il bordo inferiore della finestra a 900 px di altezza.
+## v1.2.1 (audit)
+- Accessibilita': AccessKit attivo (feature `accesskit` di eframe), si accende solo quando uno screen reader interroga la finestra. Pulsanti, interruttori, schede, menu e scelte disegnati a mano hanno un nome (`ui::a11y`); i contenuti delle pagine web sono esposti da WebView2 stesso. Non verificato con NVDA/Assistente vocale reali, solo tramite l'albero AccessKit nei test.
+- Filtro `WebResourceRequested("*")`: costo misurato a ogni selftest (`request_filter_cost_measured`: numero di richieste, media e massimo in microsecondi, soglia media < 1 ms).
+- "Riprova" su un download fallito richiede di nuovo l'URL dalla scheda attiva: se l'URL non e' un allegato la pagina viene aperta invece di essere scaricata; `blob:`/`data:` non sono ripetibili.
+- L'exe non e' firmato (nessun certificato di firma del codice disponibile): SmartScreen di Windows puo' avvisare al primo avvio.
+- `cargo audit` (556 crate): nessuna vulnerabilita' nota; 3 avvisi "non mantenuto" (`zbus_names`, `zvariant`, `zvariant_derive`) su dipendenze solo Linux, non compilate per Windows.
+## v1.2.3
+- Contrasto: garantito 4,5:1 per i testi dei preset; i bordi decorativi e il testo dei controlli disabilitati restano piu' tenui (esenti WCAG). Con il tema "Personalizzato" i colori sono scelti dall'utente e il contrasto non e' garantito; testo sopra gli sfondi fotografici della Home dipende dall'immagine.
+- RAM: con 20 schede la memoria scende del 57% (1492 -> 637 MB); il resto e' il processo browser/rete di WebView2 condiviso, non riducibile da Chrust senza togliere protezioni (isolamento dei siti, SmartScreen).
+- Ritaglio sotto i popup: rettangolare, quindi agli angoli arrotondati dei popup si vede per qualche pixel lo sfondo della finestra invece della pagina.
+- "Salva con nome": i file scaricati senza estensione non hanno filtro di tipo (solo "Tutti i file").
+
+## v1.3.0
+- L'eseguibile non ha firma Authenticode: l'aggiornamento si fida di HTTPS e dell'account GitHub. Lo SHA-256 arriva dalla stessa release, quindi garantisce l'integrita' del file, non l'autenticita' di chi lo pubblica.
+- Il selftest verifica controllo, popup, download, SHA-256 e rifiuto di un file manomesso, ma non la sostituzione reale dell'exe e il riavvio (lo farebbe sul profilo vero dell'utente); la sostituzione e' coperta da un test unitario.
+- Le copie con versione precedente alla 1.3.0 non hanno l'aggiornamento automatico: vanno aggiornate una volta a mano con `Chrust-Setup.exe`.
+- Se Chrust e' installato in una cartella senza permessi di scrittura, l'aggiornamento fallisce con un messaggio (l'installazione standard e' in `%LOCALAPPDATA%\Programs\Chrust`, scrivibile).

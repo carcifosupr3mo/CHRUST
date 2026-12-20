@@ -1,0 +1,26 @@
+{
+  "checksum": "00000000000000000000000000000000",
+  "roots": {
+    "bookmark_bar": {
+      "children": [
+        {"date_added": "13300000000000000", "id": "5", "name": "Rust", "type": "url", "url": "https://www.rust-lang.org/"},
+        {"children": [
+            {"id": "7", "name": "Documentazione", "type": "url", "url": "https://doc.rust-lang.org/book/"},
+            {"children": [
+               {"id": "9", "name": "Crates", "type": "url", "url": "https://crates.io/"}
+            ], "id": "8", "name": "Strumenti", "type": "folder"}
+          ], "id": "6", "name": "Sviluppo", "type": "folder"}
+      ],
+      "id": "1", "name": "Barra dei preferiti", "type": "folder"
+    },
+    "other": {
+      "children": [
+        {"id": "10", "name": "Esempio", "type": "url", "url": "https://example.com/"},
+        {"id": "11", "name": "Script", "type": "url", "url": "javascript:alert(1)"}
+      ],
+      "id": "2", "name": "Altri preferiti", "type": "folder"
+    },
+    "synced": {"children": [], "id": "3", "name": "Preferiti sui dispositivi mobili", "type": "folder"}
+  },
+  "version": 1
+}

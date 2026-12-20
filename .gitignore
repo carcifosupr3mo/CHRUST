@@ -1,0 +1,9 @@
+/target/
+/dist/
+/backup/
+/ui_spec/
+*.old
+*.old.*
+*.update
+*.pdb
+.claude/settings.local.json

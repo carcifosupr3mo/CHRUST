@@ -1,0 +1,91 @@
+# PROGRESS.md
+
+## Fase 0 — Fondamenta
+- [x] Toolchain verificata (rustc 1.100.1, MSVC ok, WebView2 159.0.4402.55)
+- [x] .cargo/config.toml CRT statico
+- [x] CLAUDE.md, DECISIONS.md, KNOWN_LIMITATIONS.md, PROGRESS.md
+- [x] Workspace con 10 crate
+- [x] common: percorsi, errori, messaggi, logging, panic hook
+- [x] Spike eframe + WebView child (resize, DPI)
+- [x] fmt/clippy/test + backup fase-0
+
+## Fase 1 — Browser utilizzabile (§3, §5.1, §5.2, §5.4, nuova scheda, sessione, single instance, permessi, download, fullscreen, context menu)
+- [x] engine: WebView child (wry) con ambiente condiviso, bounds in pixel fisici aggiornati solo se cambiati, show/hide per scheda
+- [x] Eventi WebView -> coda main thread (titolo, URL, caricamento, nuova scheda, IPC max 64 KB, download)
+- [x] Scorciatoie con focus nella pagina (AcceleratorKeyPressed) + scorciatoie egui (§5.1.3, tranne bookmark/cronologia/download/Ctrl+Alt+n/Ctrl+B/Ctrl+,: fasi successive)
+- [x] Schede: nuova/chiudi/riapri (pila 25)/duplica/pin/mute (stato)/chiudi altre/destra/drag&drop, orizzontali e verticali
+- [x] Barra URL: URL o ricerca Google, scorciatoie yt/drive/gmail/maps, suggerimenti da schede aperte/chiuse (overlay con WebView nascoste)
+- [x] Nuova Scheda nativa egui (0 MB) con siti recenti
+- [x] Temi Chiaro/Scuro/Sistema (WCAG AA verificato da test), Split View con divisore trascinabile, Command Palette (schede + comandi + ricerca)
+- [x] Zoom, find (window.find), stampa, DevTools, view-source, fullscreen F11 e fullscreen video, pagina "scheda arrestata" (ProcessFailed)
+- [x] Sessione: ripristino con solo la scheda attiva caricata; single instance con token su loopback; check WebView2 Runtime
+- [x] Self-test fase 1 (20 check + 4 screenshot + DPI 100/125/150) verde; unit test model/omnibox/palette/tema/shortcuts
+- [ ] Residui di Fase 1 NON fatti: popup con window.opener (NewWindow deferral), prompt permessi egui (per ora prompt nativo WebView2), menu contestuale personalizzato, favicon reali, pagina/barra Download (per ora solo avviso), contatore risultati find, barra preferiti/zoom per sito (richiedono storage, Fase 4), barra titolo DWM scura, tasti mouse 4/5
+## Fase 2 — Risorse (§5.5 + Monitor)
+- [x] resource_mgr: Clock iniettabile (SystemClock accelerabile / ManualClock), profili Eco/Bilanciato/Workstation con soglie e tetti da tabella, rilevamento HW
+- [x] Policy pura: Congela (soft) / Iberna (hard), esclusioni (visibile, pin->solo Congelata, audio, camera/mic, form sporco, download, whitelist meet.google.com), tetto RAM LRU fino al 90%, pressione memoria <10% (13 unit test)
+- [x] engine: TrySuspend + MemoryUsageTargetLevel Low/Normal (hide -> suspend -> low; resume -> show -> normal), audio (IsDocumentPlayingAudio), mute, stato pagina (scroll/dirty), tracciamento getUserMedia/getDisplayMedia
+- [x] Ibernazione: salva URL/titolo/scroll, distrugge la WebView; riattivazione ricrea e ripristina lo scroll a fine caricamento
+- [x] Metriche su worker thread (sysinfo, albero processi Chrust + msedgewebview2) ogni 5 s; notifica "Liberati X MB"; contatore RAM risparmiata
+- [x] Monitor Risorse (Maiusc+Esc / palette): stato, RAM stimata, inattività, motivo di protezione, Congela/Iberna/Termina, "Iberna tutte le schede inattive"
+- [x] Self-test fase 2 (33 check): 20 schede, soft/hard con orologio accelerato, audio/dirty/visibili protette, risveglio frozen < 100 ms, scroll ripristinato, screenshot monitor
+- [ ] Residui Fase 2: EcoQoS e K32EmptyWorkingSet sui renderer (associazione renderer<->scheda non disponibile, vedi KNOWN_LIMITATIONS), miniatura WebP, CPU per scheda, cronologia back/forward della scheda ibernata (si ripristina solo l'URL corrente), KPI RAM -60% da misurare in release (Fase 7)
+## Fase 3 — AdBlock & Workspace (§5.6, §5.3, dark mode, theme.toml)
+- [x] Blocco pubblicità (liste embedded, cache engine, WebResourceRequested 403, contatore + shield per sito, cosmetico, user.txt)
+- [x] Userscript/CSS utente, dark mode siti (Off/Auto/Force), settings.toml, Workspace con profili isolati (Ctrl+Alt+1..9), theme.toml hot-reload + editor
+- [x] Selftest fase 3: 51 check verdi; clippy/test verdi; backup fase-3
+- [ ] Residui Fase 3: aggiornamento automatico liste ogni 4 giorni (serve client HTTP, Fase 5), abilitazione/disabilitazione singoli userscript da UI, cookie di sessione persi cambiando workspace (vedi KNOWN_LIMITATIONS)
+## Restyle — stile desktop nativo (CLAUDE.md §1-§3)
+- [x] Rimossi rail Opera, schede a isola, preset/accenti, card statistiche; tema Sistema/Chiaro/Scuro con accento DWM e Segoe UI/Consolas; raggio 3 px; finestra Aspetto; Nuova Scheda essenziale
+## Fase 4 — Dati e password (§5.7, §5.8 — nessun onboarding)
+- [x] storage (SQLite WAL, FTS5, migrazioni, attore su thread dedicato), importer (Chrome/Edge: preferiti, cronologia, CSV password), vault (Argon2id + AES-256-GCM con header come AAD, DPAPI, Windows Hello, generatore, auto-lock 15 min)
+- [x] Pagine native senza WebView: Cronologia (Ctrl+H), Segnalibri (Ctrl+Maiusc+O, Ctrl+D, barra Ctrl+Maiusc+B), Download (Ctrl+J), Password (Ctrl+Maiusc+L); Nuova Scheda con siti piu visitati; zoom per sito
+- [x] Autofill su origine esatta (HTTPS o localhost) solo dopo clic su "Compila"; proposta di salvataggio dopo l'invio del modulo; clipboard pulita dopo 30 s
+- [x] Selftest fase 4 (74 check) verde
+- [ ] Residui Fase 4: permessi per sito persistiti (solo prompt WebView2), blocco archivio al blocco di Windows, import password solo via CSV
+## Fase 5 — Google (§5.9, §5.10)
+- [x] google_hub (OAuth PKCE, Gmail, Calendar, Drive, Tasks), pannello Ctrl+B, pagina Account Google, sync cifrato
+- [x] Selftest fase 5 (88 check cumulativi) verde
+- [x] Revisione di sicurezza fase 5 (URL non http(s) rifiutati, id workspace validati, google_client non piu sincronizzato) e backup fase-5
+## Fase 6 — Impostazioni & Windows (§5.11, §5.12)
+- [x] Pagina Impostazioni, icona, manifest, installazione/aggiornamento/disinstallazione, registrazione browser, titolo scuro
+- [x] Selftest fase 6 (93 check cumulativi) verde
+- [ ] Jump list e toast (vedi KNOWN_LIMITATIONS)
+## Fase 7 — Rifinitura e release
+- [x] Audit (nessun todo!/unimplemented!/dbg!, nessun unwrap/expect fuori dai test), CRT statico, exe unico
+- [x] Selftest release fasi 1-6 (93 check) verde; installazione e disinstallazione provate
+- [x] `dist\\Chrust.exe`, README, GUIDA_AVVIO_E_GOOGLE_CLOUD.md, KPI misurati in KNOWN_LIMITATIONS
+## Redesign UI (mockup chiaro/scuro in `assets\ui_reference_*.jpg`)
+- [x] Striscia workspace (~30 px), barra unificata (~40 px, URL ~52% centrata, scudo/pillola tracker/split/stella nella barra, avatar, pillola "Assistente"), sidebar 215 px a gruppi con footer RAM + profilo, pannelli incorniciati con header 28 px, pannello destro 260 px (Google Hub, Azioni rapide, Appunti rapidi, pillola Zero Tracker)
+- [x] Popover: workspace, profilo, info sito, tracker, userscript, menu principale + "Altri strumenti", disposizione vista divisa, menu contestuali scheda e gruppo
+- [x] Selftest: `light_split/dark_split/dark_strip_split/popup_*.png`; fmt/clippy/test verdi, selftest release fasi 1-6 (102 check) verde, `dist\Chrust.exe` aggiornato, backup `backup\ui-mockup`
+## v1.1.0 — Revisione UI, Home, Impostazioni, animazioni
+- [x] Barra URL: focus Win32 riportato alla finestra eframe (`SetFocus`) dopo i clic fuori dalle WebView, select-all solo al primo focus, pillola cliccabile su tutta la superficie, dropdown live (azione primaria, schede aperte, segnalibri, cronologia, scorciatoie `yt/gmail/drive/cal/maps/gh`, Google Autocomplete con debounce 150 ms disattivabile)
+- [x] Home nativa `chrust://newtab`: sfondo da file (jpg/png/webp/bmp, copia in `%LOCALAPPDATA%\Chrust\wallpapers`) o 6 preset + "Pagina minima", oscuramento 0-80 %, orologio, ricerca centrale con dropdown, griglia siti rapidi (modifica/fissa/rimuovi/aggiungi), drawer "Personalizza Home"
+- [x] Impostazioni riscritte (10 categorie, widgets condivisi, scorciatoie rimappabili, AdBlock live senza riavvio, slider RAM live, CRUD workspace, userscript on/off, selettore colori con bordo, preset tema, raggio 0..16)
+- [x] Pagine native (cronologia, segnalibri, download, password, account Google) in stile card con badge, pillola di ricerca e dialog file nativo per CSV
+- [x] Micro-animazioni (switch, segmented, pannello destro, hover schede/pulsanti, righe, drawer, dropdown) con `animate_*`: nessun repaint continuo (CPU a riposo 0,00 % su 30 s)
+- [x] Icona senza i 3 "ponti" bianchi sulla corona (`scripts/make_icon.py`)
+- [x] Selftest fase 7 (AdBlock live, motore ricerca, slider RAM, CRUD workspace, userscript, sfondo Home) + `newtab_home/settings_studio/settings_appearance/omnibox_suggestions.png`; fmt/clippy/test verdi; `dist\Chrust.exe` aggiornato; backup `backup\v1.1.0`
+## v1.2.0 — Menu, login Google via sessione web, personalizzazione, RAM aggressiva
+- [x] Menu: `out.covering` include ogni popup egui aperto (`Popup::is_any_open` + `any_popup_open`); menu scheda/workspace/barra con larghezza fissa, `menu_row` dimensionata su testo+scorciatoia, sottomenu "Sposta nel gruppo" con freccia, "Rinomina scheda...", "Iberna/Risveglia scheda"; popover workspace con nomi troncati (`…`); pillola sync grigia se spenta
+- [x] Login Google senza Client ID: sessione web rilevata dai cookie (`CookieManager::GetCookies`, solo presenza di SID/SAPISID), nome/email dal DOM Google, non lette Gmail dal feed atom o dal titolo; card "Account Google collegato" in `chrust://google`, Impostazioni, profilo, sidebar e pannello Ctrl+B (Gmail/Calendar/Drive/Meet/Tasks + Affianca); Client ID/Secret/password archivio in "Opzioni avanzate sviluppatori"
+- [x] Personalizzazione: menu tasto destro su pillola/righe workspace (rinomina, icona 8x + colore 8x, fissa in cima, su/giu, iberna, cancella cookie, nuovo, elimina), menu tasto destro barra con 12 interruttori, scritte personalizzate + "Ripristina scritte predefinite", scala UI 85-125 %, titolo scheda personalizzato
+- [x] RAM: flag Chromium (`--process-per-site`, `--renderer-process-limit`, disattivate le feature pesanti, cache disco/media limitate), "Modalita' Ultra-Risparmio RAM" (attiva con profilo Eco), `ICoreWebView2_19::SetMemoryUsageTargetLevel` LOW/NORMAL, `EmptyWorkingSet` sui renderer di schede congelate/in background da >30 s
+- [x] Selftest fase 7 estesa (142 check, passi 127-149) con screenshot `context_menu_*`, `google_account*.png`, `google_panel_web.png`, `settings_google/perf/bar_labels.png`; fmt/clippy/test/release verdi
+## v1.2.1 — Correzioni dall'audit completo
+- [x] Barra indirizzi/lucchetto non falsificabili dalla pagina (IPC `loc` limitato all'origine reale)
+- [x] SmartScreen e isolamento dei siti sempre attivi; conferma per i download eseguibili; download mai sovrascritti; Annulla/Apri nell'elenco download; download orfani chiusi all'avvio
+- [x] Vault con doppia copia durevole e ripristino automatico; conferma eliminazione voce; nessuna ricreazione sopra un archivio esistente
+- [x] Salvataggi atomici di sessione/impostazioni/tema; copia del `settings.toml` illeggibile
+- [x] Suggerimenti Google opt-in e mai per indirizzi/URL/email
+- [x] Firma Authenticode Microsoft verificata sul setup WebView2
+- [x] Sync: rifiutati bundle con KDF debole; single-instance con token crittografico e connessioni parallele; compilazione credenziali con controllo `location.origin`
+- [x] Selftest import CSV indipendente dalla cartella di lancio; rimosso il campo favicon inutilizzato
+- [x] fmt/clippy/test verdi (155 test), backup `backup\pre-audit-fix`
+- [x] Security review delle correzioni (2 rilievi minori corretti: estensioni rischiose ampliate, scadenza totale per i client single-instance); selftest release fase 7 verde (149/149, screenshot controllati); `dist\Chrust.exe` e `dist\Chrust-Setup.exe` ricostruiti dallo stesso binario; backup `backup\v1.2.1-audit`
+- [x] v1.2.2: screen reader (AccessKit + nomi accessibili), costo filtro richieste misurato nel selftest, motivo reale dei download falliti + "Riprova", autoplay standard di Chrome (opzione per riattivarlo), messaggi `dirty`/`media` verificati, `cargo audit` pulito; security review (2 rilievi minori corretti); fmt/clippy verdi, 157 test, selftest release fase 7 151/151; `dist\` aggiornato; backup `backup\v1.2.2-audit`
+- [x] Confronto visivo degli screenshot v1.2.2 a schermo attivo: selftest fase 7 151/151, 37 screenshot non vuoti, controllati a vista
+- [x] v1.2.3: contrasto WCAG AA verificato da test su tutti i preset (verde/rosso/ambra di stato, accento chiaro, testo secondario Nord/Sabbia, interruttore spento, titoli delle schede ibernate); Ultra-Risparmio RAM automatico sui PC <= 8 GB; fmt/clippy verdi, 159 test, selftest release fase 7 151/151 (RAM 1492 -> 637 MB, -57%), screenshot chiaro/scuro controllati; `dist\` aggiornato; backup `backup\v1.2.3`
+- [x] v1.2.4: download con "Salva con nome" di Windows (opzione, attiva di default; eseguibili: conferma e poi percorso); primo test end-to-end dei download nel selftest (diretto, Salva con nome confermato e annullato, cartella isolata); popup/menu/palette sopra la pagina senza piu' nasconderla (regione Win32 con buchi); fmt/clippy verdi, 162 test, security review PASS, selftest release fase 7 155/155 (RAM 1526 -> 639 MB, -58%); `dist\` aggiornato; backup `backup\v1.2.4`
+- [x] v1.3.0: aggiornamento automatico da GitHub Releases (popup "Aggiornamento disponibile", barra di download, verifica SHA-256, sostituzione dell'exe, riavvio con ripristino delle schede; opzione in Impostazioni > Generale > Aggiornamenti); GitHub Action che pubblica la release a ogni cambio di versione; fmt/clippy verdi, 167 test, security review PASS (rinforzi LOW applicati), selftest release fase 7 161/161 con 4 controlli nuovi e screenshot del popup controllati

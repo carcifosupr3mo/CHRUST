@@ -1,0 +1,990 @@
+//! Account Google su un thread dedicato: OAuth, polling di Gmail e Calendar, Drive, Tasks, sync.
+
+use cloud_sync::{Bundle, DeviceTabs, Stamped, SyncKey};
+use crossbeam_channel::{Receiver, Sender, unbounded};
+use google_hub::calendar::Event as CalEvent;
+use google_hub::gmail::ThreadSummary;
+use google_hub::http::Http;
+use google_hub::oauth::{self, ClientCreds, Loopback, Tokens};
+use google_hub::tasks::{Task, TaskList};
+use google_hub::{Api, Endpoints, GoogleError, calendar, drive, gmail, tasks};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use storage::{BookmarkRow, ImportedVisit, Storage, now_ms};
+use ui::google::AccountState;
+use vault::KdfParams;
+
+const MAIL_INTERVAL: Duration = Duration::from_secs(120);
+const CALENDAR_INTERVAL: Duration = Duration::from_secs(600);
+const MINIMIZED_INTERVAL: Duration = Duration::from_secs(900);
+const CONSENT_TIMEOUT: Duration = Duration::from_secs(300);
+const SYNC_FILE: &str = "chrust-sync.bin";
+const NOTE_FILE: &str = "chrust-note.md";
+const HISTORY_DAYS_MS: i64 = 90 * 86_400_000;
+
+/// Parti del bundle che solo il thread UI puo leggere.
+pub struct LocalExtra {
+    pub settings: Option<Stamped>,
+    pub theme: Option<Stamped>,
+    pub userscripts: Vec<(String, Stamped)>,
+    pub vault: Option<Vec<vault::Entry>>,
+    pub tabs: Vec<(String, String)>,
+    pub device_name: String,
+}
+
+pub enum Cmd {
+    SetWorkspace(String),
+    Connect {
+        client_id: String,
+        client_secret: String,
+    },
+    ConnectDone {
+        ws: String,
+        result: Result<Tokens, String>,
+        creds: ClientCreds,
+    },
+    Disconnect,
+    Refresh,
+    MarkRead(String),
+    Archive(String),
+    Search(String),
+    TaskAdd {
+        list: String,
+        title: String,
+    },
+    TaskComplete {
+        list: String,
+        task: String,
+    },
+    TaskDelete {
+        list: String,
+        task: String,
+    },
+    NoteSave(String),
+    SyncEnable {
+        master: String,
+    },
+    SyncDisable,
+    Sync(Box<LocalExtra>),
+    Minimized(bool),
+    Tz(i32),
+}
+
+pub enum Event {
+    Status {
+        ws: String,
+        state: AccountState,
+        email: String,
+        error: Option<String>,
+    },
+    Mail {
+        ws: String,
+        unread: u32,
+        threads: Option<Vec<ThreadSummary>>,
+    },
+    Calendar {
+        ws: String,
+        events: Vec<CalEvent>,
+    },
+    Tasks {
+        ws: String,
+        lists: Vec<(TaskList, Vec<Task>)>,
+    },
+    Drive {
+        ws: String,
+        files: Vec<drive::DriveFile>,
+    },
+    Note {
+        ws: String,
+        text: String,
+    },
+    ClientId(String),
+    OpenConsent(String),
+    Toast(String),
+    SyncState {
+        enabled: bool,
+        status: String,
+    },
+    Synced {
+        merged: Box<Bundle>,
+        device_id: String,
+    },
+}
+
+pub struct Cloud {
+    tx: Sender<Cmd>,
+    pub rx: Receiver<Event>,
+}
+
+impl Cloud {
+    pub fn start(
+        storage: Storage,
+        root: PathBuf,
+        wake: impl Fn() + Send + Sync + 'static,
+        base_override: Option<String>,
+    ) -> Self {
+        let (tx, crx) = unbounded();
+        let (etx, rx) = unbounded();
+        let worker = Worker::new(
+            storage,
+            root,
+            tx.clone(),
+            etx,
+            Arc::new(wake),
+            base_override,
+        );
+        std::thread::Builder::new()
+            .name("google".into())
+            .spawn(move || worker.run(crx))
+            .ok();
+        Self { tx, rx }
+    }
+
+    pub fn send(&self, cmd: Cmd) {
+        let _ = self.tx.send(cmd);
+    }
+}
+
+struct Account {
+    tokens: Option<Tokens>,
+    email: String,
+    state: AccountState,
+    history_id: Option<String>,
+    last_mail: Option<Instant>,
+    last_calendar: Option<Instant>,
+    events: Vec<CalEvent>,
+    notified: HashSet<String>,
+    loaded: bool,
+}
+
+impl Account {
+    fn new() -> Self {
+        Self {
+            tokens: None,
+            email: String::new(),
+            state: AccountState::Disconnected,
+            history_id: None,
+            last_mail: None,
+            last_calendar: None,
+            events: Vec::new(),
+            notified: HashSet::new(),
+            loaded: false,
+        }
+    }
+}
+
+struct Worker {
+    http: Http,
+    ep: Endpoints,
+    test_mode: bool,
+    storage: Storage,
+    root: PathBuf,
+    self_tx: Sender<Cmd>,
+    events: Sender<Event>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+    accounts: HashMap<String, Account>,
+    active: String,
+    minimized: bool,
+    tz_offset_min: i32,
+    device_id: String,
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn unhex(s: &str) -> Option<Vec<u8>> {
+    if !s.len().is_multiple_of(2) || !s.is_ascii() {
+        return None;
+    }
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok())
+        .collect()
+}
+
+fn describe(e: &GoogleError) -> String {
+    e.to_string()
+}
+
+impl Worker {
+    fn new(
+        storage: Storage,
+        root: PathBuf,
+        self_tx: Sender<Cmd>,
+        events: Sender<Event>,
+        wake: Arc<dyn Fn() + Send + Sync>,
+        base_override: Option<String>,
+    ) -> Self {
+        let device_id = storage
+            .query(|db| match db.kv_get("sync.device_id") {
+                Ok(Some(v)) => v,
+                _ => {
+                    let id = vault::container::random_bytes::<8>()
+                        .map(|b| hex(&b))
+                        .unwrap_or_else(|_| now_ms().to_string());
+                    let _ = db.kv_set("sync.device_id", &id);
+                    id
+                }
+            })
+            .unwrap_or_else(|_| "device".into());
+        Self {
+            http: Http::default(),
+            test_mode: base_override.is_some(),
+            ep: base_override
+                .map(|b| Endpoints::all_on(&b))
+                .unwrap_or_default(),
+            storage,
+            root,
+            self_tx,
+            events,
+            wake,
+            accounts: HashMap::new(),
+            active: String::new(),
+            minimized: false,
+            tz_offset_min: 0,
+            device_id,
+        }
+    }
+
+    fn emit(&self, e: Event) {
+        let _ = self.events.send(e);
+        (self.wake)();
+    }
+
+    fn kv_get(&self, key: &str) -> Option<String> {
+        let k = key.to_string();
+        self.storage
+            .query(move |db| db.kv_get(&k).ok().flatten())
+            .ok()
+            .flatten()
+            .filter(|v| !v.is_empty())
+    }
+
+    fn kv_set(&self, key: &str, value: &str) {
+        let (k, v) = (key.to_string(), value.to_string());
+        self.storage.exec(move |db| {
+            let _ = db.kv_set(&k, &v);
+        });
+    }
+
+    fn protected_get(&self, key: &str) -> Option<String> {
+        let blob = unhex(&self.kv_get(key)?)?;
+        let plain = vault::dpapi::unprotect(&blob).ok()?;
+        String::from_utf8(plain).ok()
+    }
+
+    fn protected_set(&self, key: &str, value: &str) {
+        match vault::dpapi::protect(value.as_bytes()) {
+            Ok(b) => self.kv_set(key, &hex(&b)),
+            Err(e) => tracing::warn!("DPAPI: {e}"),
+        }
+    }
+
+    fn creds(&self) -> Option<ClientCreds> {
+        Some(ClientCreds {
+            client_id: self.kv_get("google.client_id")?,
+            client_secret: self.protected_get("google.client_secret")?,
+        })
+    }
+
+    fn account(&mut self, ws: &str) -> &mut Account {
+        if !self.accounts.contains_key(ws) {
+            let mut a = Account::new();
+            a.email = self
+                .kv_get(&format!("google.{ws}.email"))
+                .unwrap_or_default();
+            a.state = if self.creds().is_none() {
+                AccountState::NotConfigured
+            } else if self.kv_get(&format!("google.{ws}.refresh")).is_some() {
+                AccountState::Connected
+            } else {
+                AccountState::Disconnected
+            };
+            self.accounts.insert(ws.to_string(), a);
+        }
+        self.accounts
+            .entry(ws.to_string())
+            .or_insert_with(Account::new)
+    }
+
+    fn publish_status(&mut self, ws: &str, error: Option<String>) {
+        let a = self.account(ws);
+        let (state, email) = (a.state, a.email.clone());
+        self.emit(Event::Status {
+            ws: ws.to_string(),
+            state,
+            email,
+            error,
+        });
+    }
+
+    fn run(mut self, rx: Receiver<Cmd>) {
+        loop {
+            match rx.recv_timeout(Duration::from_secs(20)) {
+                Ok(cmd) => self.handle(cmd),
+                Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
+                Err(crossbeam_channel::RecvTimeoutError::Disconnected) => return,
+            }
+            self.poll_due();
+        }
+    }
+
+    // ---- accesso -------------------------------------------------------------------
+
+    fn api(&mut self, ws: &str) -> Result<Api, GoogleError> {
+        let valid = self
+            .account(ws)
+            .tokens
+            .as_ref()
+            .filter(|t| t.expires_at_ms > now_ms())
+            .map(|t| t.access.clone());
+        if let Some(token) = valid {
+            return Ok(Api::new(self.http.clone(), self.ep.clone(), token));
+        }
+        let refresh = self
+            .protected_get(&format!("google.{ws}.refresh"))
+            .ok_or(GoogleError::Unauthorized)?;
+        let creds = self.creds().ok_or(GoogleError::Unauthorized)?;
+        let t = oauth::refresh(&self.http, &self.ep, &creds, &refresh)?;
+        let token = t.access.clone();
+        self.account(ws).tokens = Some(t);
+        Ok(Api::new(self.http.clone(), self.ep.clone(), token))
+    }
+
+    /// Esegue una chiamata; su 401 rinnova il token una volta, poi segnala "Riconnetti".
+    fn call<T>(
+        &mut self,
+        ws: &str,
+        f: impl Fn(&Api) -> Result<T, GoogleError>,
+    ) -> Result<T, GoogleError> {
+        for attempt in 0..2 {
+            let r = self.api(ws).and_then(|api| f(&api));
+            match r {
+                Err(GoogleError::Unauthorized) if attempt == 0 => {
+                    self.account(ws).tokens = None;
+                }
+                Err(GoogleError::Unauthorized) => {
+                    self.account(ws).state = AccountState::Reconnect;
+                    self.publish_status(
+                        ws,
+                        Some("Sessione scaduta o revocata: ricollega l'account".into()),
+                    );
+                    return Err(GoogleError::Unauthorized);
+                }
+                other => return other,
+            }
+        }
+        Err(GoogleError::Unauthorized)
+    }
+
+    fn report<T>(&mut self, ws: &str, r: Result<T, GoogleError>) -> Option<T> {
+        match r {
+            Ok(v) => Some(v),
+            Err(GoogleError::Unauthorized) => None,
+            Err(e) => {
+                self.publish_status(ws, Some(describe(&e)));
+                None
+            }
+        }
+    }
+
+    // ---- comandi -------------------------------------------------------------------
+
+    fn handle(&mut self, cmd: Cmd) {
+        let ws = self.active.clone();
+        match cmd {
+            Cmd::SetWorkspace(w) => {
+                self.active = w.clone();
+                if let Some(id) = self.kv_get("google.client_id") {
+                    self.emit(Event::ClientId(id));
+                }
+                self.publish_status(&w, None);
+                self.account(&w).last_mail = None;
+                self.account(&w).last_calendar = None;
+                self.account(&w).loaded = false;
+                self.emit(Event::SyncState {
+                    enabled: self.root.join("sync.key").is_file(),
+                    status: String::new(),
+                });
+            }
+            Cmd::Minimized(m) => self.minimized = m,
+            Cmd::Tz(t) => self.tz_offset_min = t,
+            Cmd::Connect {
+                client_id,
+                client_secret,
+            } => self.start_connect(&ws, client_id, client_secret),
+            Cmd::ConnectDone { ws, result, creds } => self.finish_connect(&ws, result, creds),
+            Cmd::Disconnect => self.disconnect(&ws),
+            Cmd::Refresh => {
+                let a = self.account(&ws);
+                a.last_mail = None;
+                a.last_calendar = None;
+                a.loaded = false;
+            }
+            Cmd::MarkRead(id) => self.mutate_mail(&ws, &id, false),
+            Cmd::Archive(id) => self.mutate_mail(&ws, &id, true),
+            Cmd::Search(q) => {
+                let r = self.call(&ws, |api| drive::search(api, &q, 15));
+                if let Some(files) = self.report(&ws, r) {
+                    self.emit(Event::Drive { ws, files });
+                }
+            }
+            Cmd::TaskAdd { list, title } => {
+                let r = self.call(&ws, |api| tasks::add(api, &list, &title).map(|_| ()));
+                self.report(&ws, r);
+                self.load_tasks(&ws);
+            }
+            Cmd::TaskComplete { list, task } => {
+                let r = self.call(&ws, |api| tasks::complete(api, &list, &task));
+                self.report(&ws, r);
+                self.load_tasks(&ws);
+            }
+            Cmd::TaskDelete { list, task } => {
+                let r = self.call(&ws, |api| tasks::delete(api, &list, &task));
+                self.report(&ws, r);
+                self.load_tasks(&ws);
+            }
+            Cmd::NoteSave(text) => self.save_note(&ws, text),
+            Cmd::SyncEnable { master } => self.enable_sync(&ws, &master),
+            Cmd::SyncDisable => {
+                let _ = std::fs::remove_file(self.root.join("sync.key"));
+                self.emit(Event::SyncState {
+                    enabled: false,
+                    status: String::new(),
+                });
+            }
+            Cmd::Sync(extra) => self.run_sync(&ws, *extra),
+        }
+    }
+
+    fn start_connect(&mut self, ws: &str, client_id: String, client_secret: String) {
+        let creds = ClientCreds {
+            client_id,
+            client_secret,
+        };
+        let lb = match Loopback::bind() {
+            Ok(l) => l,
+            Err(e) => return self.publish_status(ws, Some(describe(&e))),
+        };
+        let (pkce, state) = match (oauth::Pkce::generate(), oauth::random_state()) {
+            (Ok(p), Ok(s)) => (p, s),
+            _ => return self.publish_status(ws, Some("generatore casuale non disponibile".into())),
+        };
+        let redirect = lb.redirect_uri();
+        let url = oauth::auth_url(
+            &self.ep,
+            &creds.client_id,
+            &redirect,
+            &pkce.challenge,
+            &state,
+        );
+        self.account(ws).state = AccountState::Connecting;
+        self.publish_status(ws, None);
+        if self.test_mode {
+            let (http, cb) = (
+                self.http.clone(),
+                format!("{redirect}/?code=test-code&state={state}"),
+            );
+            std::thread::spawn(move || {
+                let _ = http.send("GET", &cb, &[], &google_hub::http::Body::Empty);
+            });
+        } else {
+            self.emit(Event::OpenConsent(url));
+        }
+        let (tx, ep, http, ws) = (
+            self.self_tx.clone(),
+            self.ep.clone(),
+            self.http.clone(),
+            ws.to_string(),
+        );
+        let wake = self.wake.clone();
+        std::thread::Builder::new()
+            .name("oauth".into())
+            .spawn(move || {
+                let result = lb
+                    .wait_for_code(&state, CONSENT_TIMEOUT)
+                    .and_then(|code| {
+                        oauth::exchange_code(&http, &ep, &creds, &code, &pkce.verifier, &redirect)
+                    })
+                    .map_err(|e| describe(&e));
+                let _ = tx.send(Cmd::ConnectDone { ws, result, creds });
+                wake();
+            })
+            .ok();
+    }
+
+    fn finish_connect(&mut self, ws: &str, result: Result<Tokens, String>, creds: ClientCreds) {
+        match result {
+            Ok(tokens) => {
+                let Some(refresh) = tokens.refresh.clone() else {
+                    self.account(ws).state = AccountState::Disconnected;
+                    return self.publish_status(
+                        ws,
+                        Some("Google non ha restituito un refresh token".into()),
+                    );
+                };
+                self.kv_set("google.client_id", &creds.client_id);
+                self.protected_set("google.client_secret", &creds.client_secret);
+                self.protected_set(&format!("google.{ws}.refresh"), &refresh);
+                let api = Api::new(self.http.clone(), self.ep.clone(), tokens.access.clone());
+                let email = oauth::userinfo(&api).map(|p| p.email).unwrap_or_default();
+                self.kv_set(&format!("google.{ws}.email"), &email);
+                let a = self.account(ws);
+                a.tokens = Some(tokens);
+                a.email = email;
+                a.state = AccountState::Connected;
+                a.last_mail = None;
+                a.last_calendar = None;
+                a.loaded = false;
+                self.publish_status(ws, None);
+                self.emit(Event::ClientId(creds.client_id));
+            }
+            Err(e) => {
+                self.account(ws).state = AccountState::Disconnected;
+                self.publish_status(ws, Some(e));
+            }
+        }
+    }
+
+    fn disconnect(&mut self, ws: &str) {
+        if let Some(refresh) = self.protected_get(&format!("google.{ws}.refresh"))
+            && let Err(e) = oauth::revoke(&self.http, &self.ep, &refresh)
+        {
+            tracing::warn!("revoca token: {e}");
+        }
+        self.kv_set(&format!("google.{ws}.refresh"), "");
+        self.kv_set(&format!("google.{ws}.email"), "");
+        self.accounts.remove(ws);
+        self.account(ws);
+        self.publish_status(ws, None);
+        self.emit(Event::Mail {
+            ws: ws.to_string(),
+            unread: 0,
+            threads: Some(Vec::new()),
+        });
+        self.emit(Event::Calendar {
+            ws: ws.to_string(),
+            events: Vec::new(),
+        });
+    }
+
+    // ---- polling -------------------------------------------------------------------
+
+    fn poll_due(&mut self) {
+        let ws = self.active.clone();
+        if ws.is_empty() {
+            return;
+        }
+        let a = self.account(&ws);
+        if a.state != AccountState::Connected {
+            return;
+        }
+        let (mail_every, cal_every) = if self.minimized {
+            (MINIMIZED_INTERVAL, MINIMIZED_INTERVAL)
+        } else {
+            (MAIL_INTERVAL, CALENDAR_INTERVAL)
+        };
+        let a = self.account(&ws);
+        let mail_due = a.last_mail.is_none_or(|t| t.elapsed() >= mail_every);
+        let cal_due = a.last_calendar.is_none_or(|t| t.elapsed() >= cal_every);
+        let first = !a.loaded;
+        if mail_due {
+            self.poll_mail(&ws);
+        }
+        if cal_due {
+            self.poll_calendar(&ws);
+        }
+        if first {
+            self.load_tasks(&ws);
+            self.load_note(&ws);
+            if let Some(a) = self.accounts.get_mut(&ws) {
+                a.loaded = true;
+            }
+        }
+        self.notify_upcoming(&ws);
+    }
+
+    fn poll_mail(&mut self, ws: &str) {
+        if let Some(a) = self.accounts.get_mut(ws) {
+            a.last_mail = Some(Instant::now());
+        }
+        let known = self.account(ws).history_id.clone();
+        let r = self.call(ws, |api| -> Result<_, GoogleError> {
+            let mut new_messages = 0;
+            let mut full = known.is_none();
+            let mut latest = known.clone();
+            if let Some(h) = &known {
+                match gmail::history_since(api, h)? {
+                    Some(d) => {
+                        new_messages = d.new_messages;
+                        full = full || d.new_messages > 0;
+                        if !d.latest_history_id.is_empty() {
+                            latest = Some(d.latest_history_id);
+                        }
+                    }
+                    None => full = true,
+                }
+            }
+            if full {
+                latest = Some(gmail::profile_history_id(api)?);
+            }
+            let unread = gmail::unread_count(api)?;
+            let threads = if full {
+                Some(gmail::inbox_threads(api, 20)?)
+            } else {
+                None
+            };
+            Ok((unread, threads, latest, new_messages))
+        });
+        let Some((unread, threads, latest, new_messages)) = self.report(ws, r) else {
+            return;
+        };
+        let was_first = self.account(ws).history_id.is_none();
+        self.account(ws).history_id = latest;
+        self.emit(Event::Mail {
+            ws: ws.to_string(),
+            unread,
+            threads,
+        });
+        if new_messages > 0 && !was_first {
+            self.emit(Event::Toast(format!(
+                "{new_messages} nuovi messaggi in Gmail"
+            )));
+        }
+    }
+
+    fn day_bounds(&self) -> (i64, i64) {
+        let off = i64::from(self.tz_offset_min) * 60_000;
+        let day = 86_400_000;
+        let start = (now_ms() + off).div_euclid(day) * day - off;
+        (start, start + 2 * day)
+    }
+
+    fn poll_calendar(&mut self, ws: &str) {
+        if let Some(a) = self.accounts.get_mut(ws) {
+            a.last_calendar = Some(Instant::now());
+        }
+        let (from, to) = self.day_bounds();
+        let r = self.call(ws, |api| calendar::events_between(api, from, to));
+        if let Some(events) = self.report(ws, r) {
+            self.account(ws).events.clone_from(&events);
+            self.emit(Event::Calendar {
+                ws: ws.to_string(),
+                events,
+            });
+        }
+    }
+
+    fn notify_upcoming(&mut self, ws: &str) {
+        let now = now_ms();
+        let due: Vec<(String, String)> = self
+            .account(ws)
+            .events
+            .iter()
+            .filter(|e| !e.all_day && e.start_ms > now && e.start_ms - now <= 300_000)
+            .map(|e| (e.id.clone(), e.summary.clone()))
+            .collect();
+        for (id, summary) in due {
+            if self.account(ws).notified.insert(id) {
+                self.emit(Event::Toast(format!("Tra 5 minuti: {summary}")));
+            }
+        }
+    }
+
+    fn mutate_mail(&mut self, ws: &str, id: &str, archive: bool) {
+        let r = self.call(ws, |api| {
+            if archive {
+                gmail::archive(api, id)
+            } else {
+                gmail::mark_read(api, id)
+            }
+        });
+        if self.report(ws, r).is_some() {
+            self.account(ws).history_id = None;
+            self.poll_mail(ws);
+        }
+    }
+
+    fn load_tasks(&mut self, ws: &str) {
+        let r = self.call(ws, |api| -> Result<_, GoogleError> {
+            let mut out = Vec::new();
+            for l in tasks::lists(api)? {
+                let t = tasks::tasks(api, &l.id)?;
+                out.push((l, t));
+            }
+            Ok(out)
+        });
+        if let Some(lists) = self.report(ws, r) {
+            self.emit(Event::Tasks {
+                ws: ws.to_string(),
+                lists,
+            });
+        }
+    }
+
+    fn load_note(&mut self, ws: &str) {
+        let r = self.call(ws, |api| -> Result<Option<String>, GoogleError> {
+            match drive::appdata_find(api, NOTE_FILE)? {
+                Some(id) => Ok(Some(
+                    String::from_utf8_lossy(&drive::appdata_read(api, &id)?).into_owned(),
+                )),
+                None => Ok(None),
+            }
+        });
+        if let Some(Some(text)) = self.report(ws, r) {
+            self.emit(Event::Note {
+                ws: ws.to_string(),
+                text,
+            });
+        }
+    }
+
+    fn save_note(&mut self, ws: &str, text: String) {
+        let r = self.call(ws, |api| {
+            let existing = drive::appdata_find(api, NOTE_FILE)?;
+            drive::appdata_write(
+                api,
+                NOTE_FILE,
+                existing.as_deref(),
+                text.clone().into_bytes(),
+            )
+            .map(|_| ())
+        });
+        if self.report(ws, r).is_some() {
+            self.emit(Event::Toast("Nota salvata su Drive".into()));
+        }
+    }
+
+    // ---- sincronizzazione ----------------------------------------------------------
+
+    fn sync_params() -> KdfParams {
+        KdfParams::for_profile("eco")
+    }
+
+    fn load_sync_key(&self) -> Option<SyncKey> {
+        let blob = std::fs::read(self.root.join("sync.key")).ok()?;
+        let plain = vault::dpapi::unprotect(&blob).ok()?;
+        let (header, len) = vault::container::Header::decode(&plain).ok()?;
+        let key: [u8; 32] = plain.get(len..len + 32)?.try_into().ok()?;
+        Some(SyncKey {
+            header,
+            key: zeroize_box(key),
+        })
+    }
+
+    fn store_sync_key(&self, key: &SyncKey) -> Result<(), String> {
+        let mut plain = key.header.encode();
+        plain.extend_from_slice(&key.key[..]);
+        let blob = vault::dpapi::protect(&plain).map_err(|e| e.to_string())?;
+        std::fs::write(self.root.join("sync.key"), blob).map_err(|e| e.to_string())
+    }
+
+    fn enable_sync(&mut self, ws: &str, master: &str) {
+        let remote = self.call(ws, |api| -> Result<Option<Vec<u8>>, GoogleError> {
+            match drive::appdata_find(api, SYNC_FILE)? {
+                Some(id) => Ok(Some(drive::appdata_read(api, &id)?)),
+                None => Ok(None),
+            }
+        });
+        let Some(remote) = self.report(ws, remote) else {
+            return;
+        };
+        let key = match &remote {
+            Some(blob) => SyncKey::from_remote(master, blob),
+            None => SyncKey::new(master, Self::sync_params()),
+        };
+        let key = match key {
+            Ok(k) => k,
+            Err(e) => {
+                return self.emit(Event::SyncState {
+                    enabled: false,
+                    status: e.to_string(),
+                });
+            }
+        };
+        if let Some(blob) = &remote
+            && cloud_sync::open(blob, &key).is_err()
+        {
+            return self.emit(Event::SyncState {
+                enabled: false,
+                status: "Password principale diversa da quella usata sugli altri PC".into(),
+            });
+        }
+        match self.store_sync_key(&key) {
+            Ok(()) => self.emit(Event::SyncState {
+                enabled: true,
+                status: "attiva".into(),
+            }),
+            Err(e) => self.emit(Event::SyncState {
+                enabled: false,
+                status: e,
+            }),
+        }
+    }
+
+    fn local_bundle(&self, extra: LocalExtra) -> Bundle {
+        let since = now_ms() - HISTORY_DAYS_MS;
+        let (bookmarks, history, perms) = self
+            .storage
+            .query(move |db| {
+                (
+                    db.bookmarks_all().unwrap_or_default(),
+                    db.history_since(since).unwrap_or_default(),
+                    db.permissions_all().unwrap_or_default(),
+                )
+            })
+            .unwrap_or_default();
+        let mut b = Bundle {
+            bookmarks: bookmarks
+                .into_iter()
+                .map(|r| cloud_sync::Bookmark {
+                    uuid: r.uuid,
+                    parent: r.parent,
+                    title: r.title,
+                    url: r.url,
+                    position: r.position,
+                    updated_at: r.updated_at,
+                    deleted: r.deleted,
+                })
+                .collect(),
+            history: history
+                .into_iter()
+                .map(|h| cloud_sync::Visit {
+                    url: h.url,
+                    title: h.title,
+                    visits: h.visits,
+                    last_visit: h.last_visit,
+                })
+                .collect(),
+            permissions: perms
+                .into_iter()
+                .map(|(origin, kind, state, updated_at)| cloud_sync::Permission {
+                    origin,
+                    kind,
+                    state,
+                    updated_at,
+                })
+                .collect(),
+            settings: extra.settings,
+            theme: extra.theme,
+            vault: extra.vault,
+            userscripts: extra.userscripts.into_iter().collect(),
+            ..Bundle::default()
+        };
+        b.devices.insert(
+            self.device_id.clone(),
+            DeviceTabs {
+                name: extra.device_name,
+                updated_at: now_ms(),
+                tabs: extra.tabs,
+            },
+        );
+        b
+    }
+
+    fn run_sync(&mut self, ws: &str, extra: LocalExtra) {
+        let status = |me: &Self, s: &str| {
+            me.emit(Event::SyncState {
+                enabled: true,
+                status: s.into(),
+            })
+        };
+        let Some(key) = self.load_sync_key() else {
+            return;
+        };
+        status(self, "sincronizzazione in corso");
+        let remote_blob = self.call(
+            ws,
+            |api| -> Result<Option<(String, Vec<u8>)>, GoogleError> {
+                match drive::appdata_find(api, SYNC_FILE)? {
+                    Some(id) => {
+                        let data = drive::appdata_read(api, &id)?;
+                        Ok(Some((id, data)))
+                    }
+                    None => Ok(None),
+                }
+            },
+        );
+        let Some(remote_blob) = self.report(ws, remote_blob) else {
+            return status(self, "errore di rete");
+        };
+        let remote = match &remote_blob {
+            Some((_, blob)) => match cloud_sync::open(blob, &key) {
+                Ok(b) => b,
+                Err(e) => {
+                    return status(
+                        self,
+                        &format!("bundle remoto non utilizzabile, dati locali intatti ({e})"),
+                    );
+                }
+            },
+            None => Bundle::default(),
+        };
+        let local = self.local_bundle(extra);
+        let merged = cloud_sync::merge(&local, &remote);
+        self.apply_to_storage(&merged);
+        let sealed = match cloud_sync::seal(&merged, &key) {
+            Ok(b) => b,
+            Err(e) => return status(self, &e.to_string()),
+        };
+        let existing = remote_blob.map(|(id, _)| id);
+        let up = self.call(ws, |api| {
+            drive::appdata_write(api, SYNC_FILE, existing.as_deref(), sealed.clone())
+        });
+        if self.report(ws, up).is_none() {
+            return status(self, "caricamento non riuscito");
+        }
+        self.emit(Event::Synced {
+            merged: Box::new(merged),
+            device_id: self.device_id.clone(),
+        });
+        status(self, "aggiornata");
+    }
+
+    fn apply_to_storage(&self, merged: &Bundle) {
+        let bookmarks: Vec<BookmarkRow> = merged
+            .bookmarks
+            .iter()
+            .map(|b| BookmarkRow {
+                uuid: b.uuid.clone(),
+                parent: b.parent.clone(),
+                title: b.title.clone(),
+                url: b.url.clone(),
+                position: b.position,
+                updated_at: b.updated_at,
+                deleted: b.deleted,
+            })
+            .collect();
+        let visits: Vec<ImportedVisit> = merged
+            .history
+            .iter()
+            .map(|v| ImportedVisit {
+                url: v.url.clone(),
+                title: v.title.clone(),
+                visits: v.visits,
+                last_visit_ms: v.last_visit,
+            })
+            .collect();
+        let perms = merged.permissions.clone();
+        let _ = self.storage.query(move |db| {
+            for b in &bookmarks {
+                let _ = db.bookmark_upsert_if_newer(b);
+            }
+            let _ = db.history_merge(&visits);
+            for p in &perms {
+                let _ = db.permission_upsert_if_newer(&p.origin, &p.kind, &p.state, p.updated_at);
+            }
+        });
+    }
+}
+
+fn zeroize_box(key: [u8; 32]) -> vault::container::KeyBytes {
+    zeroize::Zeroizing::new(key)
+}
+
+pub fn tz_offset_minutes() -> i32 {
+    crate::library::tz_offset_minutes()
+}

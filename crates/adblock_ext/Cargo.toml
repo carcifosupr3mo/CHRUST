@@ -1,0 +1,8 @@
+[package]
+name = "adblock_ext"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+adblock = { version = "0.13.7", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
+tracing = "0.1.45"

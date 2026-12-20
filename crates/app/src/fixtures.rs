@@ -1,0 +1,173 @@
+//! Tiny HTTP server for `tests/fixtures/` (self-test only, loopback, read-only).
+
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+
+pub struct FixtureServer {
+    pub port: u16,
+}
+
+/// Locates `tests/fixtures` starting from the cwd and the executable, walking upwards.
+pub fn find_fixture_dir() -> Option<PathBuf> {
+    let mut starts: Vec<PathBuf> = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        starts.push(cwd);
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(p) = exe.parent()
+    {
+        starts.push(p.to_path_buf());
+    }
+    for s in starts {
+        let mut cur: Option<&Path> = Some(&s);
+        while let Some(d) = cur {
+            let cand = d.join("tests").join("fixtures");
+            if cand.is_dir() {
+                return Some(cand);
+            }
+            cur = d.parent();
+        }
+    }
+    None
+}
+
+impl FixtureServer {
+    pub fn start(dir: PathBuf) -> std::io::Result<Self> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let port = listener.local_addr()?.port();
+        std::thread::Builder::new()
+            .name("fixture-server".into())
+            .spawn(move || {
+                for stream in listener.incoming().flatten() {
+                    let dir = dir.clone();
+                    std::thread::spawn(move || serve(stream, &dir));
+                }
+            })?;
+        Ok(Self { port })
+    }
+
+    /// URL on a distinct `*.localhost` site: Chromium gives each site its own renderer.
+    pub fn url_on(&self, host: &str, path: &str) -> String {
+        format!("http://{host}.localhost:{}{}", self.port, path)
+    }
+
+    pub fn url(&self, path: &str) -> String {
+        format!("http://127.0.0.1:{}{}", self.port, path)
+    }
+}
+
+fn serve(mut s: TcpStream, dir: &Path) {
+    let mut buf = [0u8; 4096];
+    let n = s.read(&mut buf).unwrap_or(0);
+    let req = String::from_utf8_lossy(&buf[..n]);
+    let path = req
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .unwrap_or("/")
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("/");
+    let rel = path.trim_start_matches('/');
+    let rel = if rel.is_empty() { "index.html" } else { rel };
+    // `/dl/<file>`: stesso file, ma come allegato (il browser lo scarica)
+    let (rel, attachment) = match rel.strip_prefix("dl/") {
+        Some(r) => (r, true),
+        None => (rel, false),
+    };
+    // `/update/...`: release finta per il test dell'aggiornamento automatico
+    if let Some(u) = rel.strip_prefix("update/") {
+        serve_update(&mut s, u);
+        return;
+    }
+    // No path traversal: only plain file names / sub-paths without `..`.
+    let ok = !rel.contains("..") && !rel.contains(':') && !rel.contains('\\');
+    let file = dir.join(rel);
+    match (ok, std::fs::read(&file)) {
+        (true, Ok(body)) => {
+            let ctype = match file.extension().and_then(|e| e.to_str()) {
+                Some("html") => "text/html; charset=utf-8",
+                Some("js") => "application/javascript",
+                Some("css") => "text/css",
+                Some("csv") => "text/csv",
+                Some("wav") => "audio/wav",
+                Some("json") => "application/json",
+                _ => "application/octet-stream",
+            };
+            let disposition = if attachment {
+                let name = rel.rsplit('/').next().unwrap_or(rel);
+                format!("Content-Disposition: attachment; filename=\"{name}\"\r\n")
+            } else {
+                String::new()
+            };
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\n{disposition}Content-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = s.write_all(head.as_bytes());
+            let _ = s.write_all(&body);
+        }
+        _ => {
+            let _ = s.write_all(
+                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        }
+    }
+}
+
+fn serve_update(s: &mut TcpStream, path: &str) {
+    use sha2::{Digest, Sha256};
+    let port = s.local_addr().map(|a| a.port()).unwrap_or(0);
+    let exe = || {
+        std::env::current_exe()
+            .and_then(std::fs::read)
+            .unwrap_or_default()
+    };
+    // i file della release stanno sotto `<tag>/`; il tag "bad" pubblica uno SHA-256 sbagliato
+    let (tag, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let (ctype, body): (&str, Vec<u8>) = match name {
+        "latest.json" | "bad.json" => {
+            let dir = if name == "bad.json" { "bad" } else { "v99.0.0" };
+            let size = std::env::current_exe()
+                .and_then(std::fs::metadata)
+                .map_or(0, |m| m.len());
+            let base = format!("http://127.0.0.1:{port}/update/{dir}/");
+            let json = serde_json::json!({
+                "tag_name": "v99.0.0",
+                "body": "Release di prova del selftest.",
+                "assets": [
+                    {"name": "Chrust.exe", "size": size,
+                     "browser_download_url": format!("{base}Chrust.exe")},
+                    {"name": "Chrust.exe.sha256", "size": 80,
+                     "browser_download_url": format!("{base}Chrust.exe.sha256")}
+                ]
+            });
+            ("application/json", json.to_string().into_bytes())
+        }
+        "Chrust.exe" => ("application/octet-stream", exe()),
+        "Chrust.exe.sha256" => {
+            let h: String = if tag == "bad" {
+                "0".repeat(64)
+            } else {
+                Sha256::digest(exe())
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect()
+            };
+            ("text/plain", format!("{h}  Chrust.exe\n").into_bytes())
+        }
+        _ => ("text/plain", Vec::new()),
+    };
+    let status = if body.is_empty() {
+        "404 Not Found"
+    } else {
+        "200 OK"
+    };
+    let head = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = s.write_all(head.as_bytes());
+    let _ = s.write_all(&body);
+}

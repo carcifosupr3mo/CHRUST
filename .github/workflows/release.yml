@@ -1,0 +1,73 @@
+# Pubblica una release quando cambia la versione in crates/app/Cargo.toml.
+# Le copie installate di Chrust la trovano da sole e propongono l'aggiornamento.
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Versione e release esistente
+        id: ver
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $m = Select-String -Path crates/app/Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+          $v = $m.Matches[0].Groups[1].Value
+          "version=$v" >> $env:GITHUB_OUTPUT
+          gh release view "v$v" --repo "${{ github.repository }}" *> $null
+          if ($LASTEXITCODE -eq 0) {
+            "exists=true" >> $env:GITHUB_OUTPUT
+            Write-Host "La release v$v esiste gia': niente da pubblicare (alza la versione per crearne una nuova)."
+          } else {
+            "exists=false" >> $env:GITHUB_OUTPUT
+          }
+          exit 0
+
+      - name: Toolchain Rust
+        if: steps.ver.outputs.exists == 'false'
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache
+        if: steps.ver.outputs.exists == 'false'
+        uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        if: steps.ver.outputs.exists == 'false'
+        run: cargo test --workspace --locked
+
+      - name: Build
+        if: steps.ver.outputs.exists == 'false'
+        run: cargo build --release --locked -p app
+
+      - name: Pubblica la release
+        if: steps.ver.outputs.exists == 'false'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $v = "${{ steps.ver.outputs.version }}"
+          New-Item -ItemType Directory out | Out-Null
+          Copy-Item target/release/Chrust.exe out/Chrust.exe
+          Copy-Item target/release/Chrust.exe out/Chrust-Setup.exe
+          $h = (Get-FileHash out/Chrust.exe -Algorithm SHA256).Hash.ToLower()
+          [IO.File]::WriteAllText("$PWD/out/Chrust.exe.sha256", "$h  Chrust.exe`n")
+          $notes = git log -1 --pretty=%B | Where-Object { $_ -notmatch '^Co-Authored-By' }
+          [IO.File]::WriteAllText("$PWD/out/notes.md", ($notes -join "`n"))
+          gh release create "v$v" out/Chrust-Setup.exe out/Chrust.exe out/Chrust.exe.sha256 `
+            --repo "${{ github.repository }}" --target "${{ github.sha }}" `
+            --title "Chrust $v" --notes-file out/notes.md

@@ -1,0 +1,875 @@
+//! Browser model: tabs, layout, split view. Pure logic, no windowing.
+
+use common::settings::WorkspaceDef;
+use std::collections::{HashMap, VecDeque};
+
+pub type TabId = u64;
+pub const NEWTAB_URL: &str = "chrust://newtab";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativePage {
+    NewTab,
+    History,
+    Bookmarks,
+    Downloads,
+    Passwords,
+    Google,
+    Settings,
+}
+
+impl NativePage {
+    pub fn from_url(url: &str) -> Option<Self> {
+        match url {
+            "" | "chrust://newtab" => Some(Self::NewTab),
+            "chrust://history" => Some(Self::History),
+            "chrust://bookmarks" => Some(Self::Bookmarks),
+            "chrust://downloads" => Some(Self::Downloads),
+            "chrust://passwords" => Some(Self::Passwords),
+            "chrust://google" => Some(Self::Google),
+            "chrust://settings" => Some(Self::Settings),
+            _ => None,
+        }
+    }
+
+    pub fn url(self) -> &'static str {
+        match self {
+            Self::NewTab => "chrust://newtab",
+            Self::History => "chrust://history",
+            Self::Bookmarks => "chrust://bookmarks",
+            Self::Downloads => "chrust://downloads",
+            Self::Passwords => "chrust://passwords",
+            Self::Google => "chrust://google",
+            Self::Settings => "chrust://settings",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::NewTab => "Nuova scheda",
+            Self::History => "Cronologia",
+            Self::Bookmarks => "Segnalibri",
+            Self::Downloads => "Download",
+            Self::Passwords => "Password",
+            Self::Google => "Account Google",
+            Self::Settings => "Impostazioni",
+        }
+    }
+}
+const CLOSED_STACK: usize = 25;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TabLayout {
+    /// Sidebar sinistra nascosta: schede in orizzontale sotto la barra di navigazione.
+    Horizontal,
+    /// Sidebar sinistra con schede verticali raggruppate.
+    #[default]
+    Vertical,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum UiDensity {
+    #[default]
+    Compact,
+    Normal,
+    Comfortable,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct UiConfig {
+    pub density: UiDensity,
+    pub corner_radius: u8,
+    pub show_home_button: bool,
+    pub show_ram_badge: bool,
+    pub newtab_blank: bool,
+}
+
+impl Default for UiConfig {
+    fn default() -> Self {
+        Self {
+            density: UiDensity::Compact,
+            corner_radius: 3,
+            show_home_button: true,
+            show_ram_badge: false,
+            newtab_blank: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ThemeMode {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SplitDir {
+    /// Side by side.
+    Vertical,
+    /// One above the other.
+    Horizontal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Split {
+    pub dir: SplitDir,
+    /// Secondary (second) tab.
+    pub other: TabId,
+    /// Ratio of the first pane, 0.2..=0.8.
+    pub ratio: f32,
+    /// True when the second pane has the focus.
+    pub focus_second: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TabState {
+    #[default]
+    Active,
+    Frozen,
+    Hibernated,
+}
+
+#[derive(Debug, Clone)]
+pub struct TabModel {
+    pub id: TabId,
+    pub url: String,
+    pub title: String,
+    /// Titolo fisso scelto dall'utente (vuoto = titolo automatico della pagina).
+    pub custom_title: String,
+    pub loading: bool,
+    pub pinned: bool,
+    pub muted: bool,
+    pub dirty: bool,
+    /// Renderer crashed: the shell shows the "tab crashed" page instead of the WebView.
+    pub crashed: bool,
+    /// Audio currently playing (protects the tab from suspension).
+    pub audio: bool,
+    /// Camera / microphone / screen sharing active.
+    pub media_capture: bool,
+    /// Downloads started by this tab and not finished.
+    pub downloads: u32,
+    /// Last time the tab was on screen (ms, resource-manager clock).
+    pub last_used_ms: u64,
+    /// Scroll position saved at hibernation, restored after reload.
+    pub scroll: (f64, f64),
+    pub zoom: f64,
+    pub state: TabState,
+    /// Requests blocked by the ad blocker in the current page.
+    pub blocked: u32,
+    /// Ad blocker disabled for this tab's site.
+    pub shield_off: bool,
+    /// Nome del gruppo nella sidebar (vuoto = gruppo predefinito).
+    pub group: String,
+    /// Cronologia di navigazione per questa scheda (include pagine chrust:// e URL web).
+    pub nav_history: Vec<String>,
+    /// Indice corrente in `nav_history`.
+    pub nav_idx: usize,
+    /// Vero mentre stiamo eseguendo Back/Forward sulla cronologia della scheda.
+    pub nav_jumping: bool,
+}
+
+impl TabModel {
+    fn new(id: TabId, url: &str) -> Self {
+        Self {
+            id,
+            url: url.to_string(),
+            title: String::new(),
+            custom_title: String::new(),
+            loading: false,
+            pinned: false,
+            muted: false,
+            dirty: false,
+            crashed: false,
+            audio: false,
+            media_capture: false,
+            downloads: 0,
+            last_used_ms: 0,
+            scroll: (0.0, 0.0),
+            zoom: 1.0,
+            state: TabState::Active,
+            blocked: 0,
+            shield_off: false,
+            group: String::new(),
+            nav_history: vec![url.to_string()],
+            nav_idx: 0,
+            nav_jumping: false,
+        }
+    }
+
+    pub fn can_back(&self) -> bool {
+        self.nav_idx > 0
+    }
+
+    pub fn can_forward(&self) -> bool {
+        self.nav_idx + 1 < self.nav_history.len()
+    }
+
+    pub fn push_nav(&mut self, url: &str) {
+        if url.is_empty() || url.starts_with("about:blank") {
+            return;
+        }
+        if self.nav_jumping {
+            self.nav_jumping = false;
+            return;
+        }
+        if self.nav_history.get(self.nav_idx).map(String::as_str) == Some(url) {
+            return;
+        }
+        self.nav_history.truncate(self.nav_idx + 1);
+        self.nav_history.push(url.to_string());
+        self.nav_idx = self.nav_history.len() - 1;
+    }
+
+    pub fn step_back(&mut self) -> Option<String> {
+        if self.nav_idx == 0 {
+            return None;
+        }
+        self.nav_idx -= 1;
+        self.nav_history.get(self.nav_idx).cloned()
+    }
+
+    pub fn step_forward(&mut self) -> Option<String> {
+        if self.nav_idx + 1 >= self.nav_history.len() {
+            return None;
+        }
+        self.nav_idx += 1;
+        self.nav_history.get(self.nav_idx).cloned()
+    }
+
+    pub fn native_page(&self) -> Option<NativePage> {
+        NativePage::from_url(&self.url)
+    }
+
+    /// Pagina disegnata da egui: nessuna WebView.
+    pub fn is_native(&self) -> bool {
+        self.native_page().is_some()
+    }
+
+    pub fn display_title(&self) -> String {
+        if !self.custom_title.is_empty() {
+            self.custom_title.clone()
+        } else if let Some(p) = self.native_page() {
+            p.title().into()
+        } else if self.title.is_empty() {
+            self.url.clone()
+        } else {
+            self.title.clone()
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ClosedTab {
+    pub url: String,
+    pub title: String,
+    pub index: usize,
+}
+
+/// Tabs of a workspace that is not on screen: they have no WebView (0 MB).
+#[derive(Debug, Default)]
+pub struct ParkedWs {
+    pub tabs: Vec<TabModel>,
+    pub active: TabId,
+}
+
+#[derive(Debug, Default)]
+pub struct Model {
+    pub workspaces: Vec<WorkspaceDef>,
+    pub active_ws: String,
+    pub parked: HashMap<String, ParkedWs>,
+    pub tabs: Vec<TabModel>,
+    pub active: TabId,
+    pub closed: VecDeque<ClosedTab>,
+    pub layout: TabLayout,
+    pub theme: ThemeMode,
+    /// Palette loaded from `theme.toml` (overrides `theme` when set).
+    pub custom_theme: Option<crate::theme::Palette>,
+    /// Accento di Windows (RGB), se leggibile.
+    pub system_accent: Option<[u8; 3]>,
+    pub split: Option<Split>,
+    pub bookmarks_bar: bool,
+    pub sidebar_open: bool,
+    pub ui_cfg: UiConfig,
+    next_id: TabId,
+}
+
+impl Model {
+    pub fn new() -> Self {
+        Self {
+            next_id: 1,
+            bookmarks_bar: false,
+            ..Default::default()
+        }
+    }
+
+    pub fn active_workspace(&self) -> Option<&WorkspaceDef> {
+        self.workspaces.iter().find(|w| w.id == self.active_ws)
+    }
+
+    /// Switches workspace: the current tabs are parked, the target's are restored (an empty
+    /// workspace gets a new-tab page). Returns the ids whose WebViews must be closed.
+    pub fn switch_workspace(&mut self, id: &str) -> Vec<TabId> {
+        if id == self.active_ws || !self.workspaces.iter().any(|w| w.id == id) {
+            return Vec::new();
+        }
+        let old_ids: Vec<TabId> = self.tabs.iter().map(|t| t.id).collect();
+        let mut tabs = std::mem::take(&mut self.tabs);
+        for t in &mut tabs {
+            if !t.is_native() {
+                t.state = TabState::Hibernated;
+            }
+        }
+        let leaving = std::mem::replace(&mut self.active_ws, id.to_string());
+        self.parked.insert(
+            leaving,
+            ParkedWs {
+                tabs,
+                active: self.active,
+            },
+        );
+        self.split = None;
+        match self.parked.remove(id) {
+            Some(p) if !p.tabs.is_empty() => {
+                self.tabs = p.tabs;
+                self.active = if self.tabs.iter().any(|t| t.id == p.active) {
+                    p.active
+                } else {
+                    self.tabs[0].id
+                };
+            }
+            _ => {
+                self.open(NEWTAB_URL, false);
+            }
+        }
+        old_ids
+    }
+
+    /// Adds a workspace (id made unique) and returns its id.
+    /// Creates a tab directly inside a parked (not shown) workspace; used by session restore.
+    pub fn open_parked(&mut self, ws: &str, url: &str) -> &mut TabModel {
+        let id = self.next_id;
+        self.next_id += 1;
+        let p = self.parked.entry(ws.to_string()).or_default();
+        p.tabs.push(TabModel::new(id, url));
+        let last = p.tabs.len() - 1;
+        if last == 0 {
+            p.active = id;
+        }
+        &mut p.tabs[last]
+    }
+
+    pub fn add_workspace(&mut self, name: &str, color: [u8; 3]) -> String {
+        let base = common::settings::slug(name);
+        let mut id = base.clone();
+        let mut n = 2;
+        while self.workspaces.iter().any(|w| w.id == id) {
+            id = format!("{base}-{n}");
+            n += 1;
+        }
+        let icon = name.chars().next().map(|c| c.to_uppercase().to_string());
+        self.workspaces.push(WorkspaceDef {
+            id: id.clone(),
+            name: name.to_string(),
+            color,
+            icon: icon.unwrap_or_else(|| "W".into()),
+        });
+        id
+    }
+
+    /// Rinomina un workspace. Nome vuoto = ignorato.
+    pub fn rename_workspace(&mut self, id: &str, name: &str) -> bool {
+        let name = name.trim();
+        match self.workspaces.iter_mut().find(|w| w.id == id) {
+            Some(w) if !name.is_empty() => {
+                w.name = name.chars().take(40).collect();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Imposta icona (`WorkspaceDef::ICONS`) e colore di un workspace.
+    pub fn style_workspace(&mut self, id: &str, icon: &str, color: [u8; 3]) -> bool {
+        let valid = WorkspaceDef::ICONS.iter().any(|(n, _)| *n == icon);
+        match self.workspaces.iter_mut().find(|w| w.id == id) {
+            Some(w) => {
+                if valid {
+                    w.icon = icon.to_string();
+                }
+                w.color = color;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Sposta un workspace: `delta` -1 (su), 1 (giu); `to_top` lo fissa in cima.
+    pub fn move_workspace(&mut self, id: &str, delta: i32, to_top: bool) -> bool {
+        let Some(i) = self.workspaces.iter().position(|w| w.id == id) else {
+            return false;
+        };
+        let j = if to_top {
+            0
+        } else {
+            (i as i32 + delta).clamp(0, self.workspaces.len() as i32 - 1) as usize
+        };
+        if i == j {
+            return false;
+        }
+        let w = self.workspaces.remove(i);
+        self.workspaces.insert(j, w);
+        true
+    }
+
+    /// Titolo personalizzato di una scheda (vuoto = automatico), anche nei workspace parcheggiati.
+    pub fn set_custom_title(&mut self, tab: TabId, title: &str) -> bool {
+        let title: String = title.trim().chars().take(80).collect();
+        let found = self
+            .tabs
+            .iter_mut()
+            .chain(self.parked.values_mut().flat_map(|p| p.tabs.iter_mut()))
+            .find(|t| t.id == tab);
+        match found {
+            Some(t) => {
+                t.custom_title = title;
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn tab(&self, id: TabId) -> Option<&TabModel> {
+        self.tabs.iter().find(|t| t.id == id)
+    }
+    pub fn tab_mut(&mut self, id: TabId) -> Option<&mut TabModel> {
+        self.tabs.iter_mut().find(|t| t.id == id)
+    }
+    pub fn active_tab(&self) -> Option<&TabModel> {
+        self.tab(self.active)
+    }
+    pub fn index_of(&self, id: TabId) -> Option<usize> {
+        self.tabs.iter().position(|t| t.id == id)
+    }
+
+    /// Opens a tab and activates it unless `background`. Pinned tabs stay grouped first.
+    pub fn open(&mut self, url: &str, background: bool) -> TabId {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.tabs.push(TabModel::new(id, url));
+        if !background || self.tabs.len() == 1 {
+            self.active = id;
+        }
+        id
+    }
+
+    pub fn open_with_id(&mut self, id: TabId, url: &str) {
+        self.next_id = self.next_id.max(id + 1);
+        self.tabs.push(TabModel::new(id, url));
+    }
+
+    /// Closes a tab; remembers it for "reopen". Returns the new active tab, if any.
+    pub fn close(&mut self, id: TabId) -> Option<TabId> {
+        let idx = self.index_of(id)?;
+        let t = self.tabs.remove(idx);
+        if !t.is_native() {
+            self.closed.push_back(ClosedTab {
+                url: t.url,
+                title: t.title,
+                index: idx,
+            });
+            while self.closed.len() > CLOSED_STACK {
+                self.closed.pop_front();
+            }
+        }
+        if let Some(s) = self.split
+            && (s.other == id || self.tabs.len() < 2)
+        {
+            self.split = None;
+        }
+        if self.active == id {
+            let next = self
+                .tabs
+                .get(idx)
+                .or_else(|| self.tabs.last())
+                .map(|t| t.id);
+            self.active = next.unwrap_or(0);
+        }
+        Some(self.active)
+    }
+
+    pub fn reopen_closed(&mut self) -> Option<TabId> {
+        let c = self.closed.pop_back()?;
+        let id = self.open(&c.url, false);
+        if let Some(t) = self.tab_mut(id) {
+            t.title = c.title;
+        }
+        let from = self.tabs.len() - 1;
+        let to = c.index.min(from);
+        self.move_tab(from, to);
+        Some(id)
+    }
+
+    pub fn duplicate(&mut self, id: TabId) -> Option<TabId> {
+        let (url, title, zoom) = {
+            let t = self.tab(id)?;
+            (t.url.clone(), t.title.clone(), t.zoom)
+        };
+        let new = self.open(&url, false);
+        if let Some(t) = self.tab_mut(new) {
+            t.title = title;
+            t.zoom = zoom;
+        }
+        Some(new)
+    }
+
+    pub fn toggle_pin(&mut self, id: TabId) {
+        let Some(idx) = self.index_of(id) else { return };
+        let pinned = !self.tabs[idx].pinned;
+        self.tabs[idx].pinned = pinned;
+        let t = self.tabs.remove(idx);
+        let pins = self.tabs.iter().filter(|t| t.pinned).count();
+        // Pinned tabs go to the end of the pinned group; unpinned ones right after it.
+        self.tabs.insert(pins, t);
+    }
+
+    pub fn toggle_mute(&mut self, id: TabId) {
+        if let Some(t) = self.tab_mut(id) {
+            t.muted = !t.muted;
+        }
+    }
+
+    pub fn move_tab(&mut self, from: usize, to: usize) {
+        if from >= self.tabs.len() || from == to {
+            return;
+        }
+        let t = self.tabs.remove(from);
+        let to = to.min(self.tabs.len());
+        self.tabs.insert(to, t);
+    }
+
+    /// Closes every unpinned tab except `keep`.
+    pub fn close_others(&mut self, keep: TabId) -> Vec<TabId> {
+        let ids: Vec<_> = self
+            .tabs
+            .iter()
+            .filter(|t| t.id != keep && !t.pinned)
+            .map(|t| t.id)
+            .collect();
+        for id in &ids {
+            self.close(*id);
+        }
+        self.active = keep;
+        ids
+    }
+
+    pub fn close_right(&mut self, of: TabId) -> Vec<TabId> {
+        let Some(idx) = self.index_of(of) else {
+            return vec![];
+        };
+        let ids: Vec<_> = self.tabs[idx + 1..]
+            .iter()
+            .filter(|t| !t.pinned)
+            .map(|t| t.id)
+            .collect();
+        for id in &ids {
+            self.close(*id);
+        }
+        ids
+    }
+
+    fn step(&mut self, delta: isize) {
+        let n = self.tabs.len() as isize;
+        if n == 0 {
+            return;
+        }
+        let cur = self.index_of(self.active).unwrap_or(0) as isize;
+        self.active = self.tabs[(cur + delta).rem_euclid(n) as usize].id;
+    }
+    pub fn next(&mut self) {
+        self.step(1);
+    }
+    pub fn prev(&mut self) {
+        self.step(-1);
+    }
+    /// `n` is 1-based; 9 selects the last tab (browser convention).
+    pub fn select_nth(&mut self, n: usize) {
+        if self.tabs.is_empty() {
+            return;
+        }
+        let idx = if n >= 9 {
+            self.tabs.len() - 1
+        } else {
+            (n - 1).min(self.tabs.len() - 1)
+        };
+        self.active = self.tabs[idx].id;
+    }
+
+    pub fn toggle_layout(&mut self) {
+        self.layout = match self.layout {
+            TabLayout::Horizontal => TabLayout::Vertical,
+            TabLayout::Vertical => TabLayout::Horizontal,
+        };
+    }
+
+    /// Enables Split View pairing the active tab with the next one (or a new tab).
+    pub fn toggle_split(&mut self) -> Option<TabId> {
+        if self.split.is_some() {
+            self.split = None;
+            return None;
+        }
+        let other = self
+            .tabs
+            .iter()
+            .find(|t| t.id != self.active)
+            .map(|t| t.id)
+            .unwrap_or_else(|| self.open(NEWTAB_URL, true));
+        self.split = Some(Split {
+            dir: SplitDir::Vertical,
+            other,
+            ratio: 0.5,
+            focus_second: false,
+        });
+        Some(other)
+    }
+
+    /// Mostra `id` nel secondo riquadro (crea la vista divisa se serve).
+    pub fn open_in_split(&mut self, id: TabId) {
+        if id == self.active || self.tab(id).is_none() {
+            return;
+        }
+        match self.split.as_mut() {
+            Some(s) => s.other = id,
+            None => {
+                self.split = Some(Split {
+                    dir: SplitDir::Vertical,
+                    other: id,
+                    ratio: 0.5,
+                    focus_second: false,
+                });
+            }
+        }
+    }
+
+    /// Gruppi nell'ordine della prima scheda che li usa; `""` e' il gruppo predefinito.
+    pub fn group_names(&self) -> Vec<String> {
+        let mut v: Vec<String> = Vec::new();
+        for t in &self.tabs {
+            if !v.contains(&t.group) {
+                v.push(t.group.clone());
+            }
+        }
+        v
+    }
+
+    /// Sposta la scheda in un gruppo, accanto alle altre schede dello stesso gruppo.
+    pub fn set_group(&mut self, id: TabId, group: &str) {
+        let Some(from) = self.index_of(id) else {
+            return;
+        };
+        let mut t = self.tabs.remove(from);
+        t.group = group.trim().to_string();
+        let to = self
+            .tabs
+            .iter()
+            .rposition(|o| o.group == t.group)
+            .map_or(self.tabs.len(), |i| i + 1);
+        self.tabs.insert(to, t);
+    }
+
+    pub fn rename_group(&mut self, from: &str, to: &str) {
+        for t in self.tabs.iter_mut().filter(|t| t.group == from) {
+            t.group = to.trim().to_string();
+        }
+    }
+
+    pub fn swap_split(&mut self) {
+        if let Some(s) = self.split.as_mut() {
+            std::mem::swap(&mut self.active, &mut s.other);
+            s.focus_second = false;
+        }
+    }
+
+    /// Tabs that are on screen right now (never eligible for hibernation).
+    pub fn visible_tabs(&self) -> Vec<TabId> {
+        let mut v = vec![self.active];
+        if let Some(s) = self.split {
+            v.push(s.other);
+        }
+        v
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_customization() {
+        let mut m = Model::new();
+        m.workspaces = vec![WorkspaceDef::personal()];
+        m.active_ws = "personale".into();
+        let b = m.add_workspace("Lavoro", [1, 2, 3]);
+        let c = m.add_workspace("Svago", [4, 5, 6]);
+        assert!(m.rename_workspace(&b, "  Ufficio "));
+        assert_eq!(m.workspaces[1].name, "Ufficio");
+        assert!(!m.rename_workspace(&b, "   "));
+        assert!(m.style_workspace(&b, "bolt", [9, 9, 9]));
+        assert_eq!(m.workspaces[1].icon, "bolt");
+        assert_eq!(m.workspaces[1].color, [9, 9, 9]);
+        assert!(m.style_workspace(&b, "inesistente", [8, 8, 8]));
+        assert_eq!(m.workspaces[1].icon, "bolt");
+        assert!(m.move_workspace(&c, -1, false));
+        assert_eq!(m.workspaces[1].id, c);
+        assert!(m.move_workspace(&b, 0, true));
+        assert_eq!(m.workspaces[0].id, b);
+        assert!(!m.move_workspace(&b, -1, false));
+    }
+
+    #[test]
+    fn custom_tab_title() {
+        let mut m = Model::new();
+        m.workspaces = vec![WorkspaceDef::personal()];
+        m.active_ws = "personale".into();
+        let id = m.open("https://example.com", false);
+        m.tab_mut(id).unwrap().title = "Esempio".into();
+        assert_eq!(m.tab(id).unwrap().display_title(), "Esempio");
+        assert!(m.set_custom_title(id, "  Mio titolo "));
+        assert_eq!(m.tab(id).unwrap().display_title(), "Mio titolo");
+        assert!(m.set_custom_title(id, ""));
+        assert_eq!(m.tab(id).unwrap().display_title(), "Esempio");
+    }
+
+    fn model3() -> (Model, TabId, TabId, TabId) {
+        let mut m = Model::new();
+        let a = m.open("https://a.test/", false);
+        let b = m.open("https://b.test/", false);
+        let c = m.open("https://c.test/", false);
+        (m, a, b, c)
+    }
+
+    #[test]
+    fn workspaces_park_and_restore_tabs() {
+        let (mut m, a, _, _) = model3();
+        m.workspaces = vec![WorkspaceDef::personal()];
+        m.active_ws = "personale".into();
+        let w = m.add_workspace("Lavoro", [1, 2, 3]);
+        assert_eq!(w, "lavoro");
+        assert_eq!(m.add_workspace("Lavoro", [1, 2, 3]), "lavoro-2");
+        let closed = m.switch_workspace("lavoro");
+        assert_eq!(closed.len(), 3);
+        assert_eq!(m.tabs.len(), 1);
+        assert!(m.tabs[0].is_native());
+        m.open("https://w.test/", false);
+        let closed = m.switch_workspace("personale");
+        assert_eq!(closed.len(), 2);
+        assert_eq!(m.tabs.len(), 3);
+        assert_eq!(m.tab(a).map(|t| t.state), Some(TabState::Hibernated));
+        assert!(m.switch_workspace("inesistente").is_empty());
+        assert_eq!(m.active_ws, "personale");
+    }
+
+    #[test]
+    fn open_activates_and_background_does_not() {
+        let (mut m, _, _, c) = model3();
+        assert_eq!(m.active, c);
+        let d = m.open("https://d.test/", true);
+        assert_eq!(m.active, c);
+        assert_ne!(d, c);
+    }
+
+    #[test]
+    fn close_picks_neighbor_and_reopen_restores_position() {
+        let (mut m, a, b, c) = model3();
+        m.active = b;
+        m.close(b);
+        assert_eq!(m.active, c);
+        let r = m.reopen_closed().unwrap();
+        assert_eq!(m.tabs[1].id, r);
+        assert_eq!(m.tabs[1].url, "https://b.test/");
+        assert_eq!(m.tabs[0].id, a);
+    }
+
+    #[test]
+    fn closed_stack_is_bounded_and_newtab_not_remembered() {
+        let mut m = Model::new();
+        for i in 0..40 {
+            let id = m.open(&format!("https://x{i}.test/"), false);
+            m.close(id);
+        }
+        assert_eq!(m.closed.len(), 25);
+        let n = m.open(NEWTAB_URL, false);
+        m.close(n);
+        assert_eq!(m.closed.len(), 25);
+    }
+
+    #[test]
+    fn pin_groups_tabs_first_and_close_others_spares_pinned() {
+        let (mut m, a, b, c) = model3();
+        m.toggle_pin(c);
+        assert_eq!(m.tabs[0].id, c);
+        let closed = m.close_others(b);
+        assert_eq!(closed, vec![a]);
+        assert!(m.tab(c).is_some());
+    }
+
+    #[test]
+    fn close_right() {
+        let (mut m, a, b, c) = model3();
+        let gone = m.close_right(a);
+        assert_eq!(gone, vec![b, c]);
+        assert_eq!(m.tabs.len(), 1);
+    }
+
+    #[test]
+    fn navigation_wraps_and_nth() {
+        let (mut m, a, _, c) = model3();
+        m.next();
+        assert_eq!(m.active, a);
+        m.prev();
+        assert_eq!(m.active, c);
+        m.select_nth(1);
+        assert_eq!(m.active, a);
+        m.select_nth(9);
+        assert_eq!(m.active, c);
+    }
+
+    #[test]
+    fn split_view_visible_and_cleanup() {
+        let (mut m, a, b, _) = model3();
+        m.active = a;
+        let other = m.toggle_split().unwrap();
+        assert_eq!(other, b);
+        assert_eq!(m.visible_tabs(), vec![a, b]);
+        m.swap_split();
+        assert_eq!(m.active, b);
+        m.close(a);
+        assert!(m.split.is_none());
+    }
+
+    #[test]
+    fn duplicate_copies_url() {
+        let (mut m, _, _, c) = model3();
+        let d = m.duplicate(c).unwrap();
+        assert_eq!(m.tab(d).unwrap().url, "https://c.test/");
+        assert_eq!(m.active, d);
+    }
+
+    #[test]
+    fn groups_split_and_rename() {
+        let (mut m, a, b, c) = model3();
+        m.set_group(c, "Design");
+        m.set_group(a, "Design");
+        assert_eq!(m.group_names(), vec!["".to_string(), "Design".to_string()]);
+        assert_eq!(m.tabs.last().map(|t| t.group.as_str()), Some("Design"));
+        m.rename_group("Design", "Ricerca");
+        assert_eq!(m.tab(a).unwrap().group, "Ricerca");
+        m.active = a;
+        m.open_in_split(b);
+        assert_eq!(m.split.map(|s| s.other), Some(b));
+        m.open_in_split(c);
+        assert_eq!(m.split.map(|s| s.other), Some(c));
+        m.open_in_split(a);
+        assert_eq!(m.split.map(|s| s.other), Some(c));
+    }
+}
