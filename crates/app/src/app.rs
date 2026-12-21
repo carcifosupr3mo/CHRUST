@@ -24,6 +24,7 @@ mod gweb;
 mod identity;
 mod predictor;
 mod recall;
+pub(crate) mod sync;
 mod timeline;
 mod tools;
 mod update;
@@ -184,6 +185,7 @@ pub struct BrowserApp {
     pub(crate) auto: automation::Automation,
     pub(crate) predict: predictor::Predictor,
     pub(crate) assistant: assistant::Assistant,
+    pub(crate) sync: sync::SyncState,
 }
 
 /// Funzionamento regolare dopo il quale un avvio e' considerato riuscito.
@@ -193,6 +195,35 @@ fn download_dir() -> std::path::PathBuf {
     directories::UserDirs::new()
         .and_then(|d| d.download_dir().map(|p| p.to_path_buf()))
         .unwrap_or_else(std::env::temp_dir)
+}
+
+/// Aspetto dell'interfaccia secondo le impostazioni.
+fn load_ui_prefs(model: &mut Model, st: &common::settings::Settings) {
+    model.theme = match st.theme.as_str() {
+        "light" => ui::ThemeMode::Light,
+        "dark" => ui::ThemeMode::Dark,
+        _ => ui::ThemeMode::System,
+    };
+    // Default stile Chrome (schede orizzontali in cima); "sidebar" attiva la sidebar verticale.
+    model.layout = if st.tab_layout == "sidebar" {
+        ui::TabLayout::Vertical
+    } else {
+        ui::TabLayout::Horizontal
+    };
+    model.bookmarks_bar = st.show_bookmarks_bar;
+    model.ui_cfg = ui::model::UiConfig {
+        density: match st.ui_density.as_str() {
+            "compact" => ui::model::UiDensity::Compact,
+            "comfortable" => ui::model::UiDensity::Comfortable,
+            "normal" => ui::model::UiDensity::Normal,
+            _ => ui::model::UiDensity::Compact,
+        },
+        corner_radius: st.corner_radius.min(16),
+        show_home_button: st.show_home_button,
+        show_ram_badge: st.show_ram_badge,
+        newtab_blank: st.newtab_blank,
+        accent: ui::model::parse_hex_color(&st.accent_color),
+    };
 }
 
 impl BrowserApp {
@@ -286,32 +317,8 @@ impl BrowserApp {
         model.workspaces = feat.settings.workspaces.clone();
         model.active_ws = feat.settings.active_workspace.clone();
         model.identities = feat.settings.identities.clone();
-        model.theme = match feat.settings.theme.as_str() {
-            "light" => ui::ThemeMode::Light,
-            "dark" => ui::ThemeMode::Dark,
-            _ => ui::ThemeMode::System,
-        };
-        // Default stile Chrome (schede orizzontali in cima); "sidebar" attiva la sidebar verticale.
-        model.layout = if feat.settings.tab_layout == "sidebar" {
-            ui::TabLayout::Vertical
-        } else {
-            ui::TabLayout::Horizontal
-        };
-        model.bookmarks_bar = feat.settings.show_bookmarks_bar;
+        load_ui_prefs(&mut model, &feat.settings);
         model.system_accent = crate::winstyle::system_accent();
-        model.ui_cfg = ui::model::UiConfig {
-            density: match feat.settings.ui_density.as_str() {
-                "compact" => ui::model::UiDensity::Compact,
-                "comfortable" => ui::model::UiDensity::Comfortable,
-                "normal" => ui::model::UiDensity::Normal,
-                _ => ui::model::UiDensity::Compact,
-            },
-            corner_radius: feat.settings.corner_radius.min(16),
-            show_home_button: feat.settings.show_home_button,
-            show_ram_badge: feat.settings.show_ram_badge,
-            newtab_blank: feat.settings.newtab_blank,
-            accent: ui::model::parse_hex_color(&feat.settings.accent_color),
-        };
         let wake_ctx = ctx.clone();
         // la finestra aggiuntiva lascia aggiornamenti, sessione e tray alla principale
         let secondary = crate::is_secondary_window();
@@ -383,6 +390,7 @@ impl BrowserApp {
             auto: Default::default(),
             predict: Default::default(),
             assistant: Default::default(),
+            sync: Default::default(),
         };
         app.init_background();
         app.shell.onboarding.open =
@@ -398,6 +406,7 @@ impl BrowserApp {
         }
         if let Some(e) = app.feat.settings_error.take() {
             app.shell.notice = Some(format!("settings.toml non valido (uso i default): {e}"));
+            sync::lost_locally(app.paths.root(), &["set:", "ws:", "identity:"]);
         }
         app.apply_shortcuts();
         app.load_rules();
@@ -1953,7 +1962,10 @@ impl BrowserApp {
                 .cloud
                 .send(crate::cloud::Cmd::TaskDelete { list, task }),
             Action::NoteSave(text) => self.cloud.send(crate::cloud::Cmd::NoteSave(text)),
-            Action::SyncEnable(master) => self.cloud.send(crate::cloud::Cmd::SyncEnable { master }),
+            Action::SyncEnable(master) => self.cloud.send(crate::cloud::Cmd::SyncEnable {
+                place: crate::cloud::Place::Drive,
+                master,
+            }),
             Action::SyncNow => self.sync_now(),
             Action::SyncDisable => self.cloud.send(crate::cloud::Cmd::SyncDisable),
             Action::VaultSavePending => {
@@ -2066,71 +2078,6 @@ impl BrowserApp {
         }
     }
 
-    fn read_stamped(path: &std::path::Path) -> Option<cloud_sync::Stamped> {
-        let value = std::fs::read_to_string(path).ok()?;
-        let ms = std::fs::metadata(path)
-            .and_then(|m| m.modified())
-            .ok()?
-            .duration_since(std::time::UNIX_EPOCH)
-            .ok()?
-            .as_millis() as i64;
-        Some(cloud_sync::Stamped {
-            updated_at: ms,
-            value,
-        })
-    }
-
-    fn sync_now(&mut self) {
-        if !self.sync_enabled || crate::is_secondary_window() {
-            return;
-        }
-        self.last_sync = std::time::Instant::now();
-        let tabs = self
-            .model
-            .tabs
-            .iter()
-            .filter(|t| !t.is_native() && t.url.starts_with("http"))
-            .map(|t| (t.title.clone(), t.url.clone()))
-            .collect();
-        let extra = crate::cloud::LocalExtra {
-            settings: Self::read_stamped(&self.paths.settings()),
-            theme: Self::read_stamped(&self.paths.theme()),
-            userscripts: Vec::new(),
-            vault: self.lib.vault_entries(),
-            tabs,
-            device_name: std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".into()),
-        };
-        self.cloud.send(crate::cloud::Cmd::Sync(Box::new(extra)));
-    }
-
-    fn apply_synced(&mut self, merged: &cloud_sync::Bundle, device_id: &str) {
-        if let Some(entries) = &merged.vault {
-            self.lib.vault_merge(entries.clone());
-        }
-        if let Some(t) = &merged.theme {
-            let local = Self::read_stamped(&self.paths.theme()).map_or(0, |l| l.updated_at);
-            if t.updated_at > local && ui::theme::Palette::from_toml(&t.value).is_ok() {
-                let _ = common::fsutil::write_atomic(&self.paths.theme(), t.value.as_bytes());
-            }
-        }
-        if let Some(t) = &merged.settings {
-            let local = Self::read_stamped(&self.paths.settings()).map_or(0, |l| l.updated_at);
-            if t.updated_at > local && common::settings::Settings::is_valid_toml(&t.value) {
-                let _ = common::fsutil::write_atomic(&self.paths.settings(), t.value.as_bytes());
-            }
-        }
-        self.shell.google.devices = merged
-            .devices
-            .iter()
-            .filter(|(id, _)| id.as_str() != device_id)
-            .map(|(_, d)| ui::google::DeviceItem {
-                name: d.name.clone(),
-                tabs: d.tabs.clone(),
-            })
-            .collect();
-        self.lib.reload_after_sync();
-    }
-
     fn poll_cloud(&mut self) {
         use crate::cloud::Event;
         self.shell.google.now_ms = storage::now_ms();
@@ -2229,13 +2176,25 @@ impl BrowserApp {
                         self.notify_toast(msg);
                     }
                 }
-                Event::SyncState { enabled, status } => {
+                Event::SyncState {
+                    enabled,
+                    status,
+                    place,
+                } => {
+                    let started = enabled && !self.sync_enabled;
                     self.sync_enabled = enabled;
                     g.sync_enabled = enabled;
                     g.sync_status = status;
-                    if enabled && self.last_sync.elapsed().as_secs() > 5 {
+                    self.sync.place = place;
+                    if started {
                         self.sync_now();
                     }
+                    self.tool_changed(ui::model::Tool::Sync);
+                }
+                Event::SyncDone => self.sync_done(),
+                Event::SyncVersions(v) => {
+                    self.sync.versions = v;
+                    self.tool_changed(ui::model::Tool::Sync);
                 }
                 Event::Synced { merged, device_id } => self.apply_synced(&merged, &device_id),
                 _ => {}
@@ -2283,6 +2242,30 @@ impl BrowserApp {
         self.feat.settings.workspaces = self.model.workspaces.clone();
         self.feat.settings.active_workspace = self.model.active_ws.clone();
         self.feat.save();
+    }
+
+    /// Le impostazioni sono cambiate tutte insieme (sincronizzazione, ripristino): effetti subito,
+    /// senza riavviare.
+    fn settings_replaced(&mut self) {
+        let st = self.feat.settings.clone();
+        load_ui_prefs(&mut self.model, &st);
+        self.engine.set_https_only(st.https_only);
+        self.engine
+            .set_tracking_level(tracking_level(&st.tracking_prevention));
+        ui::omnibox::set_user_shortcuts(&st.omnibox_shortcuts);
+        self.feat.adblock.set_enabled(st.adblock_enabled);
+        self.feat
+            .adblock
+            .set_disabled_sites(st.adblock_disabled_sites.clone());
+        crate::library::set_auto_lock_minutes(st.vault_lock_minutes);
+        if self.test.is_none() {
+            self.engine.set_ask_download_path(st.ask_download_path);
+            self.updater.set_auto(st.auto_update);
+        }
+        self.apply_shortcuts();
+        self.apply_resource_settings();
+        self.apply_dark_scripts();
+        self.after_workspace_settings_changed();
     }
 
     fn save_ui_prefs(&mut self) {

@@ -26,10 +26,11 @@ pub enum Tool {
     Memory,
     Rules,
     Assistant,
+    Sync,
 }
 
 /// (strumento, indirizzo, titolo, descrizione breve)
-pub const TOOLS: [(Tool, &str, &str, &str); 4] = [
+pub const TOOLS: [(Tool, &str, &str, &str); 5] = [
     (
         Tool::Timeline,
         "chrust://timeline",
@@ -53,6 +54,12 @@ pub const TOOLS: [(Tool, &str, &str, &str); 4] = [
         "chrust://assistant",
         "Assistente locale",
         "Riassumi, chiedi, confronta con un modello sul tuo PC",
+    ),
+    (
+        Tool::Sync,
+        "chrust://sync",
+        "Sincronizzazione",
+        "Gli stessi dati su piu' PC: cartella, NAS o Google Drive",
     ),
 ];
 

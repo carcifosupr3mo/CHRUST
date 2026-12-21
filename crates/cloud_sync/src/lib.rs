@@ -1,6 +1,13 @@
 //! Bundle di sincronizzazione tra PC: struttura, merge per record e cifratura.
 #![forbid(unsafe_code)]
 
+pub mod folder;
+pub mod mock;
+pub mod records;
+pub mod transport;
+pub mod webdav;
+
+pub use records::{Record, Shadow};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use vault::Entry;
@@ -14,6 +21,12 @@ pub enum SyncError {
     Invalid(String),
     #[error("crittografia: {0}")]
     Crypto(String),
+    #[error(
+        "la password di sincronizzazione e' stata cambiata su un altro PC: disattiva e riattiva con quella nuova"
+    )]
+    OtherPassword,
+    #[error("{0}")]
+    Transport(#[from] transport::TransportError),
 }
 
 pub type Result<T> = std::result::Result<T, SyncError>;
@@ -59,7 +72,29 @@ pub struct DeviceTabs {
     pub tabs: Vec<(String, String)>,
 }
 
+/// Cronologia cancellata dall'utente: non deve tornare dagli altri PC.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Wipe {
+    pub from: i64,
+    pub to: i64,
+    /// Impronta di un solo indirizzo; `None` = tutto il periodo.
+    #[serde(default)]
+    pub url: Option<String>,
+}
+
+impl Wipe {
+    pub fn covers(&self, v: &Visit) -> bool {
+        (self.from..=self.to).contains(&v.last_visit)
+            && self
+                .url
+                .as_ref()
+                .is_none_or(|h| *h == records::fingerprint(&v.url))
+    }
+}
+
+/// Mai qui dentro: cookie, immagini delle schede, memoria personale, schede temporanee.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Bundle {
     pub bookmarks: Vec<Bookmark>,
     pub history: Vec<Visit>,
@@ -71,16 +106,30 @@ pub struct Bundle {
     pub userscripts: BTreeMap<String, Stamped>,
     /// `None`: archivio non disponibile (bloccato) su chi ha scritto il bundle.
     pub vault: Option<Vec<Entry>>,
+    /// Voci singole: `set:`, `script:`, `css:`, `rule:`, `identity:`, `ws:`, `theme`.
+    pub records: BTreeMap<String, Record>,
+    pub wipes: Vec<Wipe>,
 }
 
-fn newer<T: Clone>(
+/// A parita' di data decide il contenuto, cosi' tutti i PC scelgono lo stesso.
+fn wins<T: Serialize + PartialEq>(new: &T, cur: &T, stamp: impl Fn(&T) -> i64) -> bool {
+    match stamp(new).cmp(&stamp(cur)) {
+        std::cmp::Ordering::Greater => true,
+        std::cmp::Ordering::Less => false,
+        std::cmp::Ordering::Equal => {
+            new != cur && serde_json::to_string(new).ok() > serde_json::to_string(cur).ok()
+        }
+    }
+}
+
+fn newer<T: Clone + Serialize + PartialEq>(
     map: &mut BTreeMap<String, T>,
     key: &str,
     incoming: &T,
     stamp: impl Fn(&T) -> i64,
 ) {
     match map.get(key) {
-        Some(cur) if stamp(cur) >= stamp(incoming) => {}
+        Some(cur) if !wins(incoming, cur, &stamp) => {}
         _ => {
             map.insert(key.to_string(), incoming.clone());
         }
@@ -89,7 +138,7 @@ fn newer<T: Clone>(
 
 fn merge_stamped(a: &Option<Stamped>, b: &Option<Stamped>) -> Option<Stamped> {
     match (a, b) {
-        (Some(x), Some(y)) => Some(if y.updated_at > x.updated_at { y } else { x }.clone()),
+        (Some(x), Some(y)) => Some(if wins(y, x, |s| s.updated_at) { y } else { x }.clone()),
         (Some(x), None) | (None, Some(x)) => Some(x.clone()),
         (None, None) => None,
     }
@@ -148,9 +197,20 @@ pub fn merge(local: &Bundle, remote: &Bundle) -> Bundle {
         }
     };
 
+    let mut records = local.records.clone();
+    for (k, r) in &remote.records {
+        newer(&mut records, k, r, |x| x.updated_at);
+    }
+    let mut wipes: Vec<Wipe> = local.wipes.iter().chain(&remote.wipes).cloned().collect();
+    wipes.sort();
+    wipes.dedup();
+
     Bundle {
         bookmarks: bookmarks.into_values().collect(),
-        history: history.into_values().collect(),
+        history: history
+            .into_values()
+            .filter(|v| !wipes.iter().any(|w| w.covers(v)))
+            .collect(),
         permissions: permissions.into_values().collect(),
         devices,
         settings: merge_stamped(&local.settings, &remote.settings),
@@ -158,6 +218,8 @@ pub fn merge(local: &Bundle, remote: &Bundle) -> Bundle {
         google_client: merge_stamped(&local.google_client, &remote.google_client),
         userscripts,
         vault,
+        records,
+        wipes,
     }
 }
 
@@ -329,6 +391,91 @@ mod tests {
         let m = merge(&a, &b);
         assert_eq!(m.settings.unwrap().value, "b");
         assert_eq!(m.vault, Some(vec![]));
+    }
+
+    #[test]
+    fn deleted_history_does_not_come_back() {
+        let v = |url: &str, at| Visit {
+            url: url.into(),
+            title: String::new(),
+            visits: 1,
+            last_visit: at,
+        };
+        let remote = Bundle {
+            history: vec![v("https://a", 10), v("https://b", 20), v("https://c", 40)],
+            ..Bundle::default()
+        };
+        let one = Bundle {
+            wipes: vec![Wipe {
+                from: 0,
+                to: 30,
+                url: Some(records::fingerprint("https://a")),
+            }],
+            ..Bundle::default()
+        };
+        let urls = |b: &Bundle| b.history.iter().map(|h| h.url.clone()).collect::<Vec<_>>();
+        assert_eq!(urls(&merge(&one, &remote)), ["https://b", "https://c"]);
+        let all = Bundle {
+            wipes: vec![Wipe {
+                from: 0,
+                to: 30,
+                url: None,
+            }],
+            ..Bundle::default()
+        };
+        // le visite successive alla cancellazione restano
+        let m = merge(&all, &remote);
+        assert_eq!(urls(&m), ["https://c"]);
+        assert_eq!(merge(&m, &remote), m);
+        assert_eq!(merge(&remote, &all), m);
+    }
+
+    #[test]
+    fn equal_dates_give_the_same_winner_everywhere() {
+        let r = |v: &str| Bundle {
+            records: [(
+                "set:x".to_string(),
+                Record {
+                    updated_at: 5,
+                    value: Some(v.into()),
+                },
+            )]
+            .into(),
+            bookmarks: vec![bm("x", v, 5, false)],
+            ..Bundle::default()
+        };
+        assert_eq!(merge(&r("a"), &r("b")), merge(&r("b"), &r("a")));
+    }
+
+    #[test]
+    fn bundles_of_the_previous_version_still_open() {
+        let old = r#"{"bookmarks":[],"history":[],"permissions":[],"devices":{},"settings":null,
+            "theme":null,"google_client":null,"userscripts":{},"vault":null}"#;
+        let b: Bundle = serde_json::from_str(old).unwrap();
+        assert_eq!(b, Bundle::default());
+    }
+
+    #[test]
+    fn the_bundle_holds_only_the_declared_kinds_of_data() {
+        let v = serde_json::to_value(Bundle::default()).unwrap();
+        let mut keys: Vec<_> = v.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "bookmarks",
+                "devices",
+                "google_client",
+                "history",
+                "permissions",
+                "records",
+                "settings",
+                "theme",
+                "userscripts",
+                "vault",
+                "wipes"
+            ]
+        );
     }
 
     #[test]

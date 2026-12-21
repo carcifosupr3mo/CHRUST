@@ -129,3 +129,11 @@
 - Il testo scritto in modo invisibile ma presente nella pagina (bianco su bianco) arriva al modello e puo' influenzarne la risposta, mai le azioni di Chrust. Il testo nascosto dal sito (display none) non viene letto.
 - Le schede ibernate non si possono confrontare finche' non le apri. Le pagine lunghe vengono tagliate al limite impostato (24.000 caratteri).
 - Un programma sul PC che si mette in ascolto sulla porta del server riceverebbe il testo inviato: e' lo stesso limite di qualunque programma locale.
+## Sincronizzazione
+- **Non provata su server veri:** WebDAV e' verificato contro un server di prova locale (con e senza ETag, con scritture troncate), non su Nextcloud, Synology o altri. Google Drive e' verificato solo contro il server finto.
+- Il secondo PC della prova automatica e' simulato con lo stesso codice di scambio, non e' una seconda finestra di Chrust.
+- Solo accesso Basic (nome e password): niente Digest ne' certificati client. La cartella sul server deve esistere fino al penultimo livello.
+- Se due PC cambiano la stessa voce, vince la modifica piu' recente secondo l'orologio dei PC; l'altra resta nelle versioni precedenti.
+- Le impostazioni della 1.5.0 e quelle nuove non si scambiano: aggiorna tutti i PC. Segnalibri, cronologia, password e permessi restano compatibili.
+- Sfondi scelti da un file, estensioni e pagine archiviate non si sincronizzano.
+- Script oltre 1 MB restano sul PC.

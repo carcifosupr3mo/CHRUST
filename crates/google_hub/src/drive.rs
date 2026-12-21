@@ -84,6 +84,27 @@ pub fn appdata_find(api: &Api, name: &str) -> Result<Option<String>> {
         .map(|f| f.id))
 }
 
+/// Tutti i file della cartella applicativa: (id, nome).
+pub fn appdata_list(api: &Api) -> Result<Vec<(String, String)>> {
+    let url = format!(
+        "{}/files?{}",
+        api.ep.drive,
+        crate::query(&[
+            ("spaces", "appDataFolder"),
+            ("pageSize", "200"),
+            ("fields", "files(id,name)")
+        ])
+    );
+    Ok(parse_files(&api.get_json(&url)?)
+        .into_iter()
+        .map(|f| (f.id, f.name))
+        .collect())
+}
+
+pub fn appdata_delete(api: &Api, id: &str) -> Result<()> {
+    api.delete(&format!("{}/files/{}", api.ep.drive, crate::encode(id)))
+}
+
 pub fn appdata_read(api: &Api, id: &str) -> Result<Vec<u8>> {
     api.get_bytes(&format!(
         "{}/files/{}?alt=media",

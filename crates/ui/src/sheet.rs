@@ -225,6 +225,8 @@ pub struct SheetState {
     values: HashMap<FieldKey, String>,
     /// Ultimo valore ricevuto dall'app: se cambia, sostituisce quello nel campo.
     given: HashMap<FieldKey, String>,
+    /// Campi password: si svuotano appena il modulo parte.
+    secrets: std::collections::HashSet<FieldKey>,
     confirm: Option<(Tool, String)>,
 }
 
@@ -265,10 +267,13 @@ impl SheetState {
         serde_json::Value::Object(m).to_string()
     }
 
-    fn fire(&self, tool: Tool, b: &Button, actions: &mut Vec<Action>) {
+    fn fire(&mut self, tool: Tool, b: &Button, actions: &mut Vec<Action>) {
         match &b.action {
             Action::Cmd { name, arg } if b.form => {
                 actions.push(Action::cmd(name, self.form_json(tool, arg)));
+                for k in self.secrets.iter().filter(|k| k.0 == tool) {
+                    self.values.insert(k.clone(), String::new());
+                }
             }
             a => actions.push(a.clone()),
         }
@@ -410,6 +415,9 @@ impl SheetState {
             ui.label(RichText::new(&f.label).size(12.5).color(c.text));
         }
         let width = (ui.available_width() - 24.0).clamp(120.0, 620.0);
+        if f.secret {
+            self.secrets.insert((tool, f.id.clone()));
+        }
         let text = self.value(tool, &f.id, &f.value);
         let r = if f.secret {
             widgets::password_field(ui, c, text, &f.hint, width)

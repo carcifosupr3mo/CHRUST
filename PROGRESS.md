@@ -110,3 +110,4 @@
 - [x] 7. Regole automatiche: 5 eventi, condizioni, 10 azioni, editor, prova senza agire, modalita' di prova, registro del perche', protezione dai cicli; selftest gruppo `regole` (13 controlli)
 - [x] 8. Motore risorse predittivo: impara le sequenze, prepara la prossima scheda a parita' di RAM, spiega ogni decisione e il confronto nel Monitor risorse; selftest gruppo `predittivo` (attese 287 -> 0 ms, RAM invariata)
 - [x] 9. Assistente locale: riassumi, chiedi alla pagina, confronta 2-5 schede, cerca nella memoria con fonti, nel pannello e in una pagina sua; selftest gruppo `assistente` (16 controlli, server di prova)
+- [x] 10. Sincronizzazione senza Google: cartella, NAS o server WebDAV oltre a Drive; versioni precedenti e ripristino; pagina `chrust://sync`; selftest gruppo `sincronia` (31 controlli: due PC, modifiche senza rete, file corrotto, cronologia cancellata, ripristino)

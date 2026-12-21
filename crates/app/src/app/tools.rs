@@ -118,6 +118,7 @@ impl BrowserApp {
             Tool::Memory => self.memory_sheet(),
             Tool::Rules => self.rules_sheet(),
             Tool::Assistant => self.assistant_sheet(),
+            Tool::Sync => self.sync_sheet(),
         }
     }
 
@@ -128,6 +129,7 @@ impl BrowserApp {
             Tool::Memory => self.memory_opened(),
             Tool::Rules => {}
             Tool::Assistant => self.assistant_opened(),
+            Tool::Sync => self.sync_opened(),
         }
         self.tool_changed(tool);
     }
@@ -139,6 +141,7 @@ impl BrowserApp {
             "memory" => self.memory_command(name, arg),
             "rule" => self.rules_command(name, arg),
             "ai" => self.assistant_command(name, arg),
+            "sync" => self.sync_command(name, arg),
             _ => return false,
         }
         true

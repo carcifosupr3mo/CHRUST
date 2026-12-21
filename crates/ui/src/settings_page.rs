@@ -1583,9 +1583,13 @@ impl SettingsState {
             widgets::card_title(
                 ui,
                 c,
-                "Sincronizzazione cifrata su Drive",
-                Some("Impostazioni, tema, password e schede aperte, cifrati con la tua passphrase"),
+                "Sincronizzazione cifrata",
+                Some("Su Google Drive, in una cartella o sul tuo server: chi conserva i dati non puo' leggerli"),
             );
+            if widgets::secondary_button(ui, c, "Cartella, NAS e versioni precedenti").clicked() {
+                actions.push(Action::OpenPage(crate::model::Tool::Sync.page()));
+            }
+            ui.add_space(6.0);
             if g.sync_enabled {
                 widgets::row(
                     ui,
@@ -1603,7 +1607,7 @@ impl SettingsState {
                 );
             } else {
                 ui.label(
-                    RichText::new("Passphrase di cifratura")
+                    RichText::new("Oppure su Google Drive: password di sincronizzazione")
                         .size(12.0)
                         .color(c.text_dim),
                 );

@@ -573,14 +573,22 @@ impl Library {
             }
             Action::HistoryDelete(id) => {
                 let id = *id;
-                self.storage.exec(move |db| log_err(db.history_delete(id)));
+                self.storage.exec(move |db| {
+                    let url = db.history_url(id).ok().flatten();
+                    log_err(db.history_delete(id));
+                    if let Some(u) = url {
+                        crate::cloud::note_wipe(db, Some(&u));
+                    }
+                });
                 self.data.history.retain(|h| h.id != id);
                 self.dirty = true;
                 self.refresh_top_sites();
             }
             Action::HistoryClear => {
-                self.storage
-                    .exec(|db| log_err(db.history_delete_since(0).map(|_| ())));
+                self.storage.exec(|db| {
+                    log_err(db.history_delete_since(0).map(|_| ()));
+                    crate::cloud::note_wipe(db, None);
+                });
                 self.data.history.clear();
                 self.top_sites.clear();
                 self.dirty = true;

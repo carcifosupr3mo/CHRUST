@@ -281,6 +281,14 @@ Il pulsante **Assistente** usa un modello sul tuo PC: serve un programma come [O
 - L'assistente risponde soltanto: non clicca, non compila e non esegue nulla, neanche se una pagina glielo chiede.
 - Non legge mai pagine con campi password o di pagamento, né schede temporanee.
 
+### Sincronizzazione tra PC
+Menu → **Sincronizzazione**. Scegli dove tenere i dati: una **cartella** (disco di rete, chiavetta, cartella già allineata da un altro programma), un **server WebDAV** (NAS, Nextcloud) o **Google Drive**. Usa la stessa password di sincronizzazione su tutti i PC.
+
+- I dati sono cifrati sul PC prima di partire: chi conserva il file non può leggerli. Senza la password non si recuperano.
+- Viaggiano segnalibri, cronologia, permessi, password (con l'archivio sbloccato), impostazioni, tema, workspace, identità, regole, userscript e CSS. Mai cookie, immagini delle schede, memoria personale e schede temporanee.
+- Se due PC lavorano senza rete, al ritorno si uniscono le modifiche di entrambi. Se il file condiviso si rovina, Chrust lo ricostruisce.
+- **Versioni precedenti:** riportano ciò che è stato cancellato o cambiato, senza togliere le aggiunte successive.
+
 ## 12. Scorciatoie da tastiera
 
 | Tasti | Azione |

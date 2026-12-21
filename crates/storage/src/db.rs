@@ -245,6 +245,26 @@ impl Db {
             .execute("DELETE FROM history WHERE last_visit >= ?1", [since_ms])?)
     }
 
+    /// Cancella le visite di un periodo, o di un solo indirizzo fino a `to`.
+    pub fn history_delete_between(
+        &mut self,
+        from: i64,
+        to: i64,
+        url: Option<&str>,
+    ) -> Result<usize> {
+        Ok(self.conn.execute(
+            "DELETE FROM history WHERE last_visit BETWEEN ?1 AND ?2 AND (?3 IS NULL OR url = ?3)",
+            params![from, to, url],
+        )?)
+    }
+
+    pub fn history_url(&self, id: i64) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row("SELECT url FROM history WHERE id = ?1", [id], |r| r.get(0))
+            .optional()?)
+    }
+
     pub fn history_count(&self) -> Result<i64> {
         Ok(self
             .conn
@@ -704,6 +724,25 @@ mod tests {
         d.history_delete(id).unwrap();
         assert_eq!(d.history_count().unwrap(), 0);
         assert!(d.history_search("A", 5).unwrap().is_empty());
+    }
+
+    #[test]
+    fn history_delete_by_period_or_address() {
+        let mut db = Db::open_in_memory().unwrap();
+        for (u, t) in [("https://a", 10), ("https://b", 20), ("https://c", 30)] {
+            db.history_visit(u, "", t).unwrap();
+        }
+        assert_eq!(
+            db.history_delete_between(0, 30, Some("https://a")).unwrap(),
+            1
+        );
+        assert_eq!(db.history_delete_between(0, 25, None).unwrap(), 1);
+        let left = db.history_recent(10).unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(
+            db.history_url(left[0].id).unwrap().as_deref(),
+            Some("https://c")
+        );
     }
 
     #[test]

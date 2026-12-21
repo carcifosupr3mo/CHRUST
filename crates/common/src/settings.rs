@@ -2,7 +2,10 @@
 
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::Path;
+
+pub use toml::Table as Prefs;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -127,6 +130,47 @@ pub const WORKSPACE_KEYS: [&str; 15] = [
     "url_placeholder",
     "theme_from_wallpaper",
 ];
+
+/// Voci che riguardano questo PC e non si sincronizzano: percorsi, limiti di memoria, schermo,
+/// stato interno, memoria personale. Quelle dei workspace viaggiano con il loro workspace.
+pub const LOCAL_KEYS: [&str; 27] = [
+    "workspaces",
+    "active_workspace",
+    "identities",
+    "web_accounts",
+    "restore_session",
+    "download_dir",
+    "onboarded",
+    "low_ram_checked",
+    "filters_updated",
+    "start_with_windows",
+    "resource_profile",
+    "soft_minutes",
+    "hard_minutes",
+    "ram_limit_mb",
+    "ultra_ram",
+    "hw_accel",
+    "ui_scale",
+    "assistant",
+    "assistant_url",
+    "assistant_model",
+    "assistant_confirm",
+    "memory",
+    "memory_mb",
+    "memory_days",
+    "memory_excluded",
+    "timeline",
+    "predictor",
+];
+
+/// Testo canonico di un valore, per confrontarlo e sincronizzarlo.
+pub fn to_text<T: Serialize>(v: &T) -> Option<String> {
+    toml::to_string(v).ok()
+}
+
+pub fn from_text<T: serde::de::DeserializeOwned>(text: &str) -> Option<T> {
+    toml::from_str(text).ok()
+}
 
 /// Makes a profile-safe id from a display name.
 pub fn slug(name: &str) -> String {
@@ -467,6 +511,53 @@ impl Settings {
         self.home_dim = self.home_dim.min(80);
     }
 
+    /// Le voci sincronizzabili, ognuna come testo.
+    pub fn shared_values(&self) -> BTreeMap<String, String> {
+        let Ok(toml::Value::Table(all)) = toml::Value::try_from(self) else {
+            return BTreeMap::new();
+        };
+        all.into_iter()
+            .filter(|(k, _)| {
+                !LOCAL_KEYS.contains(&k.as_str()) && !WORKSPACE_KEYS.contains(&k.as_str())
+            })
+            .filter_map(|(k, v)| {
+                let text = to_text(&toml::Table::from_iter([("v".to_string(), v)]))?;
+                Some((k, text))
+            })
+            .collect()
+    }
+
+    /// Queste impostazioni con le voci ricevute da un altro PC. Una voce non valida o che non si
+    /// sincronizza viene ignorata senza toccare le altre.
+    pub fn with_shared(&self, values: &[(&str, &str)]) -> Self {
+        let mut out = self.clone();
+        for (k, text) in values {
+            let Some(v) = from_text::<toml::Table>(text).and_then(|mut t| t.remove("v")) else {
+                continue;
+            };
+            let Ok(toml::Value::Table(mut all)) = toml::Value::try_from(&out) else {
+                continue;
+            };
+            if LOCAL_KEYS.contains(k) || WORKSPACE_KEYS.contains(k) || !all.contains_key(*k) {
+                continue;
+            }
+            all.insert((*k).to_string(), v);
+            if let Ok(s) = toml::Value::Table(all).try_into::<Settings>() {
+                out = s;
+            }
+        }
+        out.tidy();
+        out
+    }
+
+    /// Valori fuori scala riportati nei limiti.
+    fn tidy(&mut self) {
+        self.home_dim = self.home_dim.min(80);
+        self.corner_radius = self.corner_radius.min(16);
+        self.ui_scale = (self.ui_scale.clamp(85, 125) / 5) * 5;
+        self.identities.retain(IdentityDef::has_safe_id);
+    }
+
     pub fn is_valid_toml(text: &str) -> bool {
         toml::from_str::<Settings>(text)
             .is_ok_and(|s| s.workspaces.iter().all(WorkspaceDef::has_safe_id))
@@ -486,10 +577,7 @@ impl Settings {
                     if !s.restore_session && s.startup == "restore" {
                         s.startup = "newtab".into();
                     }
-                    s.home_dim = s.home_dim.min(80);
-                    s.corner_radius = s.corner_radius.min(16);
-                    s.ui_scale = (s.ui_scale.clamp(85, 125) / 5) * 5;
-                    s.identities.retain(IdentityDef::has_safe_id);
+                    s.tidy();
                     if s.workspaces.is_empty() {
                         s.workspaces.push(WorkspaceDef::personal());
                     }
@@ -575,6 +663,46 @@ mod tests {
         assert!(err.is_none());
         assert_eq!(s3, s2);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn shared_values_travel_one_by_one() {
+        let all = toml::Table::try_from(Settings::default()).unwrap();
+        for k in LOCAL_KEYS.iter().chain(&WORKSPACE_KEYS) {
+            assert!(all.contains_key(*k), "{k} non esiste piu'");
+        }
+        let a = Settings {
+            dark_mode: "force".into(),
+            omnibox_shortcuts: vec!["m https://mail.example/".into()],
+            download_dir: "D:\\Solo qui".into(),
+            ..Settings::default()
+        };
+        let shared = a.shared_values();
+        assert!(!shared.contains_key("download_dir") && !shared.contains_key("memory"));
+        let list: Vec<(&str, &str)> = shared
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        let b = Settings {
+            download_dir: "E:\\Altrove".into(),
+            ..Settings::default()
+        }
+        .with_shared(&list);
+        assert_eq!(b.dark_mode, "force");
+        assert_eq!(b.omnibox_shortcuts, a.omnibox_shortcuts);
+        assert_eq!(b.download_dir, "E:\\Altrove");
+        assert_eq!(b.shared_values(), shared);
+        // voci rovinate, sconosciute o riservate: ignorate una per una
+        let c = b.with_shared(&[
+            ("dark_mode", "v = 3"),
+            ("https_only", "v = ["),
+            ("inventata", "v = 1"),
+            ("download_dir", "v = 'C:/'"),
+            ("notifications", "v = false"),
+        ]);
+        assert!(!c.notifications);
+        assert_eq!(c.shared_values().len(), shared.len());
+        assert_eq!((c.dark_mode, c.download_dir), (b.dark_mode, b.download_dir));
     }
 
     #[test]

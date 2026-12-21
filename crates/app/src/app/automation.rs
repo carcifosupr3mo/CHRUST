@@ -99,8 +99,24 @@ impl BrowserApp {
 
     pub(super) fn load_rules(&mut self) {
         let text = std::fs::read_to_string(self.rules_path()).unwrap_or_default();
+        if !text.is_empty() && serde_json::from_str::<Vec<serde_json::Value>>(&text).is_err() {
+            super::sync::lost_locally(self.paths.root(), &["rule:", "rules-order"]);
+        }
         (self.auto.rules, self.auto.unknown) = rules::parse_list(&text);
         self.apply_routes();
+    }
+
+    /// Tutte le regole, comprese quelle che questa versione non capisce.
+    pub(super) fn rule_values(&self) -> Vec<serde_json::Value> {
+        serde_json::from_str(&rules::to_json(&self.auto.rules, &self.auto.unknown))
+            .unwrap_or_default()
+    }
+
+    pub(super) fn set_rule_values(&mut self, list: Vec<serde_json::Value>) {
+        let text = serde_json::Value::Array(list).to_string();
+        (self.auto.rules, self.auto.unknown) = rules::parse_list(&text);
+        self.auto.editing = None;
+        self.save_rules();
     }
 
     pub(super) fn save_rules(&mut self) {
