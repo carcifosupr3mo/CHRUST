@@ -11,6 +11,8 @@ pub(super) type Finish = Box<dyn FnOnce(&mut BrowserApp) + Send>;
 
 /// Etichetta delle risposte di `Engine::eval_cb` destinate alla memoria personale.
 pub(super) const TAG_MEMORY: u64 = 9_001;
+/// Come sopra, per l'assistente locale.
+pub(super) const TAG_ASSISTANT: u64 = 9_002;
 
 pub(crate) struct Tasks {
     tx: Sender<Finish>,
@@ -31,6 +33,26 @@ impl Default for Tasks {
 }
 
 impl BrowserApp {
+    /// Esegue `work` su un thread suo; `done` riceve il risultato sul thread della finestra.
+    pub(crate) fn later<T: Send + 'static>(
+        &self,
+        name: &str,
+        work: impl FnOnce() -> T + Send + 'static,
+        done: impl FnOnce(&mut Self, T) + Send + 'static,
+    ) {
+        let (tx, ctx) = (self.tasks.tx.clone(), self.ctx.clone());
+        let spawned = std::thread::Builder::new()
+            .name(name.to_string())
+            .spawn(move || {
+                let r = work();
+                let _ = tx.send(Box::new(move |app: &mut Self| done(app, r)));
+                ctx.request_repaint();
+            });
+        if let Err(e) = spawned {
+            tracing::warn!("lavoro {name} non avviato: {e}");
+        }
+    }
+
     /// Interroga il database sul suo thread; `done` riceve il risultato su quello della finestra.
     pub(crate) fn query<T: Send + 'static>(
         &self,
@@ -70,7 +92,7 @@ impl BrowserApp {
 
     /// Prepara le pagine degli strumenti visibili: la prima volta e quando i dati cambiano.
     pub(super) fn refresh_tools(&mut self) {
-        let visible: Vec<Tool> = self
+        let mut visible: Vec<Tool> = self
             .model
             .visible_tabs()
             .iter()
@@ -79,6 +101,9 @@ impl BrowserApp {
                 _ => None,
             })
             .collect();
+        if self.shell.sidebar_open {
+            visible.push(Tool::Assistant);
+        }
         for t in visible {
             if self.tasks.stale.remove(&t) || !self.shell.sheets.contains_key(&t) {
                 let sheet = self.tool_sheet(t);
@@ -92,6 +117,7 @@ impl BrowserApp {
             Tool::Timeline => self.timeline_sheet(),
             Tool::Memory => self.memory_sheet(),
             Tool::Rules => self.rules_sheet(),
+            Tool::Assistant => self.assistant_sheet(),
         }
     }
 
@@ -101,6 +127,7 @@ impl BrowserApp {
             Tool::Timeline => self.timeline_reload(),
             Tool::Memory => self.memory_opened(),
             Tool::Rules => {}
+            Tool::Assistant => self.assistant_opened(),
         }
         self.tool_changed(tool);
     }
@@ -111,6 +138,7 @@ impl BrowserApp {
             "time" => self.timeline_command(name, arg),
             "memory" => self.memory_command(name, arg),
             "rule" => self.rules_command(name, arg),
+            "ai" => self.assistant_command(name, arg),
             _ => return false,
         }
         true

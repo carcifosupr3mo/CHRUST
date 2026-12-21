@@ -573,19 +573,32 @@ impl SheetState {
                     );
                 }
                 ui.add_space(10.0);
-                for card in &sheet.cards {
-                    widgets::card(ui, c, |ui| {
-                        if !card.title.is_empty() {
-                            let text = (!card.text.is_empty()).then_some(card.text.as_str());
-                            widgets::card_title(ui, c, &card.title, text);
-                        }
-                        for p in &card.parts {
-                            self.part(ui, tool, p, images, c, actions);
-                        }
-                    });
-                }
+                self.cards(ui, tool, &sheet.cards, images, c, actions);
                 ui.add_space(16.0);
             });
+    }
+
+    /// Le schede di una pagina, anche dentro un pannello stretto.
+    pub fn cards(
+        &mut self,
+        ui: &mut egui::Ui,
+        tool: Tool,
+        cards: &[Card],
+        images: &HashMap<String, TextureHandle>,
+        c: &Colors,
+        actions: &mut Vec<Action>,
+    ) {
+        for card in cards {
+            widgets::card(ui, c, |ui| {
+                if !card.title.is_empty() {
+                    let text = (!card.text.is_empty()).then_some(card.text.as_str());
+                    widgets::card_title(ui, c, &card.title, text);
+                }
+                for p in &card.parts {
+                    self.part(ui, tool, p, images, c, actions);
+                }
+            });
+        }
     }
 }
 

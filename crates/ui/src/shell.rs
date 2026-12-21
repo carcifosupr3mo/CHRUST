@@ -786,10 +786,29 @@ impl Shell {
             }),
             dark_label: self.dark_mode_label,
         };
-        match self
-            .google_state
-            .assistant_panel(ui, &self.google, c, &pc, &mut out.actions)
-        {
+        // in cima l'assistente locale: le stesse schede della sua pagina, senza le opzioni
+        let tool = crate::model::Tool::Assistant;
+        let cards = self
+            .sheets
+            .get(&tool)
+            .map(|s| s.cards.as_slice())
+            .unwrap_or_default();
+        let cards = &cards[..cards.len().saturating_sub(1)];
+        let (state, images) = (&mut self.sheet_state, &self.sheet_images);
+        let mut assistant = |ui: &mut egui::Ui, actions: &mut Vec<Action>| {
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                state.cards(ui, tool, cards, images, c, actions);
+            });
+        };
+        match self.google_state.assistant_panel(
+            ui,
+            &self.google,
+            c,
+            &pc,
+            &mut out.actions,
+            &mut assistant,
+        ) {
             Some(crate::google::PanelCmd::Close) => out.actions.push(Action::GoogleToggleSidebar),
             Some(crate::google::PanelCmd::Collapse) => self.right_collapsed = true,
             Some(crate::google::PanelCmd::FindInPage) => self.open_find(),

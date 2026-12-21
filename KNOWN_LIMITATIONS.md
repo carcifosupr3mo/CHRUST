@@ -83,7 +83,7 @@
 - Vista divisa: tutti i riquadri seguono la stessa direzione (affiancati o uno sopra l'altro), niente griglie miste.
 - La barra del titolo nativa vale per la zona libera della barra in alto; non c'e' il menu "Snap Layouts" di Windows 11 al passaggio sul pulsante Ingrandisci.
 - I colori dalla foto si calcolano quando la Home carica la foto la prima volta; poi restano in cache.
-- Menu del clic destro di Chrust solo sulle immagini: testo, link e pagina usano ancora il menu di WebView2. Le voci "Descrivi l'immagine con l'IA" e "Ispeziona" del mockup non ci sono (manca un servizio IA; gli strumenti per sviluppatori restano dal menu principale).
+- Menu del clic destro di Chrust solo sulle immagini: testo, link e pagina usano ancora il menu di WebView2. Le voci "Descrivi l'immagine con l'IA" e "Ispeziona" del mockup non ci sono (l'assistente locale legge solo testo; gli strumenti per sviluppatori restano dal menu principale).
 - "Solo HTTPS": un modulo inviato (POST) verso un sito http pubblico viene riaperto in https senza i dati inviati; le porte non standard (es. :8080) restano in http.
 - La pre-apertura al passaggio del mouse esegue per un attimo la pagina ripristinata anche se poi non la apri.
 - Il selftest automatico non prova l'avviso "Connessione non sicura": dopo la simulazione d'aggiornamento il test non riceve sempre altri fotogrammi, quindi termina col controllo della protezione dal tracciamento. L'avviso NON e' stato verificato a schermo nell'app reale e "Apri comunque" non e' provato fino in fondo: sono coperte solo la logica degli indirizzi (test unitari) e, in un giro precedente del selftest, l'attivazione dell'avviso. Per provarlo a mano c'e' la variabile `CHRUST_HTTPS_TEST_PORT`.
@@ -124,3 +124,8 @@
 ## Motore predittivo
 - La misura riguarda una sequenza ripetuta su pagine di prova locali: con un uso irregolare prepara poco o nulla, e si mette in pausa se sbaglia spesso.
 - Impara per sito, non per singola pagina: con due schede dello stesso sito ne prepara una sola. Le abitudini si cancellano con la cronologia.
+## Assistente locale
+- **Non provato con un modello vero:** su questo PC non ci sono Ollama o LM Studio in esecuzione. Provato con un server finto che parla lo stesso protocollo. Qualita' e velocita' delle risposte dipendono dal modello.
+- Il testo scritto in modo invisibile ma presente nella pagina (bianco su bianco) arriva al modello e puo' influenzarne la risposta, mai le azioni di Chrust. Il testo nascosto dal sito (display none) non viene letto.
+- Le schede ibernate non si possono confrontare finche' non le apri. Le pagine lunghe vengono tagliate al limite impostato (24.000 caratteri).
+- Un programma sul PC che si mette in ascolto sulla porta del server riceverebbe il testo inviato: e' lo stesso limite di qualunque programma locale.

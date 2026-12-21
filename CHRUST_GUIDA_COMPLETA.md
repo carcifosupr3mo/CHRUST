@@ -273,6 +273,14 @@ I passaggi dettagliati, con l'elenco dei permessi, sono in `GUIDA_AVVIO_E_GOOGLE
 ### Sincronizzazione
 Sincronizza segnalibri, cronologia (90 giorni), permessi, impostazioni, tema, password e schede aperte. È tutto cifrato con una chiave derivata dalla tua password principale.
 
+### Assistente locale
+Il pulsante **Assistente** usa un modello sul tuo PC: serve un programma come [Ollama](https://ollama.com) o LM Studio in esecuzione, con almeno un modello scaricato. Chrust lo trova da solo; funziona anche senza Internet.
+
+- **Riassumi la pagina**, **chiedi alla pagina**, **confronta** da due a cinque schede aperte, **cerca nella memoria personale** citando le fonti.
+- Prima di inviare vedi quale testo verrà letto. Il testo non lascia il computer: sono ammessi solo indirizzi di questo PC.
+- L'assistente risponde soltanto: non clicca, non compila e non esegue nulla, neanche se una pagina glielo chiede.
+- Non legge mai pagine con campi password o di pagamento, né schede temporanee.
+
 ## 12. Scorciatoie da tastiera
 
 | Tasti | Azione |
@@ -353,6 +361,7 @@ Molte si possono cambiare in Impostazioni e valgono ovunque, anche con il cursor
 | `cloud_sync` | sincronizzazione cifrata |
 | `common` | percorsi, impostazioni, log |
 | `rules` | decisione delle regole automatiche |
+| `local_ai` | collegamento a un modello locale |
 | `release_sign` | verifica della firma degli aggiornamenti e strumento `chrust-firma` |
 
 ### Scelte principali

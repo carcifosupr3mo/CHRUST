@@ -72,6 +72,7 @@ pub const SWITCHES: &[(&str, &str)] = &[
     ("vault_save_prompt", "Proponi di salvare le password"),
     ("timeline", "Registra le istantanee"),
     ("rules", "Regole automatiche attive"),
+    ("assistant", "Assistente locale"),
     ("predictor", "Prepara le schede probabili"),
 ];
 

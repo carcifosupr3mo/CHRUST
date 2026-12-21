@@ -1,6 +1,9 @@
 //! Gruppi di prove indipendenti (`--selftest --group <nome>`): ognuno parte da un profilo vuoto,
 //! in un processo suo, quindi si possono eseguire insieme.
 
+#[path = "assistant.rs"]
+mod assistant;
+
 #[path = "predictor.rs"]
 mod predictor;
 
@@ -40,6 +43,7 @@ pub(super) fn drive_group(t: &mut SelfTest, app: &mut BrowserApp, group: &str) {
     match group {
         "crash" => crashes(t, app),
         "identita" => identity::drive(t, app),
+        "assistente" => assistant::drive(t, app),
         "predittivo" => predictor::drive(t, app),
         "regole" => rules::drive(t, app),
         "comando" => center::drive(t, app),

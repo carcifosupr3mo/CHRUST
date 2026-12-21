@@ -15,6 +15,7 @@ use ui::model::{Model, NEWTAB_URL, TabState};
 use ui::monitor::{ResRow, ResourceInfo};
 use ui::{Shell, ShellOutput};
 
+mod assistant;
 mod automation;
 mod background;
 mod center;
@@ -182,6 +183,7 @@ pub struct BrowserApp {
     center: center::CenterState,
     pub(crate) auto: automation::Automation,
     pub(crate) predict: predictor::Predictor,
+    pub(crate) assistant: assistant::Assistant,
 }
 
 /// Funzionamento regolare dopo il quale un avvio e' considerato riuscito.
@@ -380,6 +382,7 @@ impl BrowserApp {
             center: Default::default(),
             auto: Default::default(),
             predict: Default::default(),
+            assistant: Default::default(),
         };
         app.init_background();
         app.shell.onboarding.open =
@@ -893,6 +896,9 @@ impl BrowserApp {
                 }
                 EngineEvent::Eval { tab, tag, json } if tag == tools::TAG_MEMORY => {
                     self.memory_page(tab, &json);
+                }
+                EngineEvent::Eval { tab, tag, json } if tag == tools::TAG_ASSISTANT => {
+                    self.assistant_text(tab, &json);
                 }
                 EngineEvent::Eval { tab, tag, json } => {
                     self.res.evals.push((tab, tag, json));
@@ -1919,7 +1925,12 @@ impl BrowserApp {
             Action::SuggestFetch(q) => self.suggest_fetch(q),
             Action::OpenAppearance => self.shell.theme_editor_open = true,
             Action::OpenFolder(kind) => self.open_folder(&kind),
-            Action::GoogleToggleSidebar => self.shell.sidebar_open = !self.shell.sidebar_open,
+            Action::GoogleToggleSidebar => {
+                self.shell.sidebar_open = !self.shell.sidebar_open;
+                if self.shell.sidebar_open {
+                    self.assistant_opened();
+                }
+            }
             Action::GoogleConnect {
                 client_id,
                 client_secret,
@@ -2900,6 +2911,11 @@ impl eframe::App for BrowserApp {
         }
         self.track_hover(&ctx, out.hover_tab.or(self.test_hover));
         self.predictor_tick(&ctx);
+        if self.shell.sidebar_open
+            && self.assistant.seen_tab.replace(self.model.active) != Some(self.model.active)
+        {
+            self.tool_changed(ui::model::Tool::Assistant);
+        }
         let actions = out.actions.clone();
         self.last_output = out;
         for a in actions {

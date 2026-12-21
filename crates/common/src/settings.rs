@@ -235,6 +235,15 @@ pub struct Settings {
     pub hibernate_previews: bool,
     /// Macchina del tempo: istantanee di finestre, workspace e schede quando cambiano.
     pub timeline: bool,
+    /// Assistente locale: modello su questo PC (Ollama, LM Studio o compatibili).
+    pub assistant: bool,
+    /// Indirizzo del server (vuoto = cerca sulle porte note).
+    pub assistant_url: String,
+    pub assistant_model: String,
+    /// Caratteri di testo inviati al massimo per ogni domanda.
+    pub assistant_chars: u32,
+    /// Mostra il testo e chiedi conferma prima di inviarlo al modello.
+    pub assistant_confirm: bool,
     /// Motore risorse predittivo: prepara la scheda che probabilmente verra' aperta.
     pub predictor: bool,
     /// Regole automatiche (`rules.json`).
@@ -368,6 +377,11 @@ impl Default for Settings {
             safe_mode_auto: true,
             hibernate_previews: true,
             timeline: true,
+            assistant: true,
+            assistant_url: String::new(),
+            assistant_model: String::new(),
+            assistant_chars: 24_000,
+            assistant_confirm: true,
             predictor: true,
             rules: true,
             memory: false,
