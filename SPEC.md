@@ -150,7 +150,7 @@ Vincolo **"UN SOLO FILE"**: il prodotto finale è **un unico `Chrust.exe` portab
 **5.1.1 Funzioni**
 - Schede: nuova, chiudi, riapri chiusa (pila di 25), duplica, fissa (pin), silenzia audio (icona altoparlante cliccabile), sposta con drag & drop, chiudi altre / a destra, ricarica, ricarica forzata, indicatore caricamento, favicon, titolo, tooltip URL.
 - Navigazione: indietro/avanti (anche tasti mouse 4/5), ricarica/stop, home, zoom per sito (salvato), ricerca nella pagina (barra egui con contatore risultati, tramite `window.find`/script dedicato), stampa (`Ctrl+P` nativo), salva pagina, visualizza sorgente, DevTools (`F12`).
-- Barra URL: URL o ricerca Google (`https://www.google.com/search?q=`), completamento da cronologia/segnalibri/schede aperte con suggerimenti in overlay, icona lucchetto/stato HTTPS, scorciatoie di ricerca (`yt `, `drive `, `gmail `, `maps `), incolla e vai.
+- Barra URL: URL o ricerca Google (`https://www.google.com/search?q=`), completamento da cronologia/segnalibri/schede aperte con suggerimenti in overlay, icona lucchetto/stato HTTPS, scorciatoie di ricerca (`youtube `, `drive `, `gmail `, `maps `), incolla e vai.
 - Download: gestore nativo (barra in basso + pagina download), avanzamento, pausa/riprendi/annulla, apri file, mostra nella cartella; cartella predefinita = Download di Windows.
 - Pagina Nuova Scheda nativa egui (senza WebView = 0 MB): essenziale e sobria (pagina vuota pulita o elenco compatto siti recenti/segnalibri opzionale, senza contatori "marketing", senza card giganti o slogan).
 - Ripristino sessione all'avvio (tutte le schede tornano in stato *Ibernata*, solo l'ultima attiva viene caricata → avvio leggerissimo).

@@ -14,7 +14,7 @@
 - [x] Eventi WebView -> coda main thread (titolo, URL, caricamento, nuova scheda, IPC max 64 KB, download)
 - [x] Scorciatoie con focus nella pagina (AcceleratorKeyPressed) + scorciatoie egui (§5.1.3, tranne bookmark/cronologia/download/Ctrl+Alt+n/Ctrl+B/Ctrl+,: fasi successive)
 - [x] Schede: nuova/chiudi/riapri (pila 25)/duplica/pin/mute (stato)/chiudi altre/destra/drag&drop, orizzontali e verticali
-- [x] Barra URL: URL o ricerca Google, scorciatoie yt/drive/gmail/maps, suggerimenti da schede aperte/chiuse (overlay con WebView nascoste)
+- [x] Barra URL: URL o ricerca Google, scorciatoie youtube/drive/gmail/maps, suggerimenti da schede aperte/chiuse (overlay con WebView nascoste)
 - [x] Nuova Scheda nativa egui (0 MB) con siti recenti
 - [x] Temi Chiaro/Scuro/Sistema (WCAG AA verificato da test), Split View con divisore trascinabile, Command Palette (schede + comandi + ricerca)
 - [x] Zoom, find (window.find), stampa, DevTools, view-source, fullscreen F11 e fullscreen video, pagina "scheda arrestata" (ProcessFailed)
@@ -60,7 +60,7 @@
 - [x] Popover: workspace, profilo, info sito, tracker, userscript, menu principale + "Altri strumenti", disposizione vista divisa, menu contestuali scheda e gruppo
 - [x] Selftest: `light_split/dark_split/dark_strip_split/popup_*.png`; fmt/clippy/test verdi, selftest release fasi 1-6 (102 check) verde, `dist\Chrust.exe` aggiornato, backup `backup\ui-mockup`
 ## v1.1.0 — Revisione UI, Home, Impostazioni, animazioni
-- [x] Barra URL: focus Win32 riportato alla finestra eframe (`SetFocus`) dopo i clic fuori dalle WebView, select-all solo al primo focus, pillola cliccabile su tutta la superficie, dropdown live (azione primaria, schede aperte, segnalibri, cronologia, scorciatoie `yt/gmail/drive/cal/maps/gh`, Google Autocomplete con debounce 150 ms disattivabile)
+- [x] Barra URL: focus Win32 riportato alla finestra eframe (`SetFocus`) dopo i clic fuori dalle WebView, select-all solo al primo focus, pillola cliccabile su tutta la superficie, dropdown live (azione primaria, schede aperte, segnalibri, cronologia, scorciatoie `youtube/gmail/drive/calendar/maps/github`, Google Autocomplete con debounce 150 ms disattivabile)
 - [x] Home nativa `chrust://newtab`: sfondo da file (jpg/png/webp/bmp, copia in `%LOCALAPPDATA%\Chrust\wallpapers`) o 6 preset + "Pagina minima", oscuramento 0-80 %, orologio, ricerca centrale con dropdown, griglia siti rapidi (modifica/fissa/rimuovi/aggiungi), drawer "Personalizza Home"
 - [x] Impostazioni riscritte (10 categorie, widgets condivisi, scorciatoie rimappabili, AdBlock live senza riavvio, slider RAM live, CRUD workspace, userscript on/off, selettore colori con bordo, preset tema, raggio 0..16)
 - [x] Pagine native (cronologia, segnalibri, download, password, account Google) in stile card con badge, pillola di ricerca e dialog file nativo per CSV
@@ -95,3 +95,6 @@
 - [x] v1.4.0 (fine): scheda trascinata fuori dalla finestra (o "Sposta in una nuova finestra") apre una nuova finestra Chrust sullo stesso profilo; password e impostazioni sicure con piu' finestre; 176 test, selftest fase 7 170/170, screenshot della finestra staccata controllato
 - [x] v1.4.0: clic destro su una foto -> Apri in nuova scheda, Salva immagine con nome, Copia immagine, Copia indirizzo, Cerca sul web; 178 test, selftest fase 7 175/175 (immagine davvero negli appunti), screenshot del menu controllato
 - [x] v1.4.1: schede, gruppi (anche compressi) e vista divisa restano uguali dopo un aggiornamento; piu' finestre (nuovo avvio, Ctrl+N, menu); pulsante e popup Download con barra di avanzamento; + accanto ai quattro quadrati; casetta = pagina di avvio o Google
+- [x] v1.5.0: Solo HTTPS con avviso, protezione dal tracciamento Base/Bilanciata/Rigorosa, schede ibernate pronte al passaggio del mouse, colore principale a scelta
+- [x] v1.5.0: scorciatoie della barra indirizzi solo a parole intere (youtube, github, calendar): "yt dlp" e' una ricerca normale
+- [x] v1.5.0: popup veri per accessi di lavoro/SSO; scorciatoie personali della barra indirizzi nelle impostazioni; selftest 180/180 controlli fino a Solo HTTPS (avviso verificato a mano)

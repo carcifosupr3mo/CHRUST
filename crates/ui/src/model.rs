@@ -74,6 +74,32 @@ pub enum UiDensity {
     Comfortable,
 }
 
+/// Colori principali proposti nelle impostazioni (nome, RGB).
+pub const ACCENTS: [(&str, [u8; 3]); 8] = [
+    ("Blu", [0x25, 0x63, 0xEB]),
+    ("Viola", [0x7C, 0x3A, 0xED]),
+    ("Rosa", [0xDB, 0x27, 0x77]),
+    ("Rosso", [0xDC, 0x26, 0x26]),
+    ("Arancione", [0xEA, 0x58, 0x0C]),
+    ("Verde", [0x16, 0xA3, 0x4A]),
+    ("Verde acqua", [0x0D, 0x94, 0x88]),
+    ("Grafite", [0x64, 0x74, 0x8B]),
+];
+
+/// "#RRGGBB" -> colore (None se vuoto o non valido).
+pub fn parse_hex_color(s: &str) -> Option<egui::Color32> {
+    let h = s.trim().strip_prefix('#')?;
+    if h.len() != 6 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let v = u32::from_str_radix(h, 16).ok()?;
+    Some(egui::Color32::from_rgb(
+        (v >> 16) as u8,
+        (v >> 8) as u8,
+        v as u8,
+    ))
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct UiConfig {
     pub density: UiDensity,
@@ -81,6 +107,8 @@ pub struct UiConfig {
     pub show_home_button: bool,
     pub show_ram_badge: bool,
     pub newtab_blank: bool,
+    /// Colore principale scelto dall'utente (None = quello del tema).
+    pub accent: Option<egui::Color32>,
 }
 
 impl Default for UiConfig {
@@ -91,6 +119,7 @@ impl Default for UiConfig {
             show_home_button: true,
             show_ram_badge: false,
             newtab_blank: false,
+            accent: None,
         }
     }
 }

@@ -1947,6 +1947,9 @@ impl Shell {
             Sense::click_and_drag(),
         );
         crate::a11y::choice(&resp, &t.display_title(), active);
+        if resp.hovered() && !active {
+            out.hover_tab = Some(t.id);
+        }
         let hv = ui
             .ctx()
             .animate_bool_with_time(resp.id.with("hv"), rect_hovered && !active, 0.12);

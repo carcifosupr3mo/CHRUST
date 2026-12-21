@@ -28,6 +28,8 @@ pub struct SelfTest {
     settle: u32,
     /// Schede prima di staccarne una (prova della nuova finestra).
     detach_from: usize,
+    /// Scheda usata per la prova del passaggio del mouse.
+    hover_target: Option<TabId>,
     detached_tab: Option<TabId>,
     checks: Vec<Check>,
     fixtures: FixtureServer,
@@ -66,6 +68,7 @@ impl SelfTest {
             step_started: Instant::now(),
             detach_from: 0,
             detached_tab: None,
+            hover_target: None,
             settle: 0,
             checks: Vec::new(),
             fixtures,
@@ -2663,6 +2666,44 @@ fn drive_phase7(t: &mut SelfTest, app: &mut BrowserApp) {
             t.wait(has && !pending, "image_copied_to_clipboard", &detail);
         }
         166 => {
+            // passaggio del mouse su una scheda ibernata: la pagina si prepara prima del clic
+            let target = app
+                .model
+                .tabs
+                .iter()
+                .find(|x| {
+                    x.state == ui::model::TabState::Hibernated
+                        && !x.is_native()
+                        && !app.engine.has_tab(x.id)
+                })
+                .map(|x| x.id);
+            let Some(id) = target else {
+                t.check(
+                    "hover_prepares_hibernated_tab",
+                    false,
+                    "nessuna scheda ibernata",
+                );
+                t.next();
+                return;
+            };
+            app.test_hover = Some(id);
+            t.hover_target = Some(id);
+            t.next();
+        }
+        167 => {
+            // il mouse resta sopra la scheda: dopo 180 ms la sua pagina si prepara (nascosta)
+            let Some(id) = t.hover_target else { return };
+            let ready = app.engine.has_tab(id) && app.prewarmed > 0;
+            let hidden = !app.visible_ids().contains(&id);
+            let detail = format!(
+                "pronta={ready} nascosta={hidden} preparate={}",
+                app.prewarmed
+            );
+            if t.wait(ready && hidden, "hover_prepares_hibernated_tab", &detail) {
+                app.test_hover = None;
+            }
+        }
+        168 => {
             // aggiornamento: le schede, i gruppi (anche compressi) e la vista divisa tornano uguali
             let ids: Vec<_> = app.model.tabs.iter().map(|t| t.id).collect();
             if ids.len() >= 3 {
@@ -2683,8 +2724,9 @@ fn drive_phase7(t: &mut SelfTest, app: &mut BrowserApp) {
                 .map(|t| t.id)
                 .filter(|&i| i != blank)
                 .collect();
+            // come un vero riavvio: le pagine chiuse spariscono anche dal motore
             for id in old {
-                app.model.close(id);
+                app.apply(Action::CloseTab(id));
             }
             app.model.split = None;
             app.model.group_colors.clear();
@@ -2697,6 +2739,52 @@ fn drive_phase7(t: &mut SelfTest, app: &mut BrowserApp) {
                 before == after,
                 format!("prima={before:?}\ndopo={after:?}"),
             );
+            t.next();
+        }
+        169 => {
+            // scorciatoia personale dalle impostazioni: "email" apre il link scelto
+            app.settings_set(
+                "omnibox_shortcuts",
+                "Email mail.google.com\nrotta javascript:x",
+            );
+            let saved = app.feat.settings.omnibox_shortcuts.clone();
+            let url = ui::omnibox::resolve("email");
+            t.check(
+                "custom_address_bar_shortcut",
+                url == "https://mail.google.com"
+                    && saved == ["email https://mail.google.com"]
+                    && ui::omnibox::resolve("yt dlp").contains("google.com/search"),
+                format!("{url} salvate={saved:?}"),
+            );
+            app.settings_set("omnibox_shortcuts", "");
+            t.next();
+        }
+        170 => {
+            // protezione dal tracciamento: il livello scelto arriva davvero a WebView2
+            let Some(id) = app
+                .model
+                .tabs
+                .iter()
+                .map(|t| t.id)
+                .find(|&id| app.engine.has_tab(id))
+            else {
+                if t.step_started.elapsed() > STEP_TIMEOUT {
+                    t.check("tracking_prevention_applied", false, "nessuna WebView");
+                    t.next();
+                }
+                return;
+            };
+            app.engine.set_tracking_level(3);
+            let strict = app.engine.tracking_level_in_use(id);
+            app.engine.set_tracking_level(2);
+            let balanced = app.engine.tracking_level_in_use(id);
+            t.check(
+                "tracking_prevention_applied",
+                strict == Some(3) && balanced == Some(2),
+                format!("rigorosa={strict:?} bilanciata={balanced:?}"),
+            );
+            // fine nello stesso fotogramma: dopo la simulazione d'aggiornamento il selftest
+            // non riceve sempre altri fotogrammi
             t.check("no_crash", true, "");
             t.finish();
         }

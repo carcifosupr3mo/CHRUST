@@ -165,6 +165,104 @@ pub enum EngineEvent {
         profile: String,
         signed_in: bool,
     },
+    /// "Solo HTTPS": una navigazione http:// e' stata fermata; aprire `url` (https).
+    HttpsUpgrade {
+        tab: TabId,
+        url: String,
+    },
+    /// Il sito non risponde in HTTPS (errore o rimando a http): chiedere se aprire `url` in http.
+    HttpsUnavailable {
+        tab: TabId,
+        url: String,
+        host: String,
+    },
+}
+
+/// Stato di "Solo HTTPS", condiviso con i gestori di navigazione delle schede.
+#[derive(Default)]
+pub struct HttpsGuard {
+    pub on: std::cell::Cell<bool>,
+    /// Selftest: questa porta di 127.0.0.1 (chiusa) viene trattata come un sito pubblico.
+    pub test_port: std::cell::Cell<u16>,
+    /// Siti aperti in http su scelta dell'utente (fino alla chiusura).
+    allowed: RefCell<std::collections::HashSet<String>>,
+    /// Scheda -> (host, indirizzo http originale) mentre si prova la versione https.
+    upgrading: RefCell<HashMap<TabId, (String, String)>>,
+}
+
+/// Indirizzo da portare in https: `Some((host, url https))` per http:// verso un sito pubblico
+/// sulla porta standard. Mai per indirizzi locali o di rete interna (router, NAS, intranet).
+pub fn https_upgrade(url: &str, test_port: u16) -> Option<(String, String)> {
+    if !url
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+    {
+        return None;
+    }
+    let rest = &url[7..];
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(end);
+    // "utente@sito": le credenziali nell'indirizzo non passano in https (mai inviate in chiaro)
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, a)| a);
+    let (host, port) = if let Some(v6) = authority.strip_prefix('[') {
+        let (h, after) = v6.split_once(']')?;
+        let port = after.strip_prefix(':');
+        (format!("[{}]", h.to_ascii_lowercase()), port)
+    } else {
+        match authority.rsplit_once(':') {
+            Some((h, p)) => (h.to_ascii_lowercase(), Some(p)),
+            None => (authority.to_ascii_lowercase(), None),
+        }
+    };
+    let host = host.trim_end_matches('.').to_string();
+    if host.is_empty() || host == "[]" {
+        return None;
+    }
+    // selftest: una sola porta locale chiusa fa da "sito senza https"
+    if test_port != 0 && host == "127.0.0.1" && port == Some(test_port.to_string().as_str()) {
+        return Some((host.clone(), format!("https://{host}:{test_port}{tail}")));
+    }
+    if is_local_host(&host) {
+        return None;
+    }
+    match port {
+        None | Some("") | Some("80") => Some((host.clone(), format!("https://{host}{tail}"))),
+        Some(_) => None,
+    }
+}
+
+fn is_local_host(host: &str) -> bool {
+    if let Some(v6) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        return match v6.parse::<std::net::Ipv6Addr>() {
+            // loopback, indirizzi locali unici (fc00::/7) e link-local (fe80::/10)
+            Ok(ip) => {
+                let first = ip.segments()[0];
+                ip.is_loopback()
+                    || ip.is_unspecified()
+                    || (first & 0xfe00) == 0xfc00
+                    || (first & 0xffc0) == 0xfe80
+            }
+            Err(_) => true,
+        };
+    }
+    if !host.contains('.') {
+        return true; // localhost, nomi intranet
+    }
+    const SUFFIXES: [&str; 6] = [
+        ".localhost",
+        ".local",
+        ".lan",
+        ".internal",
+        ".home.arpa",
+        ".test",
+    ];
+    if SUFFIXES.iter().any(|s| host.ends_with(s)) {
+        return true;
+    }
+    match host.parse::<std::net::Ipv4Addr>() {
+        Ok(ip) => ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_unspecified(),
+        Err(_) => false,
+    }
 }
 
 /// Opzioni di risparmio memoria dell'ambiente WebView2.
@@ -358,6 +456,10 @@ pub struct Engine {
     download_reasons: Rc<RefCell<HashMap<String, &'static str>>>,
     /// Cartella dati WebView2 (marker delle migrazioni per profilo).
     data_dir: PathBuf,
+    /// "Solo HTTPS".
+    https: Rc<HttpsGuard>,
+    /// Protezione dal tracciamento di WebView2: 1 base, 2 bilanciata, 3 rigorosa.
+    tracking_level: std::cell::Cell<i32>,
     /// One WebContext per data directory is unnecessary: profiles share the environment.
     _marker: (),
 }
@@ -584,6 +686,8 @@ impl Engine {
             download_requests: Rc::new(RefCell::new(HashMap::new())),
             next_download: Rc::new(std::cell::Cell::new(1)),
             ask_download_path: Rc::new(std::cell::Cell::new(false)),
+            https: Rc::new(HttpsGuard::default()),
+            tracking_level: std::cell::Cell::new(2),
             reserved_downloads: Rc::new(RefCell::new(std::collections::HashSet::new())),
             download_ops: Rc::new(RefCell::new(HashMap::new())),
             filter_stats: Rc::new(std::cell::Cell::new(FilterStats::default())),
@@ -641,7 +745,12 @@ impl Engine {
             .with_visible(false)
             .with_bounds(bounds.to_wry())
             .with_initialization_script(INIT_SCRIPT);
-        tracing::info!("tab {id}: {} extra scripts", self.extra_scripts.len());
+        tracing::info!(
+            "tab {id}: {} extra scripts, profilo {:?}, {}",
+            self.extra_scripts.len(),
+            opts.profile,
+            url.split(['?', '#']).next().unwrap_or("")
+        );
         for script in &self.extra_scripts {
             builder = builder.with_initialization_script(script.clone());
         }
@@ -667,8 +776,27 @@ impl Engine {
             self.args_used = Some(args.clone());
             builder = builder.with_additional_browser_args(args);
         }
+        // "Solo HTTPS" sull'indirizzo iniziale: la scheda nasce gia' in https (fermare una
+        // navigazione mentre WebView2 crea la scheda la lascerebbe appesa)
+        let upgraded = self
+            .https
+            .on
+            .get()
+            .then(|| https_upgrade(url, self.https.test_port.get()))
+            .flatten()
+            .filter(|(host, _)| !self.https.allowed.borrow().contains(host));
+        let url = match upgraded {
+            Some((host, https)) => {
+                self.https
+                    .upgrading
+                    .borrow_mut()
+                    .insert(id, (host, url.to_string()));
+                https
+            }
+            None => url.to_string(),
+        };
         if !url.is_empty() {
-            builder = builder.with_url(url);
+            builder = builder.with_url(&url);
         }
         let (e1, w1) = (ev.clone(), wk.clone());
         builder = builder.with_on_page_load_handler(move |event, url| {
@@ -681,7 +809,17 @@ impl Engine {
             Self::push(&e2, &w2, EngineEvent::Title { tab: id, title });
         });
         let (e3, w3) = (ev.clone(), wk.clone());
-        builder = builder.with_new_window_req_handler(move |url, _features| {
+        builder = builder.with_new_window_req_handler(move |url, features| {
+            // finestra popup vera (window.open con dimensioni: accessi aziendali, SSO, pagamenti):
+            // si apre come popup di WebView2 e mantiene il legame con la pagina che l'ha aperta
+            if features.size.is_some() || features.position.is_some() {
+                tracing::info!(
+                    "scheda {id}: popup aperto ({})",
+                    url.split(['?', '#']).next().unwrap_or("")
+                );
+                return NewWindowResponse::Allow;
+            }
+            // link "apri in nuova scheda" e window.open semplici: scheda di Chrust
             Self::push(&e3, &w3, EngineEvent::NewTab { from: id, url });
             NewWindowResponse::Deny
         });
@@ -722,6 +860,39 @@ impl Engine {
             );
             true
         });
+        let (e7, w7, guard) = (ev.clone(), wk.clone(), self.https.clone());
+        builder = builder.with_navigation_handler(move |url| {
+            if !guard.on.get() {
+                return true;
+            }
+            let Some((host, https)) = https_upgrade(&url, guard.test_port.get()) else {
+                return true;
+            };
+            if guard.allowed.borrow().contains(&host) {
+                return true;
+            }
+            let mut up = guard.upgrading.borrow_mut();
+            if up.get(&id).is_some_and(|(h, _)| *h == host) {
+                // la versione https rimanda di nuovo a http: il sito non supporta HTTPS
+                up.remove(&id);
+                Self::push(
+                    &e7,
+                    &w7,
+                    EngineEvent::HttpsUnavailable { tab: id, url, host },
+                );
+            } else {
+                up.insert(id, (host, url));
+                Self::push(
+                    &e7,
+                    &w7,
+                    EngineEvent::HttpsUpgrade {
+                        tab: id,
+                        url: https,
+                    },
+                );
+            }
+            false
+        });
         let (e6, w6) = (ev, wk);
         builder = builder.with_download_completed_handler(move |url, path, success| {
             Self::push(
@@ -739,6 +910,8 @@ impl Engine {
         self.install_download_guard(id, &view);
         self.install_audio_hook(id, &view);
         self.install_context_menu_hook(id, &view);
+        self.install_https_hook(id, &view);
+        self.apply_tracking_level(&view);
         self.reset_auto_denied_notifications(&view, &opts.profile);
         self.tabs.insert(
             id,
@@ -1365,6 +1538,120 @@ impl Engine {
         if let Err(e) = r {
             tracing::warn!("WebResourceRequested hook failed: {e}");
         }
+    }
+
+    /// "Solo HTTPS": se la versione https di un sito non si carica, chiede se aprirlo in http.
+    fn install_https_hook(&self, id: TabId, view: &WebView) {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            COREWEBVIEW2_WEB_ERROR_STATUS, COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED,
+        };
+        use webview2_com::NavigationCompletedEventHandler;
+        let (ev, wk, guard) = (self.events.clone(), self.waker.clone(), self.https.clone());
+        let h = NavigationCompletedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            let mut ok = windows::core::BOOL(0);
+            let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
+            // SAFETY: argomenti COM vivi durante il callback; puntatori di uscita validi.
+            unsafe {
+                args.IsSuccess(&mut ok)?;
+                args.WebErrorStatus(&mut status)?;
+            }
+            // la navigazione http fermata da "Solo HTTPS" finisce come "annullata": si ignora
+            if !ok.as_bool() && status == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
+                return Ok(());
+            }
+            let pending = guard.upgrading.borrow_mut().remove(&id);
+            if let Some((host, url)) = pending.filter(|_| !ok.as_bool()) {
+                tracing::info!("https non disponibile per {host} (errore {})", status.0);
+                Self::push(
+                    &ev,
+                    &wk,
+                    EngineEvent::HttpsUnavailable { tab: id, url, host },
+                );
+            }
+            Ok(())
+        }));
+        let mut token = 0i64;
+        // SAFETY: interfaccia, gestore e token validi.
+        if let Err(e) = unsafe { view.webview().add_NavigationCompleted(&h, &mut token) } {
+            tracing::warn!("hook https non registrato: {e}");
+        }
+    }
+
+    /// Imposta sul profilo della scheda il livello di protezione dal tracciamento.
+    fn apply_tracking_level(&self, view: &WebView) {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            COREWEBVIEW2_TRACKING_PREVENTION_LEVEL, ICoreWebView2_13, ICoreWebView2Profile3,
+        };
+        use windows::core::Interface;
+        let level = COREWEBVIEW2_TRACKING_PREVENTION_LEVEL(self.tracking_level.get());
+        let Ok(core13) = view.webview().cast::<ICoreWebView2_13>() else {
+            return;
+        };
+        // SAFETY: interfacce COM valide possedute dalla WebView.
+        let res = unsafe { core13.Profile() }
+            .and_then(|p| p.cast::<ICoreWebView2Profile3>())
+            .and_then(|p| unsafe { p.SetPreferredTrackingPreventionLevel(level) });
+        if let Err(e) = res {
+            tracing::warn!("protezione dal tracciamento non impostata: {e}");
+        }
+    }
+
+    /// Livello effettivo di protezione dal tracciamento letto da WebView2 (selftest).
+    pub fn tracking_level_in_use(&self, id: TabId) -> Option<i32> {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            COREWEBVIEW2_TRACKING_PREVENTION_LEVEL, ICoreWebView2_13, ICoreWebView2Profile3,
+        };
+        use windows::core::Interface;
+        let tab = self.tabs.get(&id)?;
+        let core13 = tab.view.webview().cast::<ICoreWebView2_13>().ok()?;
+        let mut level = COREWEBVIEW2_TRACKING_PREVENTION_LEVEL::default();
+        // SAFETY: interfacce COM valide; puntatore di uscita valido.
+        unsafe {
+            let p3 = core13
+                .Profile()
+                .ok()?
+                .cast::<ICoreWebView2Profile3>()
+                .ok()?;
+            p3.PreferredTrackingPreventionLevel(&mut level).ok()?;
+        }
+        Some(level.0)
+    }
+
+    /// 1 base, 2 bilanciata, 3 rigorosa: vale subito per tutte le schede aperte.
+    pub fn set_tracking_level(&self, level: i32) {
+        self.tracking_level.set(level.clamp(1, 3));
+        for t in self.tabs.values() {
+            self.apply_tracking_level(&t.view);
+        }
+    }
+
+    pub fn set_https_only(&self, on: bool) {
+        self.https.on.set(on);
+        if !on {
+            self.https.upgrading.borrow_mut().clear();
+        }
+    }
+
+    /// Selftest: questa porta chiusa di 127.0.0.1 si comporta come un sito senza HTTPS.
+    pub fn set_https_test_port(&self, port: u16) {
+        self.https.test_port.set(port);
+    }
+
+    /// Sito gia' consentito in http (selftest).
+    pub fn http_allowed(&self, host: &str) -> bool {
+        self.https
+            .allowed
+            .borrow()
+            .contains(&host.to_ascii_lowercase())
+    }
+
+    /// L'utente ha scelto di aprire il sito in http (vale fino alla chiusura del browser).
+    pub fn allow_http(&self, host: &str) {
+        self.https
+            .allowed
+            .borrow_mut()
+            .insert(host.to_ascii_lowercase());
     }
 
     /// Audio-playing events (`ICoreWebView2_8`), used to protect tabs from suspension.
@@ -2283,5 +2570,58 @@ mod tests {
         assert!(ua.contains("Chrome/143.0.0.0"));
         assert!(ch.contains("\"Chrust\";v=\"1\""));
         assert!(full.contains("\"Chrust\";v=\"1.2.0\""));
+    }
+}
+
+#[cfg(test)]
+mod https_tests {
+    use super::https_upgrade;
+
+    #[test]
+    fn https_only_upgrades_public_sites_but_never_local_ones() {
+        assert_eq!(
+            https_upgrade("http://Example.com/a?b=1#c", 0),
+            Some(("example.com".into(), "https://example.com/a?b=1#c".into()))
+        );
+        assert_eq!(
+            https_upgrade("http://example.com:80", 0),
+            Some(("example.com".into(), "https://example.com".into()))
+        );
+        for url in [
+            "https://example.com/",
+            "http://localhost:3000/",
+            "http://192.168.1.1/",
+            "http://10.0.0.5/admin",
+            "http://127.0.0.1:8080/",
+            "http://nas/",
+            "http://stampante.local/",
+            "http://example.com:8080/",
+            "http://[::1]/",
+            "http://[fe80::1]/",
+            "http://[fd00::5]/",
+            "chrust://newtab",
+        ] {
+            assert_eq!(https_upgrade(url, 0), None, "{url}");
+        }
+        assert_eq!(
+            https_upgrade("http://user@Example.com./a", 0),
+            Some(("example.com".into(), "https://example.com/a".into()))
+        );
+        assert_eq!(
+            https_upgrade("http://example.com:/a", 0),
+            Some(("example.com".into(), "https://example.com/a".into()))
+        );
+        assert_eq!(
+            https_upgrade("http://[2001:db8::1]/", 0),
+            Some(("[2001:db8::1]".into(), "https://[2001:db8::1]/".into()))
+        );
+        assert_eq!(https_upgrade("http\u{e9}://x", 0), None);
+        assert_eq!(https_upgrade("httpé://example.com/", 0), None);
+        assert_eq!(
+            https_upgrade("http://127.0.0.1:7675/x", 7675),
+            Some(("127.0.0.1".into(), "https://127.0.0.1:7675/x".into()))
+        );
+        assert_eq!(https_upgrade("http://127.0.0.1:7676/x", 7675), None);
+        assert_eq!(https_upgrade("http://127.0.0.1:7675/x", 0), None);
     }
 }

@@ -9,7 +9,7 @@ pub mod keys;
 
 pub use engine::{
     Engine, EngineEvent, FilterStats, PxRect, RamPolicy, RequestFilter, TabId, TabOptions,
-    browser_args, is_risky_download,
+    browser_args, https_upgrade, is_risky_download,
 };
 
 #[derive(Debug, thiserror::Error)]

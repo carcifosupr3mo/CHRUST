@@ -86,3 +86,7 @@
 - La barra del titolo nativa vale per la zona libera della barra in alto; non c'e' il menu "Snap Layouts" di Windows 11 al passaggio sul pulsante Ingrandisci.
 - I colori dalla foto si calcolano quando la Home carica la foto la prima volta; poi restano in cache.
 - Menu del clic destro di Chrust solo sulle immagini: testo, link e pagina usano ancora il menu di WebView2. Le voci "Descrivi l'immagine con l'IA" e "Ispeziona" del mockup non ci sono (manca un servizio IA; gli strumenti per sviluppatori restano dal menu principale).
+- "Solo HTTPS": un modulo inviato (POST) verso un sito http pubblico viene riaperto in https senza i dati inviati; le porte non standard (es. :8080) restano in http.
+- La pre-apertura al passaggio del mouse esegue per un attimo la pagina ripristinata anche se poi non la apri.
+- Il selftest automatico non prova l'avviso "Connessione non sicura": dopo la simulazione d'aggiornamento il test non riceve sempre altri fotogrammi, quindi termina col controllo della protezione dal tracciamento. L'avviso e' verificato a mano (variabile `CHRUST_HTTPS_TEST_PORT`) e la logica dai test unitari.
+- Le finestre popup vere (window.open con dimensioni) sono finestre di WebView2: senza barra di Chrust, adblock e scorciatoie.

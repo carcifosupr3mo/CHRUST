@@ -317,6 +317,43 @@ impl Appearance {
         {
             model.ui_cfg.corner_radius = r as u8;
         }
+        ui.add_space(8.0);
+        widgets::section_label(ui, c, "COLORE PRINCIPALE");
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::splat(8.0);
+            let current = model.ui_cfg.accent;
+            // Automatico = colore del tema (o della foto della Home)
+            let auto_r = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+            {
+                let (r, resp) = auto_r;
+                let p = ui.painter();
+                let half = egui::Rect::from_min_max(r.min, pos2(r.center().x, r.max.y));
+                p.circle_filled(r.center(), 11.0, c.surface_hover);
+                p.with_clip_rect(half)
+                    .circle_filled(r.center(), 11.0, c.accent);
+                if current.is_none() {
+                    p.circle_stroke(r.center(), 13.0, Stroke::new(2.0, c.text));
+                }
+                crate::a11y::choice(&resp, "Colore del tema", current.is_none());
+                if resp.on_hover_text("Colore del tema").clicked() {
+                    model.ui_cfg.accent = None;
+                }
+            }
+            for (name, rgb) in crate::model::ACCENTS {
+                let col = egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+                let (r, resp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+                let p = ui.painter();
+                p.circle_filled(r.center(), 11.0, col);
+                let on = current == Some(col);
+                if on {
+                    p.circle_stroke(r.center(), 13.0, Stroke::new(2.0, c.text));
+                }
+                crate::a11y::choice(&resp, name, on);
+                if resp.on_hover_text(name).clicked() {
+                    model.ui_cfg.accent = Some(col);
+                }
+            }
+        });
         ui.add_space(6.0);
         for (id, label, val) in [
             (

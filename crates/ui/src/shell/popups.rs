@@ -27,6 +27,7 @@ pub(super) enum Pop {
     TabRename,
     ImageMenu,
     Downloads,
+    Https,
 }
 
 /// Riga di menu: icona a sinistra, etichetta, scorciatoia a destra.
@@ -386,6 +387,7 @@ impl Shell {
             Pop::TabRename => self.tab_rename_popover(ui, c, out),
             Pop::ImageMenu => self.image_menu_popover(ui, c, out),
             Pop::Downloads => self.downloads_popover(ui, c, out),
+            Pop::Https => self.https_popover(ui, c, out),
         };
         let mut open = self.pop != Pop::None;
         // Un menu contestuale aperto sopra il popover non deve chiuderlo.
@@ -396,6 +398,73 @@ impl Shell {
             self.close_popovers();
         }
         self.pop != Pop::None
+    }
+
+    /// "Solo HTTPS": il sito non risponde in modo sicuro; l'utente sceglie se aprirlo in http.
+    fn https_popover(&mut self, ui: &mut egui::Ui, c: &Colors, out: &mut ShellOutput) -> Rect {
+        let Some((tab, url, host)) = self.https_prompt.clone() else {
+            self.pop = Pop::None;
+            return Rect::NOTHING;
+        };
+        let width = 380.0;
+        let a = self.pop_anchor;
+        let pos = pos2(a.center().x - width / 2.0, a.top() + 40.0);
+        let mut pick: Option<bool> = None;
+        let rect = popup(ui, "https_prompt", pos, width, c, |ui| {
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.add_space(10.0);
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(22.0), egui::Sense::hover());
+                glyphs::draw(ui.painter(), r, c.warning(), Glyph::ShieldOutline);
+                ui.label(
+                    egui::RichText::new("Connessione non sicura")
+                        .size(15.0)
+                        .strong()
+                        .color(c.text),
+                );
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.add_space(12.0);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(format!(
+                            "{host} non offre una connessione HTTPS. Chi controlla la rete \
+                             potrebbe vedere o modificare quello che invii, comprese le password."
+                        ))
+                        .size(12.5)
+                        .color(c.text_dim),
+                    )
+                    .wrap(),
+                );
+            });
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.add_space(12.0);
+                if crate::widgets::primary_button(ui, c, "Torna indietro").clicked() {
+                    pick = Some(false);
+                }
+                ui.add_space(6.0);
+                if crate::widgets::secondary_button(ui, c, "Apri comunque").clicked() {
+                    pick = Some(true);
+                }
+            });
+            ui.add_space(6.0);
+        });
+        match pick {
+            Some(true) => {
+                out.actions.push(Action::HttpsAllow { tab, url, host });
+                self.https_prompt = None;
+                self.close_popovers();
+            }
+            Some(false) => {
+                out.actions.push(Action::Back);
+                self.https_prompt = None;
+                self.close_popovers();
+            }
+            None => {}
+        }
+        rect
     }
 
     /// Download di questa sessione con la barra di avanzamento (`popup-download.png`).

@@ -186,6 +186,20 @@ pub fn build(q: &str, src: &Sources) -> Vec<Sug> {
     // scorciatoie rapide
     let lq = q.to_ascii_lowercase();
     if !lq.contains(' ') {
+        for (key, url) in omnibox::user_shortcuts() {
+            if key.starts_with(&lq) {
+                push(
+                    &mut out,
+                    Sug {
+                        kind: SugKind::Shortcut,
+                        title: format!("{key} (scorciatoia)"),
+                        sub: url.clone(),
+                        target: url.split("%s").next().unwrap_or(&url).to_string(),
+                        complete: key.clone(),
+                    },
+                );
+            }
+        }
         for (key, name, home, _) in omnibox::SHORTCUTS.iter().filter(|s| s.0 != "g") {
             if key.starts_with(&lq) {
                 push(
@@ -566,7 +580,7 @@ mod tests {
 
     #[test]
     fn shortcuts_match_prefix() {
-        let s = build("yt", &src(&[], &[], &[], &[]));
+        let s = build("you", &src(&[], &[], &[], &[]));
         // la voce primaria risolve gia' la scorciatoia: nessun duplicato
         assert!(s.iter().any(|x| x.target.contains("youtube")));
         let s = build("ma", &src(&[], &[], &[], &[]));

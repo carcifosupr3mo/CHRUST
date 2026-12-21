@@ -207,6 +207,8 @@ pub struct SettingsState {
     wl_add: String,
     site_add: String,
     dark_add: String,
+    sc_key: String,
+    sc_url: String,
     ws_new_name: String,
     ws_new_color: Color32,
     ws_edit: Option<(String, String, Color32)>,
@@ -234,6 +236,8 @@ impl Default for SettingsState {
             wl_add: String::new(),
             site_add: String::new(),
             dark_add: String::new(),
+            sc_key: String::new(),
+            sc_url: String::new(),
             ws_new_name: String::new(),
             ws_new_color: Color32::from_rgb(0x16, 0xA3, 0x4A),
             ws_edit: None,
@@ -949,6 +953,45 @@ impl SettingsState {
                 actions.push(set("suggest_google", x.to_string()));
             }
         });
+        self.shortcuts_card(ui, c, &st.omnibox_shortcuts, actions);
+        widgets::card(ui, c, |ui| {
+            widgets::card_title(ui, c, "Navigazione sicura", None);
+            if let Some(x) = widgets::toggle_row(
+                ui,
+                c,
+                "https_only",
+                "Solo HTTPS",
+                Some(
+                    "I siti aperti in http:// passano alla versione sicura https://. Se un sito non la offre, Chrust chiede prima di aprirlo (router e reti interne esclusi)",
+                ),
+                st.https_only,
+            ) {
+                actions.push(set("https_only", x.to_string()));
+            }
+            ui.add_space(6.0);
+            widgets::row(
+                ui,
+                c,
+                "Protezione dal tracciamento",
+                Some(
+                    "Rigorosa blocca piu' tracker tra siti, ma qualche sito potrebbe funzionare male",
+                ),
+                |_| {},
+            );
+            if let Some(x) = widgets::segmented(
+                ui,
+                c,
+                "tracking_prevention",
+                &[
+                    ("basic", "Base"),
+                    ("balanced", "Bilanciata"),
+                    ("strict", "Rigorosa"),
+                ],
+                &st.tracking_prevention,
+            ) {
+                actions.push(set("tracking_prevention", x));
+            }
+        });
         widgets::card(ui, c, |ui| {
             widgets::card_title(
                 ui,
@@ -1000,6 +1043,100 @@ impl SettingsState {
                     }
                 }
             });
+        });
+    }
+
+    /// Scorciatoie personali della barra indirizzi: parola + link.
+    fn shortcuts_card(
+        &mut self,
+        ui: &mut egui::Ui,
+        c: &Colors,
+        list: &[String],
+        actions: &mut Vec<Action>,
+    ) {
+        widgets::card(ui, c, |ui| {
+            widgets::card_title(
+                ui,
+                c,
+                "Scorciatoie della barra indirizzi",
+                Some(
+                    "Scrivi la parola nella barra e premi Invio: si apre il link. Con %s nel link, \"parola testo\" cerca il testo sul sito",
+                ),
+            );
+            let mut remove = None;
+            if list.is_empty() {
+                ui.label(
+                    RichText::new("Nessuna scorciatoia personale. Gia' pronte: youtube, gmail, drive, calendar, maps, github")
+                        .size(12.0)
+                        .color(c.text_dim),
+                );
+            }
+            for (i, line) in list.iter().enumerate() {
+                let Some((key, url)) = crate::omnibox::parse_user_shortcut(line) else {
+                    continue;
+                };
+                ui.horizontal(|ui| {
+                    ui.add_sized(
+                        [120.0, 22.0],
+                        egui::Label::new(RichText::new(&key).strong().color(c.text)).truncate(),
+                    );
+                    let w = (ui.available_width() - 90.0).max(80.0);
+                    ui.add_sized(
+                        [w, 22.0],
+                        egui::Label::new(RichText::new(&url).size(12.0).color(c.text_dim))
+                            .truncate(),
+                    );
+                    if widgets::secondary_button(ui, c, "Rimuovi").clicked() {
+                        remove = Some(i);
+                    }
+                });
+            }
+            if let Some(i) = remove {
+                let mut l = list.to_vec();
+                l.remove(i);
+                actions.push(set("omnibox_shortcuts", lines(&l)));
+            }
+            ui.add_space(6.0);
+            let mut add = false;
+            ui.horizontal(|ui| {
+                let r1 = widgets::text_field(ui, c, &mut self.sc_key, "email", 110.0, false);
+                let r2 = widgets::text_field(
+                    ui,
+                    c,
+                    &mut self.sc_url,
+                    "https://mail.google.com",
+                    (ui.available_width() - 100.0).clamp(140.0, 360.0),
+                    false,
+                );
+                let enter =
+                    (r1.lost_focus() || r2.lost_focus()) && ui.input(|i| i.key_pressed(Key::Enter));
+                add = widgets::secondary_button(ui, c, "Aggiungi").clicked() || enter;
+            });
+            if add && !self.sc_key.trim().is_empty() && !self.sc_url.trim().is_empty() {
+                let line = format!("{} {}", self.sc_key.trim(), self.sc_url.trim());
+                match crate::omnibox::parse_user_shortcut(&line) {
+                    Some((key, url)) => {
+                        let mut l: Vec<String> = list
+                            .iter()
+                            .filter(|x| {
+                                crate::omnibox::parse_user_shortcut(x).is_none_or(|(k, _)| k != key)
+                            })
+                            .cloned()
+                            .collect();
+                        l.push(format!("{key} {url}"));
+                        actions.push(set("omnibox_shortcuts", lines(&l)));
+                        self.sc_key.clear();
+                        self.sc_url.clear();
+                    }
+                    None => {
+                        ui.label(
+                            RichText::new("Parola senza spazi e link che inizia con https://")
+                                .size(12.0)
+                                .color(c.danger()),
+                        );
+                    }
+                }
+            }
         });
     }
 

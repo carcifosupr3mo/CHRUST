@@ -13,6 +13,12 @@ pub enum Action {
         cmd: ImageCmd,
         src: String,
     },
+    /// "Solo HTTPS": apri comunque il sito in http (dopo l'avviso).
+    HttpsAllow {
+        tab: TabId,
+        url: String,
+        host: String,
+    },
     /// Sposta la scheda in una nuova finestra (trascinata fuori o dal menu).
     DetachTab(TabId),
     CloseActive,

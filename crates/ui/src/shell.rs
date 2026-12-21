@@ -81,6 +81,8 @@ pub struct ShellOutput {
     pub refocus_parent: bool,
     /// Zone libere della barra in alto (punti egui): l'app le rende barra del titolo nativa.
     pub caption: Vec<Rect>,
+    /// Scheda non attiva sotto il mouse: l'app ne prepara la pagina per un cambio immediato.
+    pub hover_tab: Option<TabId>,
 }
 
 pub struct Shell {
@@ -107,6 +109,8 @@ pub struct Shell {
     pub dl_rows: Vec<DlRow>,
     /// Un download e' appena partito: il popup dei download si apre da solo.
     pub dl_autopen: bool,
+    /// "Solo HTTPS": (scheda, indirizzo http, host) del sito che non risponde in HTTPS.
+    pub https_prompt: Option<(TabId, String, String)>,
     tools_open: bool,
     profile_ws_open: bool,
     pub collapsed_groups: std::collections::HashSet<String>,
@@ -194,6 +198,7 @@ impl Shell {
             image_menu: None,
             dl_rows: Vec::new(),
             dl_autopen: false,
+            https_prompt: None,
             tools_open: false,
             profile_ws_open: false,
             collapsed_groups: Default::default(),
@@ -280,6 +285,13 @@ impl Shell {
                 None
             }
         }
+    }
+
+    /// Mostra l'avviso "Connessione non sicura" sopra la pagina (`area` = zona della pagina).
+    pub fn open_https_prompt(&mut self, tab: TabId, url: String, host: String, area: Rect) {
+        self.https_prompt = Some((tab, url, host));
+        self.pop = popups::Pop::Https;
+        self.pop_anchor = area;
     }
 
     /// Nome del popover aperto ("None" se nessuno), per il selftest.
@@ -416,6 +428,11 @@ impl Shell {
             model.wallpaper_theme.or(model.custom_theme)
         }
         .unwrap_or_else(|| theme::palette(model.theme, self.system_dark));
+        // colore principale scelto nelle impostazioni: vale su qualunque tema
+        let mut colors = colors;
+        if let Some(a) = model.ui_cfg.accent {
+            colors.accent = a;
+        }
         let applied = (colors, model.ui_cfg.corner_radius);
         if self.applied != Some(applied) {
             theme::apply(ui.ctx(), &colors, model.ui_cfg.corner_radius);

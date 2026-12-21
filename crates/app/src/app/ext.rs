@@ -713,7 +713,7 @@ impl BrowserApp {
     }
 
     // --------------------------------------------------------- impostazioni (chiavi)
-    pub(super) fn settings_set(&mut self, key: &str, value: &str) {
+    pub(crate) fn settings_set(&mut self, key: &str, value: &str) {
         let flag = value == "true";
         let st = &mut self.feat.settings;
         if let Some(id) = key.strip_prefix("shortcut:") {
@@ -750,6 +750,25 @@ impl BrowserApp {
             }
             "search_custom" => st.search_custom = value.trim().to_string(),
             "suggest_google" => st.suggest_google = flag,
+            "omnibox_shortcuts" => {
+                st.omnibox_shortcuts = split_lines(value)
+                    .into_iter()
+                    .filter_map(|l| ui::omnibox::parse_user_shortcut(&l))
+                    .map(|(k, u)| format!("{k} {u}"))
+                    .take(200)
+                    .collect();
+                ui::omnibox::set_user_shortcuts(&st.omnibox_shortcuts);
+            }
+            "https_only" => {
+                st.https_only = flag;
+                self.engine.set_https_only(flag);
+            }
+            "tracking_prevention" => {
+                if ["basic", "balanced", "strict"].contains(&value) {
+                    st.tracking_prevention = value.to_string();
+                    self.engine.set_tracking_level(super::tracking_level(value));
+                }
+            }
             "adblock_enabled" => {
                 st.adblock_enabled = flag;
                 // A runtime: nessun riavvio. Aggiorna filtro, badge scudo e pagina corrente.

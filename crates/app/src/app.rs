@@ -126,7 +126,7 @@ pub struct BrowserApp {
     password_tabs: std::collections::HashSet<TabId>,
     pending_login: Option<PendingLogin>,
     fill_key: Option<(TabId, String, bool, bool, usize)>,
-    ctx: egui::Context,
+    pub(crate) ctx: egui::Context,
     last_title: String,
     cloud: crate::cloud::Cloud,
     sync_enabled: bool,
@@ -150,6 +150,14 @@ pub struct BrowserApp {
     pub(crate) detached: Vec<std::process::Child>,
     /// Ultima finestra aperta da un nuovo avvio (al massimo una al secondo).
     last_relaunch_window: Option<std::time::Instant>,
+    /// Scheda sotto il mouse e da quando (pre-apertura per un cambio scheda immediato).
+    hover: Option<(TabId, std::time::Instant)>,
+    /// Scheda ibernata da preparare al prossimo `sync_views`.
+    prewarm: Option<TabId>,
+    /// Schede preparate al passaggio del mouse (selftest e diagnostica).
+    pub prewarmed: u32,
+    /// Selftest: scheda "sotto il mouse" simulata.
+    pub(crate) test_hover: Option<TabId>,
 }
 
 fn download_dir() -> std::path::PathBuf {
@@ -211,6 +219,17 @@ impl BrowserApp {
         }
         // il selftest scarica senza finestre modali
         engine.set_ask_download_path(feat.settings.ask_download_path && test.is_none());
+        engine.set_https_only(feat.settings.https_only);
+        // prova manuale dell'avviso "Connessione non sicura": una porta chiusa di 127.0.0.1
+        // si comporta come un sito senza HTTPS (rende solo piu' severo "Solo HTTPS")
+        if let Some(port) = std::env::var("CHRUST_HTTPS_TEST_PORT")
+            .ok()
+            .and_then(|p| p.parse::<u16>().ok())
+        {
+            engine.set_https_test_port(port);
+        }
+        ui::omnibox::set_user_shortcuts(&feat.settings.omnibox_shortcuts);
+        engine.set_tracking_level(tracking_level(&feat.settings.tracking_prevention));
         engine.set_ram_policy(engine::RamPolicy {
             ultra: feat.settings.ultra_ram || feat.settings.resource_profile == "eco",
             gpu: feat.settings.hw_accel,
@@ -256,6 +275,7 @@ impl BrowserApp {
             show_home_button: feat.settings.show_home_button,
             show_ram_badge: feat.settings.show_ram_badge,
             newtab_blank: feat.settings.newtab_blank,
+            accent: ui::model::parse_hex_color(&feat.settings.accent_color),
         };
         let wake_ctx = ctx.clone();
         // la finestra aggiuntiva lascia aggiornamenti, sessione e tray alla principale
@@ -310,6 +330,10 @@ impl BrowserApp {
             upd: update::UpdateState::default(),
             detached: Vec::new(),
             last_relaunch_window: None,
+            hover: None,
+            prewarm: None,
+            prewarmed: 0,
+            test_hover: None,
         };
         app.init_background();
         app.shell.onboarding.open =
@@ -719,6 +743,25 @@ impl BrowserApp {
                 EngineEvent::GoogleSession { profile, signed_in } => {
                     self.on_google_session(&profile, signed_in);
                 }
+                EngineEvent::HttpsUpgrade { tab, url } => {
+                    tracing::info!("solo HTTPS: scheda {tab} portata su {url}");
+                    let _ = self.engine.load_url(tab, &url);
+                }
+                EngineEvent::HttpsUnavailable { tab, url, host } => {
+                    let area = self
+                        .last_output
+                        .panes
+                        .iter()
+                        .find(|(id, _)| *id == tab)
+                        .or(self.last_output.panes.first())
+                        .map_or(egui::Rect::NOTHING, |(_, r)| *r);
+                    if tab == self.focused_tab() || self.model.visible_tabs().contains(&tab) {
+                        self.shell.open_https_prompt(tab, url, host, area);
+                    } else {
+                        self.shell.notice =
+                            Some(format!("{host} non offre una connessione sicura (HTTPS)"));
+                    }
+                }
                 EngineEvent::WebNotification {
                     tab,
                     origin,
@@ -1082,7 +1125,7 @@ impl BrowserApp {
 
     // ---- resource management (§5.5) --------------------------------------------------
 
-    fn visible_ids(&self) -> Vec<TabId> {
+    pub(crate) fn visible_ids(&self) -> Vec<TabId> {
         self.last_output.panes.iter().map(|(id, _)| *id).collect()
     }
 
@@ -1289,6 +1332,11 @@ impl BrowserApp {
                 self.open_new_window(NEWTAB_URL, None);
             }
             Action::ImageMenu { cmd, src } => self.image_command(cmd, src),
+            Action::HttpsAllow { tab, url, host } => {
+                self.engine.allow_http(&host);
+                let _ = self.engine.load_url(tab, &url);
+                self.shell.notice = Some(format!("{host} aperto senza HTTPS fino alla chiusura"));
+            }
             Action::DetachTab(id) => self.detach_tab(id),
             Action::CloseActive => self.close_tab(focused),
             Action::ReopenTab => {
@@ -1937,6 +1985,12 @@ impl BrowserApp {
         self.feat.settings.show_ram_badge = self.model.ui_cfg.show_ram_badge;
         self.feat.settings.show_bookmarks_bar = self.model.bookmarks_bar;
         self.feat.settings.newtab_blank = self.model.ui_cfg.newtab_blank;
+        self.feat.settings.accent_color = self
+            .model
+            .ui_cfg
+            .accent
+            .map(|c| format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b()))
+            .unwrap_or_default();
         self.feat.save();
     }
 
@@ -2212,9 +2266,71 @@ impl BrowserApp {
 
     // ---- frame -----------------------------------------------------------------------
 
+    /// Mouse fermo per un attimo su una scheda ibernata: la sua pagina si prepara (nascosta),
+    /// cosi' il clic la mostra subito. Mai in Ultra-Risparmio RAM.
+    pub(crate) fn track_hover(&mut self, ctx: &egui::Context, hovered: Option<TabId>) {
+        const DELAY: std::time::Duration = std::time::Duration::from_millis(180);
+        let Some(id) = hovered else {
+            self.hover = None;
+            return;
+        };
+        match self.hover {
+            Some((h, since)) if h == id => {
+                if since.elapsed() >= DELAY && self.prewarm.is_none() {
+                    let wanted = !self.engine.ram_policy().ultra
+                        && !self.engine.has_tab(id)
+                        && self.model.tab(id).is_some_and(|t| {
+                            t.state == TabState::Hibernated && !t.is_native() && !t.crashed
+                        });
+                    if wanted {
+                        self.prewarm = Some(id);
+                        ctx.request_repaint();
+                    }
+                }
+            }
+            _ => {
+                self.hover = Some((id, std::time::Instant::now()));
+                ctx.request_repaint_after(DELAY + std::time::Duration::from_millis(10));
+            }
+        }
+    }
+
     /// Creates missing WebViews for visible tabs (waking hibernated ones) and places everything.
     fn sync_views(&mut self, frame: &eframe::Frame) {
         let out = std::mem::take(&mut self.last_output);
+        if let Some(id) = self.prewarm.take()
+            && !self.engine.has_tab(id)
+            && let Some((_, rect)) = out.panes.first()
+            && let Some(t) = self.model.tab(id)
+        {
+            let url = t.url.clone();
+            let opts = TabOptions {
+                profile: self.model.active_ws.clone(),
+                dark: match self.feat.dark_mode() {
+                    DarkMode::Off if !self.feat.dark_for(&host_of(&url)) => None,
+                    _ => Some(true),
+                },
+            };
+            let px = self.px(*rect);
+            match self.engine.create_tab(id, frame, &url, px, &opts) {
+                Ok(()) => {
+                    let scroll = t.scroll;
+                    if scroll != (0.0, 0.0) {
+                        self.res.pending_scroll.insert(id, scroll);
+                    }
+                    let now = self.res.clock.now_ms();
+                    if let Some(m) = self.model.tab_mut(id) {
+                        // pronta ma nascosta: se non viene aperta il gestore risorse la congela
+                        // e poi la iberna come ogni altra scheda in background
+                        m.state = TabState::Active;
+                        m.last_used_ms = now;
+                    }
+                    self.prewarmed += 1;
+                    tracing::debug!("scheda {id} preparata al passaggio del mouse");
+                }
+                Err(e) => tracing::warn!("pre-apertura scheda non riuscita: {e}"),
+            }
+        }
         let now = self.res.clock.now_ms();
         let mut placements = Vec::new();
         for (id, rect) in &out.panes {
@@ -2422,6 +2538,7 @@ impl eframe::App for BrowserApp {
                 self.child_focused = child_now;
             }
         }
+        self.track_hover(&ctx, out.hover_tab.or(self.test_hover));
         let actions = out.actions.clone();
         self.last_output = out;
         for a in actions {
@@ -2560,6 +2677,15 @@ mod tests {
         assert!(!is_secure_context("http://localhost:1@evil.com/"));
         assert!(!is_secure_context("http://localhost.evil.com/"));
         assert!(!is_secure_context("http://example.org/"));
+    }
+}
+
+/// Livello WebView2 della protezione dal tracciamento (1 base, 2 bilanciata, 3 rigorosa).
+fn tracking_level(name: &str) -> i32 {
+    match name {
+        "basic" => 1,
+        "strict" => 3,
+        _ => 2,
     }
 }
 

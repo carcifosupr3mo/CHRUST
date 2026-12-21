@@ -13,10 +13,11 @@ pub const ENGINES: [(&str, &str, &str); 5] = [
     ("ecosia", "Ecosia", "https://www.ecosia.org/search?q=%s"),
 ];
 
-/// Scorciatoie rapide: (chiave, descrizione, home, modello di ricerca con `%s`).
+/// Scorciatoie rapide: (chiave, descrizione, home, modello di ricerca con `%s`). Sempre parole
+/// intere: una sigla come "yt" rubava ricerche normali ("yt dlp").
 pub const SHORTCUTS: [(&str, &str, &str, &str); 7] = [
     (
-        "yt",
+        "youtube",
         "YouTube",
         "https://www.youtube.com",
         "https://www.youtube.com/results?search_query=%s",
@@ -34,7 +35,7 @@ pub const SHORTCUTS: [(&str, &str, &str, &str); 7] = [
         "https://drive.google.com/drive/search?q=%s",
     ),
     (
-        "cal",
+        "calendar",
         "Calendar",
         "https://calendar.google.com",
         "https://calendar.google.com/calendar/u/0/r/search?q=%s",
@@ -46,7 +47,7 @@ pub const SHORTCUTS: [(&str, &str, &str, &str); 7] = [
         "https://www.google.com/maps/search/%s",
     ),
     (
-        "gh",
+        "github",
         "GitHub",
         "https://github.com",
         "https://github.com/search?q=%s",
@@ -100,13 +101,74 @@ pub fn search_url(query: &str, engine: &str, custom: &str) -> String {
     engine_template(engine, custom).replace("%s", &encode(query.trim()))
 }
 
+/// Scorciatoie personali (parola, link), impostate dall'app dalle impostazioni.
+static USER_SHORTCUTS: std::sync::RwLock<Vec<(String, String)>> =
+    std::sync::RwLock::new(Vec::new());
+
+/// Riga "parola link" valida -> (parola minuscola, link). Solo link http(s) e parole senza spazi.
+pub fn parse_user_shortcut(line: &str) -> Option<(String, String)> {
+    let (key, url) = line.trim().split_once(char::is_whitespace)?;
+    let key = key.trim().to_lowercase();
+    let mut url = url.trim().to_string();
+    if !url.contains("://") && url.contains('.') && !url.contains(' ') {
+        url = format!("https://{url}");
+    }
+    let ok_key = !key.is_empty()
+        && key.chars().count() <= 24
+        && key
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    let lower = url.to_ascii_lowercase();
+    let ok_url = (lower.starts_with("https://") || lower.starts_with("http://"))
+        && url.len() <= 2048
+        && !url.chars().any(char::is_whitespace);
+    (ok_key && ok_url).then_some((key, url))
+}
+
+pub fn set_user_shortcuts(lines: &[String]) {
+    let list = lines
+        .iter()
+        .filter_map(|l| parse_user_shortcut(l))
+        .collect();
+    if let Ok(mut g) = USER_SHORTCUTS.write() {
+        *g = list;
+    }
+}
+
+pub fn user_shortcuts() -> Vec<(String, String)> {
+    USER_SHORTCUTS.read().map(|g| g.clone()).unwrap_or_default()
+}
+
 /// Come `resolve`, con il motore di ricerca scelto dall'utente.
 pub fn resolve_with(input: &str, engine: &str, custom: &str) -> String {
     let s = input.trim();
     if s.is_empty() {
         return crate::model::NEWTAB_URL.to_string();
     }
-    // Scorciatoie: "yt gatti", "drive report", "gh rust" oppure la sola chiave ("gmail").
+    // scorciatoie personali: "email" apre il link; con `%s` nel link, "email fattura" ci cerca
+    {
+        let (key, rest) = match s.split_once(' ') {
+            Some((k, r)) => (k, r.trim()),
+            None => (s, ""),
+        };
+        let key = key.to_lowercase();
+        if let Some((_, url)) = user_shortcuts().into_iter().find(|(k, _)| *k == key) {
+            if url.contains("%s") {
+                return if rest.is_empty() {
+                    url.split("%s").next().map_or(url.clone(), |base| {
+                        // solo la parte prima della ricerca: di solito la home del sito
+                        base.split(['?', '#']).next().unwrap_or(base).to_string()
+                    })
+                } else {
+                    url.replace("%s", &encode(rest))
+                };
+            }
+            if rest.is_empty() {
+                return url;
+            }
+        }
+    }
+    // Scorciatoie: "youtube gatti", "drive report", "github rust" oppure la sola chiave ("gmail").
     let (key, rest) = match s.split_once(' ') {
         Some((k, r)) => (k, r.trim()),
         None => (s, ""),
@@ -225,7 +287,10 @@ mod tests {
             resolve_with("x y", "custom", "https://s.example/?q=%s"),
             "https://s.example/?q=x%20y".replace("%20", "+")
         );
-        assert!(resolve_with("yt cats", "google", "").contains("youtube.com/results"));
+        assert!(resolve_with("youtube cats", "google", "").contains("youtube.com/results"));
+        // le sigle sono ricerche normali
+        assert!(resolve_with("yt dlp", "google", "").contains("google.com/search?q=yt+dlp"));
+        assert!(resolve_with("gh cli", "google", "").contains("google.com/search?q=gh+cli"));
         assert_eq!(
             resolve_with("gmail", "google", ""),
             "https://mail.google.com"
@@ -250,7 +315,7 @@ mod tests {
     #[test]
     fn search_shortcuts() {
         assert_eq!(
-            resolve("yt cats & dogs"),
+            resolve("youtube cats & dogs"),
             "https://www.youtube.com/results?search_query=cats+%26+dogs"
         );
         assert!(resolve("drive report").starts_with("https://drive.google.com/"));
@@ -266,5 +331,30 @@ mod tests {
         let b = fuzzy_score("mail", "my archive index lines").unwrap();
         assert!(a > b);
         assert_eq!(fuzzy_score("", "anything"), Some(0));
+    }
+
+    #[test]
+    fn user_shortcuts_open_their_link() {
+        assert_eq!(
+            super::parse_user_shortcut("Email  mail.google.com"),
+            Some(("email".into(), "https://mail.google.com".into()))
+        );
+        assert_eq!(super::parse_user_shortcut("x javascript:alert(1)"), None);
+        assert_eq!(super::parse_user_shortcut("due parole https://a.it"), None);
+        assert_eq!(super::parse_user_shortcut("solo"), None);
+        super::set_user_shortcuts(&[
+            "email https://mail.google.com".into(),
+            "wiki https://it.wikipedia.org/w/index.php?search=%s".into(),
+        ]);
+        assert_eq!(resolve("email"), "https://mail.google.com");
+        assert_eq!(resolve("EMAIL"), "https://mail.google.com");
+        assert_eq!(
+            resolve("wiki gatti neri"),
+            "https://it.wikipedia.org/w/index.php?search=gatti+neri"
+        );
+        assert_eq!(resolve("wiki"), "https://it.wikipedia.org/w/index.php");
+        // "email fattura" senza %s nel link: ricerca normale
+        assert!(resolve("email fattura").contains("google.com/search"));
+        super::set_user_shortcuts(&[]);
     }
 }

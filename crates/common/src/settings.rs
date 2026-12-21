@@ -186,6 +186,14 @@ pub struct Settings {
     /// Suggerimenti live Google Autocomplete nella barra indirizzi: opt-in (GDPR/LPD), perche'
     /// invia a Google il testo digitato. Gli indirizzi non vengono mai inviati.
     pub suggest_google: bool,
+    /// "Solo HTTPS": i siti pubblici aperti in http:// passano a https:// (avviso se non va).
+    pub https_only: bool,
+    /// Protezione dal tracciamento di WebView2: "basic" | "balanced" | "strict".
+    pub tracking_prevention: String,
+    /// Colore principale dell'interfaccia: "" (quello del tema) o "#RRGGBB".
+    pub accent_color: String,
+    /// Scorciatoie personali della barra indirizzi: righe "parola link" (es. "email https://mail.google.com").
+    pub omnibox_shortcuts: Vec<String>,
     /// "" | "chrust-light" | "chrust-dark" | "nord" | "oled" | "sand" | "custom"
     pub theme_preset: String,
     /// "" (tema) | "preset:<id>" | "file:<nome in wallpapers\\>"
@@ -291,6 +299,10 @@ impl Default for Settings {
             auto_update: true,
             theme_from_wallpaper: true,
             suggest_google: false,
+            https_only: true,
+            tracking_prevention: "balanced".into(),
+            accent_color: String::new(),
+            omnibox_shortcuts: Vec::new(),
             theme_preset: String::new(),
             home_bg: "preset:aurora".into(),
             home_dim: 30,
