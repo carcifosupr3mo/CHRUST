@@ -1,38 +1,77 @@
-//! Gruppo "sincronia": Chrust e un secondo PC simulato si scambiano dati attraverso un vero
-//! server WebDAV locale: modifiche fatte senza rete, file corrotto, cronologia cancellata,
-//! versioni precedenti, cartella.
+//! Gruppo "sincronia": Chrust e un secondo PC simulato si scambiano dati attraverso Google Drive
+//! (server finto che conserva davvero i file): modifiche fatte senza rete, file corrotto,
+//! cronologia cancellata, versioni precedenti, password sbagliata.
 
 use super::super::{Action, BrowserApp, SelfTest, shot};
 use super::until;
-use cloud_sync::mock::DavServer;
-use cloud_sync::transport::{MAIN, exchange, join};
-use cloud_sync::webdav::WebDav;
+use cloud_sync::transport::{
+    Blob, Expect, MAIN, Result, Transport, TransportError, content_tag, exchange, join,
+};
 use cloud_sync::{Bookmark, Bundle, Record, SyncKey, Visit};
+use google_hub::mock::AppData;
 use serde_json::json;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use ui::google::AccountState;
 use ui::model::Tool;
 use vault::KdfParams;
 
 const PASSWORD: &str = "Frase di prova 2026";
-static SERVER: OnceLock<DavServer> = OnceLock::new();
+static DRIVE: OnceLock<Arc<Mutex<AppData>>> = OnceLock::new();
+
+/// La cartella di Drive, vista direttamente (senza passare da HTTP).
+struct Shared;
+
+fn drive_files() -> MutexGuard<'static, AppData> {
+    DRIVE
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Transport for Shared {
+    fn read(&mut self, name: &str) -> Result<Option<Blob>> {
+        Ok(drive_files().read(name).map(|data| Blob {
+            tag: content_tag(&data),
+            data,
+        }))
+    }
+    fn write(&mut self, name: &str, data: &[u8], expect: Expect<'_>) -> Result<()> {
+        let current = self.read(name)?.map(|b| b.tag);
+        let ok = match expect {
+            Expect::Any => true,
+            Expect::Absent => current.is_none(),
+            Expect::Tag(t) => current.as_deref() == Some(t),
+        };
+        if !ok {
+            return Err(TransportError::Conflict);
+        }
+        drive_files().write(name, data.to_vec());
+        Ok(())
+    }
+    fn list(&mut self) -> Result<Vec<String>> {
+        Ok(drive_files().names())
+    }
+    fn delete(&mut self, name: &str) -> Result<()> {
+        drive_files().delete(name);
+        Ok(())
+    }
+}
 
 /// Il secondo PC: solo il suo pacchetto locale e la chiave.
 struct Other {
     key: SyncKey,
-    dav: WebDav,
     data: Bundle,
 }
 
 fn other(data: Bundle) -> Option<Other> {
-    let mut dav = WebDav::new(&SERVER.get()?.url("Chrust"), "io", "server").ok()?;
-    let key = join(&mut dav, PASSWORD, KdfParams::for_profile("eco")).ok()?;
-    Some(Other { key, dav, data })
+    let key = join(&mut Shared, PASSWORD, KdfParams::for_profile("eco")).ok()?;
+    Some(Other { key, data })
 }
 
 impl Other {
     fn sync(&mut self) -> bool {
         match exchange(
-            &mut self.dav,
+            &mut Shared,
             &self.key,
             &self.data,
             "pc-b",
@@ -112,35 +151,40 @@ pub(super) fn drive(t: &mut SelfTest, app: &mut BrowserApp) {
     let scripts = app.paths.userscripts();
     match t.step {
         0 => {
-            let Ok(s) = DavServer::start("io", "server") else {
-                t.check("server_di_prova", false, "");
+            let Some(m) = &t.mock else {
+                t.check("google_di_prova", false, "");
                 t.finish();
                 return;
             };
-            let url = s.url("Chrust");
-            let _ = SERVER.set(s);
+            let _ = DRIVE.set(m.appdata());
+            app.apply(Action::GoogleConnect {
+                client_id: "cid-test".into(),
+                client_secret: "secret-test".into(),
+            });
             add_bookmark(app, "primo-a");
             let _ = std::fs::write(scripts.join("mio.user.js"), "// script del primo PC\n");
             app.cmd("identity_create", "Lavoro di prova");
             app.apply(Action::OpenPage(Tool::Sync.page()));
-            app.cmd(
-                "sync_enable",
-                &json!({"place": "webdav", "url": url, "user": "io", "password": "server", "master": PASSWORD})
-                    .to_string(),
-            );
-            t.next();
+            t.goto(20);
+        }
+        20 => {
+            let ok = app.shell.google.state == AccountState::Connected;
+            if until(t, ok, "account_google_collegato", String::new()) {
+                app.cmd("sync_enable", &json!({ "master": PASSWORD }).to_string());
+                t.goto(1);
+            }
         }
         1 => {
             let ok = synced(t, app);
             if until(t, ok, "primo_pc_collegato", status(app)) {
-                let files = SERVER.get().map(|s| s.files()).unwrap_or_default();
-                let clear = files.values().any(|d| {
-                    let text = String::from_utf8_lossy(d);
+                let files = drive_files().names();
+                let clear = files.iter().filter_map(|n| drive_files().read(n)).any(|d| {
+                    let text = String::from_utf8_lossy(&d);
                     text.contains("primo-a") || text.contains("bookmarks")
                 });
                 t.check(
-                    "server_vede_solo_dati_cifrati",
-                    files.contains_key(MAIN) && !clear,
+                    "drive_vede_solo_dati_cifrati",
+                    files.iter().any(|n| n == MAIN) && !clear,
                     format!("{} file", files.len()),
                 );
                 // il secondo PC si unisce, poi modifica senza rete
@@ -186,10 +230,8 @@ pub(super) fn drive(t: &mut SelfTest, app: &mut BrowserApp) {
                     visits: 1,
                     last_visit: storage::now_ms(),
                 });
-                // intanto il primo PC lavora senza server
-                if let Some(s) = SERVER.get() {
-                    s.set(|o| o.offline = true);
-                }
+                // intanto il primo PC lavora senza Drive
+                drive_files().refuse = true;
                 add_bookmark(app, "offline-a");
                 app.settings_set("https_only", "true");
                 let _ = std::fs::remove_file(scripts.join("mio.user.js"));
@@ -199,18 +241,18 @@ pub(super) fn drive(t: &mut SelfTest, app: &mut BrowserApp) {
         }
         2 => {
             let ok = status(app).starts_with("non riuscita");
-            if until(t, ok, "server_assente_dati_intatti", status(app)) {
+            if until(t, ok, "drive_assente_dati_intatti", status(app)) {
                 t.check(
                     "modifiche_senza_rete_conservate",
                     bookmarks(app).contains(&"offline-a".to_string())
                         && app.feat.settings.https_only,
                     "",
                 );
-                if let Some(s) = SERVER.get() {
-                    s.set(|o| o.offline = false);
-                }
+                // al ritorno la prima scrittura del primo PC resta a meta'
+                drive_files().refuse = false;
                 let sent = OTHER.with(|o| o.borrow_mut().as_mut().is_some_and(Other::sync));
                 t.check("secondo_pc_ha_inviato", sent, "");
+                drive_files().truncate = Some(MAIN.into());
                 sync(t, app);
             }
         }
@@ -270,12 +312,10 @@ pub(super) fn drive(t: &mut SelfTest, app: &mut BrowserApp) {
                 );
                 // cronologia cancellata qui: non deve tornare dal server
                 app.apply(Action::HistoryClear);
-                // e intanto il file sul server si rovina
-                if let Some(s) = SERVER.get() {
-                    let mut d = s.files().remove(MAIN).unwrap_or_default();
-                    d.truncate(d.len() / 3);
-                    s.put(MAIN, d);
-                }
+                // e intanto il file su Drive si rovina
+                let mut d = drive_files().read(MAIN).unwrap_or_default();
+                d.truncate(d.len() / 3);
+                drive_files().write(MAIN, d);
                 sync(t, app);
             }
         }
@@ -344,34 +384,146 @@ pub(super) fn drive(t: &mut SelfTest, app: &mut BrowserApp) {
                     bookmarks(app).len() == 3 && scripts.join("suo.user.js").is_file(),
                     format!("{:?}", bookmarks(app)),
                 );
+                // l'altro PC scrive tra la nostra lettura e la nostra scrittura
+                let theirs = OTHER.with(|o| {
+                    let mut o = o.borrow_mut();
+                    let b = o.as_mut()?;
+                    b.sync();
+                    b.data.bookmarks.push(Bookmark {
+                        uuid: "da-b-2".into(),
+                        parent: None,
+                        title: "nel-mezzo-b".into(),
+                        url: Some("https://nel-mezzo-b.example/".into()),
+                        position: 10,
+                        updated_at: storage::now_ms(),
+                        deleted: false,
+                    });
+                    cloud_sync::seal(&b.data, &b.key).ok()
+                });
+                let mut d = drive_files();
+                d.intruder = theirs.map(|t| (MAIN.into(), t));
+                // e su Drive c'e' un secondo file con lo stesso nome, rotto
+                d.add(MAIN, b"doppione illeggibile".to_vec());
+                drop(d);
+                add_bookmark(app, "nel-mezzo-a");
+                sync(t, app);
+                t.goto(50);
+            }
+        }
+        50 => {
+            let ok = synced(t, app);
+            if until(t, ok, "scrittura_contemporanea", status(app)) {
+                let here = bookmarks(app);
+                let main = drive_files().read(MAIN).unwrap_or_default();
+                let there = OTHER.with(|o| {
+                    let o = o.borrow();
+                    let b = o.as_ref()?;
+                    cloud_sync::open(&main, &b.key).ok()
+                });
+                let both = |has: &dyn Fn(&str) -> bool| has("nel-mezzo-a") && has("nel-mezzo-b");
+                t.check(
+                    "nessuno_dei_due_perde_nulla",
+                    drive_files().intruder.is_none()
+                        && both(&|n| here.iter().any(|h| h == n))
+                        && there
+                            .is_some_and(|d| both(&|n| d.bookmarks.iter().any(|b| b.title == n))),
+                    format!("{here:?}"),
+                );
+                // cronologia cancellata mentre la sincronizzazione e' in corso
+                app.lib
+                    .record_visit("https://in-corso.example/", "In corso");
+                drive_files().slow = std::time::Duration::from_millis(400);
+                sync(t, app);
+            }
+        }
+        51 => {
+            if t.step_started.elapsed().as_millis() < 600 {
+                return;
+            }
+            t.check(
+                "sincronizzazione_ancora_in_corso",
+                !synced(t, app) && visited(app, "https://in-corso.example/"),
+                "",
+            );
+            app.apply(Action::HistoryClear);
+            t.next();
+        }
+        52 => {
+            let ok = synced(t, app);
+            if until(t, ok, "sincronizzazione_lenta_finita", status(app)) {
+                drive_files().slow = std::time::Duration::ZERO;
+                t.check(
+                    "cancellata_durante_non_torna",
+                    !visited(app, "https://in-corso.example/"),
+                    "",
+                );
+                sync(t, app);
+            }
+        }
+        53 => {
+            let ok = synced(t, app);
+            if until(t, ok, "sincronizzazione_successiva", status(app)) {
+                t.check(
+                    "neanche_alla_sincronizzazione_dopo",
+                    !visited(app, "https://in-corso.example/"),
+                    "",
+                );
+                let copies = std::fs::read_dir(app.paths.root().join("backup").join("sync"))
+                    .map_or(0, |d| d.count());
+                t.memo.cold.0 = copies as u32;
+                // Drive non risponde: l'elenco delle versioni lo dice
+                drive_files().refuse = true;
+                app.cmd("sync_versions", "");
+            }
+        }
+        54 => {
+            let ok = app.sync.versions_error.is_some();
+            if until(t, ok, "versioni_non_leggibili_segnalate", String::new()) {
+                drive_files().refuse = false;
+                sync(t, app);
+            }
+        }
+        55 => {
+            let ok = synced(t, app);
+            if until(t, ok, "sincronizzazione_senza_novita", status(app)) {
+                let copies = std::fs::read_dir(app.paths.root().join("backup").join("sync"))
+                    .map_or(0, |d| d.count());
+                t.check(
+                    "nessuna_copia_se_nulla_cambia",
+                    copies as u32 == t.memo.cold.0,
+                    format!("{copies}"),
+                );
                 app.cmd("sync_off", "");
+                t.goto(8);
             }
         }
         8 => {
             let ok = !app.shell.google.sync_enabled;
             if until(t, ok, "disattivata", status(app)) {
                 t.check(
-                    "chiave_e_password_eliminate",
-                    !app.paths.root().join("sync.key").exists()
-                        && !app.paths.root().join("sync.place").exists(),
+                    "chiave_eliminata",
+                    !app.paths.root().join("sync.key").exists(),
                     "",
                 );
-                t.memo
-                    .numbers
-                    .push(app.sync.last_ok.unwrap_or_default() as f64);
-                let dir = app.paths.root().join("condivisa");
-                app.cmd(
-                    "sync_enable",
-                    &json!({"place": "folder", "path": dir.to_string_lossy(), "master": PASSWORD})
-                        .to_string(),
-                );
+                let wrong = json!({ "master": "password sbagliata" });
+                app.cmd("sync_enable", &wrong.to_string());
             }
         }
         _ => {
-            let ok = synced(t, app);
-            if until(t, ok, "cartella_collegata", status(app)) {
-                let dir = app.paths.root().join("condivisa");
-                t.check("pacchetto_nella_cartella", dir.join(MAIN).is_file(), "");
+            let ok = status(app).contains("diversa");
+            if until(t, ok, "password_sbagliata_rifiutata", status(app)) {
+                let good = Shared.read(MAIN).ok().flatten().is_some_and(|b| {
+                    OTHER.with(|o| {
+                        o.borrow()
+                            .as_ref()
+                            .is_some_and(|p| cloud_sync::open(&b.data, &p.key).is_ok())
+                    })
+                });
+                t.check(
+                    "dati_condivisi_intatti",
+                    good && !app.shell.google.sync_enabled,
+                    "",
+                );
                 t.check("no_crash", true, "");
                 t.finish();
             }

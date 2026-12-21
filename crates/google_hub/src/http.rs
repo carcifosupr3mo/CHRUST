@@ -21,6 +21,18 @@ pub enum GoogleError {
 
 pub type Result<T> = std::result::Result<T, GoogleError>;
 
+/// Il pacchetto di sincronizzazione puo' superare i 10 MB predefiniti.
+const MAX_BODY: u64 = 64 * 1024 * 1024;
+
+const BASE_TIME: Duration = Duration::from_secs(30);
+
+/// Tempo per l'intera richiesta: con una linea lenta (32 KB/s) un pacchetto di qualche MB ne
+/// chiede piu' dei 30 secondi che bastano per le altre.
+fn time_for(method: &str, url: &str, sent: usize) -> Duration {
+    let download = method == "GET" && url.contains("alt=media");
+    BASE_TIME + Duration::from_secs(sent as u64 / (32 * 1024) + if download { 150 } else { 0 })
+}
+
 #[derive(Debug, Clone)]
 pub struct Endpoints {
     pub auth: String,
@@ -134,7 +146,8 @@ impl Default for Http {
     fn default() -> Self {
         let agent = ureq::Agent::config_builder()
             .http_status_as_error(false)
-            .timeout_global(Some(Duration::from_secs(30)))
+            .timeout_connect(Some(Duration::from_secs(15)))
+            .timeout_global(Some(BASE_TIME))
             .build()
             .into();
         Self {
@@ -175,9 +188,15 @@ impl Http {
         if let Some(t) = ctype {
             b = b.header("Content-Type", t);
         }
+        let time = time_for(method, url, bytes.len());
         let req = b
             .body(bytes)
             .map_err(|e| GoogleError::Parse(e.to_string()))?;
+        let req = self
+            .agent
+            .configure_request(req)
+            .timeout_global(Some(time))
+            .build();
         let mut resp = self
             .agent
             .run(req)
@@ -190,6 +209,8 @@ impl Http {
         let status = resp.status().as_u16();
         let body = resp
             .body_mut()
+            .with_config()
+            .limit(MAX_BODY)
             .read_to_vec()
             .map_err(|e| GoogleError::Offline(e.to_string()))?;
         Ok(Response {
@@ -306,6 +327,13 @@ impl Api {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn large_transfers_get_more_time() {
+        assert_eq!(time_for("GET", "/files?q=x", 0), BASE_TIME);
+        assert!(time_for("PATCH", "/files/1", 4 * 1024 * 1024) > Duration::from_secs(120));
+        assert!(time_for("GET", "/files/1?alt=media", 0) > Duration::from_secs(120));
+    }
 
     #[test]
     fn backoff_is_bounded_and_honours_retry_after() {

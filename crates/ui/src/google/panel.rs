@@ -34,7 +34,6 @@ impl GoogleState {
         c: &Colors,
         pc: &PanelCtx,
         actions: &mut Vec<Action>,
-        assistant: &mut dyn FnMut(&mut egui::Ui, &mut Vec<Action>),
     ) -> Option<PanelCmd> {
         let mut cmd = None;
         let full = ui.max_rect();
@@ -126,7 +125,6 @@ impl GoogleState {
             .auto_shrink([false, false])
             .show(&mut body, |ui| {
                 ui.spacing_mut().item_spacing.y = 10.0;
-                assistant(ui, actions);
                 self.hub_card(ui, v, c, actions);
                 self.quick_actions_card(ui, c, pc, actions, &mut cmd);
                 self.notes_card(ui, v, c, actions);

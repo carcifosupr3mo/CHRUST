@@ -22,6 +22,9 @@ pub const NEWCOMER: i64 = 0;
 struct Seen {
     /// Impronta del valore locale; `None` = la voce qui non c'e'.
     here: Option<String>,
+    /// Impronta del valore condiviso, che puo' essere scritto in modo diverso da quello locale.
+    #[serde(default)]
+    shared: Option<String>,
     updated_at: i64,
     deleted: bool,
 }
@@ -103,6 +106,7 @@ impl Shadow {
                         k.clone(),
                         Seen {
                             here: here.get(k).map(|v| fingerprint(v)),
+                            shared: r.value.as_deref().map(fingerprint),
                             updated_at: r.updated_at,
                             deleted: r.value.is_none(),
                         },
@@ -111,6 +115,16 @@ impl Shadow {
                 .collect(),
             lost: Vec::new(),
         }
+    }
+
+    /// Dall'ultimo allineamento non e' cambiato nulla: ne' il valore condiviso ne' quello di
+    /// questo PC. Vale anche per le voci che qui non si sono potute applicare.
+    pub fn settled(&self, key: &str, shared: &Record, here: Option<&str>) -> bool {
+        self.seen.get(key).is_some_and(|s| {
+            s.deleted == shared.value.is_none()
+                && s.shared == shared.value.as_deref().map(fingerprint)
+                && s.here == here.map(fingerprint)
+        })
     }
 
     /// L'archivio locale di queste voci si e' rovinato: le mancanti non sono cancellazioni e i

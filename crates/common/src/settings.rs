@@ -133,7 +133,7 @@ pub const WORKSPACE_KEYS: [&str; 15] = [
 
 /// Voci che riguardano questo PC e non si sincronizzano: percorsi, limiti di memoria, schermo,
 /// stato interno, memoria personale. Quelle dei workspace viaggiano con il loro workspace.
-pub const LOCAL_KEYS: [&str; 28] = [
+pub const LOCAL_KEYS: [&str; 24] = [
     "workspaces",
     "active_workspace",
     "identities",
@@ -152,10 +152,6 @@ pub const LOCAL_KEYS: [&str; 28] = [
     "hw_accel",
     "ui_scale",
     "extensions",
-    "assistant",
-    "assistant_url",
-    "assistant_model",
-    "assistant_confirm",
     "memory",
     "memory_mb",
     "memory_days",
@@ -282,15 +278,6 @@ pub struct Settings {
     pub timeline: bool,
     /// Estensioni Chromium scompattate (vale dal prossimo avvio).
     pub extensions: bool,
-    /// Assistente locale: modello su questo PC (Ollama, LM Studio o compatibili).
-    pub assistant: bool,
-    /// Indirizzo del server (vuoto = cerca sulle porte note).
-    pub assistant_url: String,
-    pub assistant_model: String,
-    /// Caratteri di testo inviati al massimo per ogni domanda.
-    pub assistant_chars: u32,
-    /// Mostra il testo e chiedi conferma prima di inviarlo al modello.
-    pub assistant_confirm: bool,
     /// Motore risorse predittivo: prepara la scheda che probabilmente verra' aperta.
     pub predictor: bool,
     /// Regole automatiche (`rules.json`).
@@ -425,11 +412,6 @@ impl Default for Settings {
             hibernate_previews: true,
             timeline: true,
             extensions: true,
-            assistant: true,
-            assistant_url: String::new(),
-            assistant_model: String::new(),
-            assistant_chars: 24_000,
-            assistant_confirm: true,
             predictor: true,
             rules: true,
             memory: false,

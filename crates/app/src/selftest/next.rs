@@ -7,9 +7,6 @@ mod extensions;
 #[path = "sync.rs"]
 mod sync;
 
-#[path = "assistant.rs"]
-mod assistant;
-
 #[path = "predictor.rs"]
 mod predictor;
 
@@ -53,7 +50,6 @@ pub(super) fn drive_group(t: &mut SelfTest, app: &mut BrowserApp, group: &str) {
         "sicura" => safe_mode(t, app),
         "estensioni_vere" => extensions::drive_real(t, app),
         "sincronia" => sync::drive(t, app),
-        "assistente" => assistant::drive(t, app),
         "predittivo" => predictor::drive(t, app),
         "regole" => rules::drive(t, app),
         "comando" => center::drive(t, app),

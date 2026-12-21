@@ -83,7 +83,7 @@
 - Vista divisa: tutti i riquadri seguono la stessa direzione (affiancati o uno sopra l'altro), niente griglie miste.
 - La barra del titolo nativa vale per la zona libera della barra in alto; non c'e' il menu "Snap Layouts" di Windows 11 al passaggio sul pulsante Ingrandisci.
 - I colori dalla foto si calcolano quando la Home carica la foto la prima volta; poi restano in cache.
-- Menu del clic destro di Chrust solo sulle immagini: testo, link e pagina usano ancora il menu di WebView2. Le voci "Descrivi l'immagine con l'IA" e "Ispeziona" del mockup non ci sono (l'assistente locale legge solo testo; gli strumenti per sviluppatori restano dal menu principale).
+- Menu del clic destro di Chrust solo sulle immagini: testo, link e pagina usano ancora il menu di WebView2. Le voci "Descrivi l'immagine con l'IA" e "Ispeziona" del mockup non ci sono (manca un servizio IA; gli strumenti per sviluppatori restano dal menu principale).
 - "Solo HTTPS": un modulo inviato (POST) verso un sito http pubblico viene riaperto in https senza i dati inviati; le porte non standard (es. :8080) restano in http.
 - La pre-apertura al passaggio del mouse esegue per un attimo la pagina ripristinata anche se poi non la apri.
 - Il selftest automatico non prova l'avviso "Connessione non sicura": dopo la simulazione d'aggiornamento il test non riceve sempre altri fotogrammi, quindi termina col controllo della protezione dal tracciamento. L'avviso NON e' stato verificato a schermo nell'app reale e "Apri comunque" non e' provato fino in fondo: sono coperte solo la logica degli indirizzi (test unitari) e, in un giro precedente del selftest, l'attivazione dell'avviso. Per provarlo a mano c'e' la variabile `CHRUST_HTTPS_TEST_PORT`.
@@ -124,19 +124,15 @@
 ## Motore predittivo
 - La misura riguarda una sequenza ripetuta su pagine di prova locali: con un uso irregolare prepara poco o nulla, e si mette in pausa se sbaglia spesso.
 - Impara per sito, non per singola pagina: con due schede dello stesso sito ne prepara una sola. Le abitudini si cancellano con la cronologia.
-## Assistente locale
-- **Non provato con un modello vero:** su questo PC non ci sono Ollama o LM Studio in esecuzione. Provato con un server finto che parla lo stesso protocollo. Qualita' e velocita' delle risposte dipendono dal modello.
-- Il testo scritto in modo invisibile ma presente nella pagina (bianco su bianco) arriva al modello e puo' influenzarne la risposta, mai le azioni di Chrust. Il testo nascosto dal sito (display none) non viene letto.
-- Le schede ibernate non si possono confrontare finche' non le apri. Le pagine lunghe vengono tagliate al limite impostato (24.000 caratteri).
-- Un programma sul PC che si mette in ascolto sulla porta del server riceverebbe il testo inviato: e' lo stesso limite di qualunque programma locale.
 ## Sincronizzazione
-- **Non provata su server veri:** WebDAV e' verificato contro un server di prova locale (con e senza ETag, con scritture troncate), non su Nextcloud, Synology o altri. Google Drive e' verificato solo contro il server finto.
+- **Non provata con un account Google vero:** e' verificata contro un Google Drive finto che conserva davvero i file, anche con scritture troncate e accesso negato.
 - Il secondo PC della prova automatica e' simulato con lo stesso codice di scambio, non e' una seconda finestra di Chrust.
-- Solo accesso Basic (nome e password): niente Digest ne' certificati client. La cartella sul server deve esistere fino al penultimo livello.
+- Drive non offre scritture condizionate: si confronta il contenuto prima e lo si rilegge dopo. Se due PC scrivono nello stesso istante, il secondo riunisce e riprova.
 - Se due PC cambiano la stessa voce, vince la modifica piu' recente secondo l'orologio dei PC; l'altra resta nelle versioni precedenti.
-- Le impostazioni della 1.5.0 e quelle nuove non si scambiano: aggiorna tutti i PC. Segnalibri, cronologia, password e permessi restano compatibili.
+- Le impostazioni della 1.5.0 e quelle nuove non si scambiano: aggiorna tutti i PC. Il PC aggiornato per ultimo prende le impostazioni degli altri. Segnalibri, cronologia, password e permessi restano compatibili.
 - Sfondi scelti da un file, estensioni e pagine archiviate non si sincronizzano.
 - Script oltre 1 MB restano sul PC.
+- Versioni precedenti e ripristino si usano dalla finestra principale. Le versioni non contengono cronologia ne' schede aperte.
 ## Estensioni
 - Solo cartelle scompattate con manifest 3. Nessun supporto al Chrome Web Store, nessun aggiornamento automatico: per aggiornare si ripete l'aggiunta con la versione nuova.
 - **Non funzionano** `tabs.create`, `windows.create`, `action.openPopup` e `sidePanel.open`: un'estensione che ne ha bisogno puo' fermarsi, e i suoi comandi "apri in una nuova scheda" non aprono nulla.

@@ -67,38 +67,57 @@ pub fn recent(api: &Api, max: usize) -> Result<Vec<DriveFile>> {
 }
 
 /// File nella cartella applicativa nascosta (`appDataFolder`).
-pub fn appdata_find(api: &Api, name: &str) -> Result<Option<String>> {
-    let q = format!("name = '{}'", escape_q(name));
-    let url = format!(
-        "{}/files?{}",
-        api.ep.drive,
-        crate::query(&[
+#[derive(Debug, Clone, PartialEq)]
+pub struct AppFile {
+    pub id: String,
+    pub name: String,
+    /// Creato ma mai riempito.
+    pub empty: bool,
+}
+
+/// I file della cartella applicativa, dal piu' vecchio; con `name` solo quelli con quel nome.
+/// Drive ne permette piu' di uno: l'ordine fa scegliere lo stesso a tutti i PC.
+pub fn appdata_files(api: &Api, name: Option<&str>) -> Result<Vec<AppFile>> {
+    let q = name.map(|n| format!("name = '{}'", escape_q(n)));
+    let mut out = Vec::new();
+    let mut page = String::new();
+    // un tetto alle pagine: un elenco che non finisce mai non blocca la sincronizzazione
+    for _ in 0..50 {
+        let mut params = vec![
             ("spaces", "appDataFolder"),
-            ("q", &q),
-            ("fields", "files(id,name)")
-        ])
-    );
-    Ok(parse_files(&api.get_json(&url)?)
+            ("pageSize", "200"),
+            ("orderBy", "createdTime"),
+            ("fields", "nextPageToken,files(id,name,size)"),
+        ];
+        if let Some(q) = &q {
+            params.push(("q", q));
+        }
+        if !page.is_empty() {
+            params.push(("pageToken", &page));
+        }
+        let v = api.get_json(&format!("{}/files?{}", api.ep.drive, crate::query(&params)))?;
+        for f in v["files"].as_array().into_iter().flatten() {
+            if let (Some(id), Some(name)) = (f["id"].as_str(), f["name"].as_str()) {
+                out.push(AppFile {
+                    id: id.into(),
+                    name: name.into(),
+                    empty: f["size"].as_str() == Some("0"),
+                });
+            }
+        }
+        match v["nextPageToken"].as_str() {
+            Some(t) if !t.is_empty() => page = t.to_string(),
+            _ => break,
+        }
+    }
+    Ok(out)
+}
+
+pub fn appdata_find(api: &Api, name: &str) -> Result<Option<String>> {
+    Ok(appdata_files(api, Some(name))?
         .into_iter()
         .next()
         .map(|f| f.id))
-}
-
-/// Tutti i file della cartella applicativa: (id, nome).
-pub fn appdata_list(api: &Api) -> Result<Vec<(String, String)>> {
-    let url = format!(
-        "{}/files?{}",
-        api.ep.drive,
-        crate::query(&[
-            ("spaces", "appDataFolder"),
-            ("pageSize", "200"),
-            ("fields", "files(id,name)")
-        ])
-    );
-    Ok(parse_files(&api.get_json(&url)?)
-        .into_iter()
-        .map(|f| (f.id, f.name))
-        .collect())
 }
 
 pub fn appdata_delete(api: &Api, id: &str) -> Result<()> {
@@ -113,38 +132,48 @@ pub fn appdata_read(api: &Api, id: &str) -> Result<Vec<u8>> {
     ))
 }
 
-/// Crea o aggiorna il file; restituisce l'id.
+/// Crea o aggiorna il file; restituisce l'id. Nome e contenuto di un file nuovo partono in una
+/// richiesta sola: se si interrompe, non resta un file vuoto con un nome valido.
 pub fn appdata_write(
     api: &Api,
     name: &str,
     existing: Option<&str>,
     data: Vec<u8>,
 ) -> Result<String> {
-    let id = match existing {
-        Some(id) => id.to_string(),
-        None => {
-            let v = api.send_json(
-                "POST",
-                &format!("{}/files", api.ep.drive),
-                json!({"name": name, "parents": ["appDataFolder"]}),
-            )?;
-            v["id"]
-                .as_str()
-                .ok_or_else(|| GoogleError::Parse("id mancante".into()))?
-                .to_string()
-        }
-    };
-    api.send_bytes(
-        "PATCH",
-        &format!(
-            "{}/files/{}?uploadType=media",
-            api.ep.drive_upload,
-            crate::encode(&id)
-        ),
-        data,
-        "application/octet-stream",
+    if let Some(id) = existing {
+        api.send_bytes(
+            "PATCH",
+            &format!(
+                "{}/files/{}?uploadType=media",
+                api.ep.drive_upload,
+                crate::encode(id)
+            ),
+            data,
+            "application/octet-stream",
+        )?;
+        return Ok(id.to_string());
+    }
+    let mut random = [0u8; 16];
+    getrandom::fill(&mut random).map_err(|e| GoogleError::Parse(e.to_string()))?;
+    let edge: String = random.iter().map(|b| format!("{b:02x}")).collect();
+    let about = json!({"name": name, "parents": ["appDataFolder"]});
+    let mut body = format!(
+        "--{edge}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{about}\r\n\
+         --{edge}\r\nContent-Type: application/octet-stream\r\n\r\n"
+    )
+    .into_bytes();
+    body.extend_from_slice(&data);
+    body.extend_from_slice(format!("\r\n--{edge}--\r\n").as_bytes());
+    let v = api.send_bytes(
+        "POST",
+        &format!("{}/files?uploadType=multipart", api.ep.drive_upload),
+        body,
+        &format!("multipart/related; boundary={edge}"),
     )?;
-    Ok(id)
+    v["id"]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| GoogleError::Parse("id mancante".into()))
 }
 
 #[cfg(test)]

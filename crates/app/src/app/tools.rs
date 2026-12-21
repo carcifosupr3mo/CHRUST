@@ -11,8 +11,6 @@ pub(super) type Finish = Box<dyn FnOnce(&mut BrowserApp) + Send>;
 
 /// Etichetta delle risposte di `Engine::eval_cb` destinate alla memoria personale.
 pub(super) const TAG_MEMORY: u64 = 9_001;
-/// Come sopra, per l'assistente locale.
-pub(super) const TAG_ASSISTANT: u64 = 9_002;
 
 pub(crate) struct Tasks {
     tx: Sender<Finish>,
@@ -92,7 +90,7 @@ impl BrowserApp {
 
     /// Prepara le pagine degli strumenti visibili: la prima volta e quando i dati cambiano.
     pub(super) fn refresh_tools(&mut self) {
-        let mut visible: Vec<Tool> = self
+        let visible: Vec<Tool> = self
             .model
             .visible_tabs()
             .iter()
@@ -101,9 +99,6 @@ impl BrowserApp {
                 _ => None,
             })
             .collect();
-        if self.shell.sidebar_open {
-            visible.push(Tool::Assistant);
-        }
         for t in visible {
             if self.tasks.stale.remove(&t) || !self.shell.sheets.contains_key(&t) {
                 let sheet = self.tool_sheet(t);
@@ -117,7 +112,6 @@ impl BrowserApp {
             Tool::Timeline => self.timeline_sheet(),
             Tool::Memory => self.memory_sheet(),
             Tool::Rules => self.rules_sheet(),
-            Tool::Assistant => self.assistant_sheet(),
             Tool::Sync => self.sync_sheet(),
             Tool::Extensions => self.extensions_sheet(),
         }
@@ -129,7 +123,6 @@ impl BrowserApp {
             Tool::Timeline => self.timeline_reload(),
             Tool::Memory => self.memory_opened(),
             Tool::Rules | Tool::Extensions => {}
-            Tool::Assistant => self.assistant_opened(),
             Tool::Sync => self.sync_opened(),
         }
         self.tool_changed(tool);
@@ -141,7 +134,6 @@ impl BrowserApp {
             "time" => self.timeline_command(name, arg),
             "memory" => self.memory_command(name, arg),
             "rule" => self.rules_command(name, arg),
-            "ai" => self.assistant_command(name, arg),
             "sync" => self.sync_command(name, arg),
             "ext" => self.extensions_command(name, arg),
             _ => return false,

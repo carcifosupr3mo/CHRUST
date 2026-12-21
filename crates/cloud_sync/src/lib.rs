@@ -1,11 +1,9 @@
 //! Bundle di sincronizzazione tra PC: struttura, merge per record e cifratura.
 #![forbid(unsafe_code)]
 
-pub mod folder;
-pub mod mock;
+pub mod copies;
 pub mod records;
 pub mod transport;
-pub mod webdav;
 
 pub use records::{Record, Shadow};
 use serde::{Deserialize, Serialize};

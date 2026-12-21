@@ -663,6 +663,15 @@ impl Db {
         Ok(())
     }
 
+    /// Chiavi con un valore non vuoto che iniziano con `prefix`.
+    pub fn kv_keys(&self, prefix: &str) -> Result<Vec<String>> {
+        let mut st = self.conn.prepare(
+            "SELECT key FROM kv WHERE substr(key, 1, length(?1)) = ?1 AND value <> '' ORDER BY key",
+        )?;
+        let rows = st.query_map([prefix], |r| r.get(0))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
     pub fn kv_get(&self, key: &str) -> Result<Option<String>> {
         Ok(self
             .conn
@@ -724,6 +733,19 @@ mod tests {
         d.history_delete(id).unwrap();
         assert_eq!(d.history_count().unwrap(), 0);
         assert!(d.history_search("A", 5).unwrap().is_empty());
+    }
+
+    #[test]
+    fn kv_keys_by_prefix() {
+        let mut db = Db::open_in_memory().unwrap();
+        for (k, v) in [
+            ("google.a.refresh", "x"),
+            ("google.b.refresh", ""),
+            ("altro", "x"),
+        ] {
+            db.kv_set(k, v).unwrap();
+        }
+        assert_eq!(db.kv_keys("google.").unwrap(), ["google.a.refresh"]);
     }
 
     #[test]

@@ -1,11 +1,11 @@
 //! Sincronizzazione tra PC, lato finestra: quali voci partono, come si applicano quelle che
 //! arrivano, pagina "Sincronizzazione".
 //!
-//! Il trasporto (Drive, cartella, WebDAV) e la cifratura stanno in `cloud` e `cloud_sync`.
+//! Lo scambio con Google Drive e la cifratura stanno in `cloud` e `cloud_sync`.
 
 use super::BrowserApp;
 use super::tools::when;
-use crate::cloud::{Cmd, LocalExtra, Place};
+use crate::cloud::{Cmd, LocalExtra};
 use cloud_sync::records::safe_file_name;
 use cloud_sync::{Bundle, Record, Shadow};
 use common::settings::{IdentityDef, Prefs, WorkspaceDef, from_text, to_text};
@@ -22,10 +22,12 @@ const RULE_ORDER: &str = "rules-order";
 pub(crate) struct SyncState {
     /// Voci inviate con la sincronizzazione in corso.
     sent: Option<BTreeMap<String, String>>,
-    /// Dove sono i dati, da mostrare.
-    pub(super) place: String,
     /// (data, su questo PC)
     pub(crate) versions: Vec<(i64, bool)>,
+    /// Perche' le versioni su Drive non si sono potute leggere.
+    pub(crate) versions_error: Option<String>,
+    /// Account Google che conserva i dati.
+    pub(crate) account: String,
     pub(crate) last_ok: Option<i64>,
 }
 
@@ -192,9 +194,15 @@ impl BrowserApp {
     ) {
         let here = self.sync_records();
         let busy = |k: &str| here.get(k) != sent.get(k);
+        let shadow = load_shadow(self.paths.root());
         let news: Vec<(&str, Option<&str>)> = merged
             .iter()
-            .filter(|(k, r)| !busy(k) && here.get(*k) != r.value.as_ref())
+            .filter(|(k, r)| {
+                let v = here.get(*k).map(String::as_str);
+                // le voci non applicabili si riprovano: una versione nuova puo' saperle leggere
+                let settled = v.is_some() && shadow.settled(k, r, v);
+                !busy(k) && v != r.value.as_deref() && !settled
+            })
             .map(|(k, r)| (k.as_str(), r.value.as_deref()))
             .collect();
         if !news.is_empty() {
@@ -356,31 +364,23 @@ impl BrowserApp {
 
     pub(super) fn sync_command(&mut self, name: &str, arg: &str) {
         let v: serde_json::Value = serde_json::from_str(arg).unwrap_or_default();
-        let text = |k: &str| v[k].as_str().unwrap_or("").to_string();
+        // una finestra aggiuntiva e' un altro processo: cio' che cambia qui, la principale non lo
+        // saprebbe e lo annullerebbe alla sincronizzazione successiva
+        if crate::is_secondary_window()
+            && matches!(name, "sync_enable" | "sync_off" | "sync_restore")
+        {
+            self.shell.notice = Some("Fallo dalla finestra principale di Chrust.".into());
+            return;
+        }
         match name {
             "sync_enable" => {
-                if crate::is_secondary_window() {
-                    self.shell.notice =
-                        Some("Attivala dalla finestra principale di Chrust.".into());
-                    return;
-                }
-                let place = match text("place").as_str() {
-                    "folder" => Place::Folder(text("path").trim().into()),
-                    "webdav" => Place::WebDav {
-                        url: text("url").trim().into(),
-                        user: text("user").trim().into(),
-                        password: text("password"),
-                        networks: Vec::new(),
-                    },
-                    _ => Place::Drive,
-                };
-                let master = text("master");
+                let master = v["master"].as_str().unwrap_or("").to_string();
                 if master.chars().count() < 8 {
                     self.shell.google.sync_status =
                         "La password di sincronizzazione deve avere almeno 8 caratteri.".into();
                 } else {
                     self.shell.google.sync_status = "Collegamento in corso...".into();
-                    self.cloud.send(Cmd::SyncEnable { place, master });
+                    self.cloud.send(Cmd::SyncEnable { master });
                 }
             }
             "sync_now" => self.sync_now(),
@@ -408,7 +408,7 @@ impl BrowserApp {
     pub(super) fn sync_sheet(&self) -> Sheet {
         let g = &self.shell.google;
         let mut sheet = Sheet {
-            intro: "Gli stessi dati su piu' PC, cifrati qui prima di partire. Chi conserva il file, Google o il tuo server, non puo' leggerlo.".into(),
+            intro: "Gli stessi dati su piu' PC, cifrati qui prima di partire. Google conserva il file ma non puo' leggerlo.".into(),
             cards: Vec::new(),
         };
         if self.sync_enabled {
@@ -418,70 +418,25 @@ impl BrowserApp {
                 .map(|t| format!(" Ultima riuscita: {}.", when(t)))
                 .unwrap_or_default();
             sheet.cards.push(Card::new("Attiva", "").row(Row {
-                label: self.sync.place.clone(),
+                label: if self.sync.account.is_empty() {
+                    "Google Drive".into()
+                } else {
+                    format!("Google Drive di {}", self.sync.account)
+                },
                 hint: format!("{}.{last}", g.sync_status),
                 buttons: vec![
                     Button::cmd("Sincronizza", "sync_now", "").primary(),
                     Button::cmd("Disattiva", "sync_off", "").confirm(
-                        "Questo PC smette di sincronizzare. I dati restano qui e nel posto scelto.",
+                        "Questo PC smette di sincronizzare. I dati restano qui e su Drive.",
                     ),
                 ],
                 ..Row::default()
             }));
         } else {
             let mut card = Card::new("Attiva la sincronizzazione", "")
-                .with(Part::Choice {
-                    id: "place".into(),
-                    label: "Dove tenere i dati".into(),
-                    options: vec![
-                        ("folder".into(), "Cartella o rete".into()),
-                        ("webdav".into(), "Server WebDAV".into()),
-                        ("drive".into(), "Google Drive".into()),
-                    ],
-                    value: "folder".into(),
-                })
-                .only_if(
-                    "place",
-                    &["folder"],
-                    Card::default()
-                        .field(
-                            "path",
-                            "Cartella",
-                            "D:\\Chrust oppure \\\\nas\\chrust",
-                            "",
-                        )
-                        .with(Part::Note(
-                            "Vanno bene un disco di rete, una chiavetta o una cartella gia' allineata da un altro programma.".into(),
-                        )),
-                )
-                .only_if(
-                    "place",
-                    &["webdav"],
-                    Card::default()
-                        .field(
-                            "url",
-                            "Indirizzo della cartella",
-                            "https://nas.example.com/remote.php/dav/files/nome/Chrust",
-                            "",
-                        )
-                        .field("user", "Nome utente", "", "")
-                        .with(Part::Field(Field {
-                            id: "password".into(),
-                            label: "Password del server (meglio una password per app)".into(),
-                            secret: true,
-                            ..Field::default()
-                        }))
-                        .with(Part::Note(
-                            "Preferisci https://. Con http:// la password del server viaggia in chiaro, quindi Chrust sincronizza solo nella rete in cui lo attivi; i dati restano sempre cifrati.".into(),
-                        )),
-                )
-                .only_if(
-                    "place",
-                    &["drive"],
-                    Card::default().with(Part::Note(
-                        "Serve l'account Google collegato in Impostazioni.".into(),
-                    )),
-                )
+                .with(Part::Note(
+                    "Serve l'account Google collegato in Impostazioni.".into(),
+                ))
                 .with(Part::Field(Field {
                     id: "master".into(),
                     label: "Password di sincronizzazione".into(),
@@ -509,9 +464,14 @@ impl BrowserApp {
         if self.sync_enabled {
             let mut card = Card::new(
                 "Versioni precedenti",
-                "Riportano cio' che e' stato cancellato o cambiato. Le aggiunte successive restano.",
+                "Riportano cio' che e' stato cancellato o cambiato. Le aggiunte successive restano. Non contengono la cronologia.",
             );
-            if self.sync.versions.is_empty() {
+            if let Some(e) = &self.sync.versions_error {
+                card = card.with(Part::Lines(vec![(
+                    Tone::Warn,
+                    format!("Le versioni su Google Drive adesso non si leggono: {e}"),
+                )]));
+            } else if self.sync.versions.is_empty() {
                 card = card.with(Part::Note("Ancora nessuna versione.".into()));
             }
             for (ms, here) in self.sync.versions.iter().take(20) {
@@ -525,7 +485,7 @@ impl BrowserApp {
                     hint: if *here {
                         "Copia di questo PC prima di una sincronizzazione".into()
                     } else {
-                        "Nel posto condiviso".into()
+                        "Su Google Drive".into()
                     },
                     buttons: vec![
                         Button::cmd("Riporta", "sync_restore", arg)

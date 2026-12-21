@@ -14,7 +14,6 @@ members = [
     "crates/common",
     "crates/release_sign",
     "crates/rules",
-    "crates/local_ai",
     "crates/extensions",
 ]
 

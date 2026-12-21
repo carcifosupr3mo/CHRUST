@@ -29,7 +29,7 @@ const KEEP_COPIES: usize = 2;
 
 /// File di dati copiati prima di un aggiornamento, oltre al database. Un test controlla che
 /// ogni file usato dal programma stia qui o tra quelli esclusi di proposito.
-const DATA_FILES: [&str; 13] = [
+const DATA_FILES: [&str; 12] = [
     "settings.toml",
     "theme.toml",
     "session.json",
@@ -38,7 +38,6 @@ const DATA_FILES: [&str; 13] = [
     "vault.bin.bak",
     "vault.key",
     "sync.key",
-    "sync.place",
     // insieme a impostazioni e regole: da solo farebbe sembrare nuove le voci vecchie, che la
     // sincronizzazione manderebbe agli altri PC
     "sync_state.json",

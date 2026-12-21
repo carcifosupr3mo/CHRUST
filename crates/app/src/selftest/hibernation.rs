@@ -11,6 +11,9 @@ fn page_state(app: &mut BrowserApp, id: TabId) -> Option<serde_json::Value> {
     serde_json::from_str(&json).ok()
 }
 
+/// Etichetta della risposta con lo stato della pagina, cioe' cio' che l'ibernazione salva.
+const PAGE_STATE: u64 = 7_701;
+
 pub(super) fn drive(t: &mut SelfTest, app: &mut BrowserApp) {
     let long = t.fixtures.url("/lungo.html");
     let id = t.memo.tab;
@@ -347,8 +350,33 @@ pub(super) fn drive(t: &mut SelfTest, app: &mut BrowserApp) {
                     })
                     .unwrap_or(true);
                 t.check("file_cifrati_su_disco", !on_disk, "");
-                app.settings_set("hibernate_previews", "false");
+                // "mostra password" su un campo riempito senza toccarlo e senza un nome che lo
+                // tradisca: diventa di testo, ma resta una password
+                let _ = app.engine.eval(
+                    id,
+                    "document.querySelectorAll('input').forEach(function(e){if(e.type==='password'){e.value='visibile';e.removeAttribute('name');e.id='campo';e.type='text'}else e.remove()})",
+                );
+                t.goto(40);
             }
+        }
+        40 => {
+            if t.settled(8) {
+                let _ = app.engine.eval_cb(id, "window.__chrustState()", PAGE_STATE);
+                t.next();
+            }
+        }
+        41 => {
+            let Some(i) = app.res.evals.iter().position(|e| e.1 == PAGE_STATE) else {
+                return;
+            };
+            let state = app.res.evals.remove(i).2;
+            t.check(
+                "password_resa_visibile_mai_fotografata",
+                state.contains("\"sensitive\":true") && !state.contains("visibile"),
+                state,
+            );
+            app.settings_set("hibernate_previews", "false");
+            t.goto(19);
         }
         19 => {
             let empty = std::fs::read_dir(app.paths.thumbnails()).is_ok_and(|d| d.count() == 0);

@@ -270,16 +270,13 @@ La sincronizzazione tra PC richiede un tuo Client ID Google, gratuito. In breve:
 
 I passaggi dettagliati, con l'elenco dei permessi, sono in `GUIDA_AVVIO_E_GOOGLE_CLOUD.md`.
 
-### Sincronizzazione
-Sincronizza segnalibri, cronologia (90 giorni), permessi, impostazioni, tema, password e schede aperte. È tutto cifrato con una chiave derivata dalla tua password principale.
+### Sincronizzazione tra PC
+Menu → **Sincronizzazione**. Usa **Google Drive**: collega l'account in Impostazioni, poi scegli una password di sincronizzazione, la stessa su tutti i PC.
 
-### Assistente locale
-Il pulsante **Assistente** usa un modello sul tuo PC: serve un programma come [Ollama](https://ollama.com) o LM Studio in esecuzione, con almeno un modello scaricato. Chrust lo trova da solo; funziona anche senza Internet.
-
-- **Riassumi la pagina**, **chiedi alla pagina**, **confronta** da due a cinque schede aperte, **cerca nella memoria personale** citando le fonti.
-- Prima di inviare vedi quale testo verrà letto. Il testo non lascia il computer: sono ammessi solo indirizzi di questo PC.
-- L'assistente risponde soltanto: non clicca, non compila e non esegue nulla, neanche se una pagina glielo chiede.
-- Non legge mai pagine con campi password o di pagamento, né schede temporanee.
+- I dati sono cifrati sul PC prima di partire: Google conserva il file ma non può leggerlo. Senza la password non si recuperano.
+- Viaggiano segnalibri, cronologia degli ultimi 90 giorni, schede aperte, permessi, password (con l'archivio sbloccato), impostazioni, tema, workspace, identità, regole, userscript e CSS. Mai cookie, immagini delle schede, memoria personale e schede temporanee.
+- Se due PC lavorano senza rete, al ritorno si uniscono le modifiche di entrambi. Se il file su Drive si rovina, Chrust lo ricostruisce.
+- **Versioni precedenti:** riportano ciò che è stato cancellato o cambiato, senza togliere le aggiunte successive. Non contengono la cronologia.
 
 ### Estensioni
 Menu → **Estensioni**, o l'icona del puzzle. Chrust usa estensioni Chromium **scompattate**: scarica il file .zip dal sito dell'autore, estrailo e scegli la cartella che contiene `manifest.json`.
@@ -288,14 +285,6 @@ Menu → **Estensioni**, o l'icona del puzzle. Chrust usa estensioni Chromium **
 - Ogni estensione si attiva per workspace e identità. Nelle schede temporanee non gira mai.
 - La pagina contiene l'elenco di cosa funziona e cosa no. Provate: Dark Reader, uBlock Origin Lite e Vimium. Non è il Chrome Web Store: alcune estensioni non funzioneranno.
 - Se una non parte subito, ricarica la pagina o riavvia Chrust. In modalità sicura sono tutte in pausa.
-
-### Sincronizzazione tra PC
-Menu → **Sincronizzazione**. Scegli dove tenere i dati: una **cartella** (disco di rete, chiavetta, cartella già allineata da un altro programma), un **server WebDAV** (NAS, Nextcloud) o **Google Drive**. Usa la stessa password di sincronizzazione su tutti i PC.
-
-- I dati sono cifrati sul PC prima di partire: chi conserva il file non può leggerli. Senza la password non si recuperano.
-- Viaggiano segnalibri, cronologia, permessi, password (con l'archivio sbloccato), impostazioni, tema, workspace, identità, regole, userscript e CSS. Mai cookie, immagini delle schede, memoria personale e schede temporanee.
-- Se due PC lavorano senza rete, al ritorno si uniscono le modifiche di entrambi. Se il file condiviso si rovina, Chrust lo ricostruisce.
-- **Versioni precedenti:** riportano ciò che è stato cancellato o cambiato, senza togliere le aggiunte successive.
 
 ## 12. Scorciatoie da tastiera
 
@@ -377,7 +366,6 @@ Molte si possono cambiare in Impostazioni e valgono ovunque, anche con il cursor
 | `cloud_sync` | sincronizzazione cifrata |
 | `common` | percorsi, impostazioni, log |
 | `rules` | decisione delle regole automatiche |
-| `local_ai` | collegamento a un modello locale |
 | `extensions` | lettura, permessi e copia delle estensioni |
 | `release_sign` | verifica della firma degli aggiornamenti e strumento `chrust-firma` |
 

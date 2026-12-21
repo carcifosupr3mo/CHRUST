@@ -23,6 +23,32 @@ fn creds() -> ClientCreds {
 }
 
 #[test]
+fn appdata_files_are_created_updated_listed_and_deleted() {
+    let (m, http, ep) = setup();
+    let store = m.appdata();
+    let api = Api::new(http, ep, "AT".into());
+    let bytes: Vec<u8> = (0..=255).collect();
+    assert_eq!(drive::appdata_find(&api, "uno.bin").unwrap(), None);
+    let id = drive::appdata_write(&api, "uno.bin", None, bytes.clone()).unwrap();
+    drive::appdata_write(&api, "due.bin", None, vec![1]).unwrap();
+    assert_eq!(
+        drive::appdata_find(&api, "uno.bin").unwrap(),
+        Some(id.clone())
+    );
+    assert_eq!(drive::appdata_read(&api, &id).unwrap(), bytes);
+    drive::appdata_write(&api, "uno.bin", Some(&id), vec![9]).unwrap();
+    assert_eq!(store.lock().unwrap().read("uno.bin"), Some(vec![9]));
+    assert_eq!(drive::appdata_files(&api, None).unwrap().len(), 2);
+    drive::appdata_delete(&api, &id).unwrap();
+    assert_eq!(store.lock().unwrap().names(), ["due.bin"]);
+    // oltre i 10 MB predefiniti del client HTTP
+    let big = vec![7u8; 11 * 1024 * 1024];
+    store.lock().unwrap().write("grande.bin", big.clone());
+    let id = drive::appdata_find(&api, "grande.bin").unwrap().unwrap();
+    assert_eq!(drive::appdata_read(&api, &id).unwrap().len(), big.len());
+}
+
+#[test]
 fn code_exchange_sends_pkce_verifier_and_parses_tokens() {
     let (m, http, ep) = setup();
     m.respond(
@@ -220,15 +246,35 @@ fn calendar_drive_tasks_roundtrip() {
 }
 
 #[test]
-fn appdata_write_creates_then_uploads() {
+fn a_new_file_is_created_with_its_content_in_one_request() {
     let (m, http, ep) = setup();
-    m.respond("POST", "/drive/files", 200, r#"{"id":"F1"}"#);
-    m.respond("PATCH", "/upload/files/F1", 200, r#"{"id":"F1"}"#);
-    m.respond("GET", "/drive/files/F1", 200, "payload");
+    m.respond("POST", "/upload/files", 200, r#"{"id":"F1"}"#);
     let api = Api::new(http, ep, "t".into());
     let id = drive::appdata_write(&api, "sync.bin", None, b"payload".to_vec()).unwrap();
     assert_eq!(id, "F1");
     let reqs = m.requests();
-    assert!(reqs[0].body.contains("appDataFolder"));
-    assert_eq!(reqs[1].body, "payload");
+    assert_eq!(reqs.len(), 1);
+    assert!(reqs[0].query.contains("uploadType=multipart"));
+    assert!(reqs[0].body.contains("appDataFolder") && reqs[0].body.contains("payload"));
+}
+
+#[test]
+fn listings_follow_the_pages_and_keep_same_names_in_order() {
+    let (m, http, ep) = setup();
+    let store = m.appdata();
+    let api = Api::new(http, ep, "t".into());
+    {
+        let mut s = store.lock().unwrap();
+        s.page = 2;
+        for i in 0..5u8 {
+            s.add("doppio.bin", vec![i; usize::from(i)]);
+        }
+    }
+    let all = drive::appdata_files(&api, Some("doppio.bin")).unwrap();
+    assert_eq!(all.len(), 5);
+    assert!(all[0].empty && !all[1].empty);
+    assert_eq!(
+        drive::appdata_find(&api, "doppio.bin").unwrap(),
+        Some(all[0].id.clone())
+    );
 }

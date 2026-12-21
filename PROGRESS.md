@@ -109,6 +109,7 @@
 - [x] 6. Centro di comando unico: ricerca su schede di tutti i workspace, segnalibri, cronologia, memoria, download, impostazioni e azioni; frasi concatenate con anteprima e "Annulla"; scorciatoie unificate; selftest gruppo `comando` (16 controlli con tasti veri dentro la pagina)
 - [x] 7. Regole automatiche: 5 eventi, condizioni, 10 azioni, editor, prova senza agire, modalita' di prova, registro del perche', protezione dai cicli; selftest gruppo `regole` (13 controlli)
 - [x] 8. Motore risorse predittivo: impara le sequenze, prepara la prossima scheda a parita' di RAM, spiega ogni decisione e il confronto nel Monitor risorse; selftest gruppo `predittivo` (attese 287 -> 0 ms, RAM invariata)
-- [x] 9. Assistente locale: riassumi, chiedi alla pagina, confronta 2-5 schede, cerca nella memoria con fonti, nel pannello e in una pagina sua; selftest gruppo `assistente` (16 controlli, server di prova)
-- [x] 10. Sincronizzazione senza Google: cartella, NAS o server WebDAV oltre a Drive; versioni precedenti e ripristino; pagina `chrust://sync`; selftest gruppo `sincronia` (31 controlli: due PC, modifiche senza rete, file corrotto, cronologia cancellata, ripristino)
+- [-] 9. Assistente locale: fatto e poi tolto su richiesta (2026-12-22); il codice resta nella storia, commit 8688047
+- [-] 10. Sincronizzazione senza Google: cartella e WebDAV tolti su richiesta (2026-12-22; storia: commit dce1b04). Restano su Google Drive le correzioni, l'unione voce per voce, le versioni precedenti e la pagina `chrust://sync`; selftest gruppo `sincronia` su un Drive finto
 - [x] 11. Estensioni vere: aggiunta da cartella, permessi spiegati, attivazione per identita', elenco di compatibilita'; provate Dark Reader 4.9.137, uBlock Origin Lite 2026.1218.1630 e Vimium 2.4.2, attive anche dopo il riavvio (`scripts/prova_estensioni.py`); selftest gruppo `estensioni`
+- [-] 18. Ponte con il telefono: tolto dal piano su richiesta (2026-12-22), mai scritto

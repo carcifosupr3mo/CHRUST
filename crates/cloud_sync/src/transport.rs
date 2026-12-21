@@ -4,14 +4,12 @@
 //! nome nuovo (le "versioni precedenti"): se la scrittura si interrompe a meta' o il file si
 //! rovina, i dati si riprendono da li'.
 
-use crate::records::NEWCOMER;
+use crate::records::{NEWCOMER, Shadow};
 use crate::{Bundle, SyncError, SyncKey, merge, open, seal};
 use vault::container::{Header, KdfParams};
 
 pub const MAIN: &str = "chrust-sync.bin";
 const DAMAGED: &str = "chrust-sync-guasto.bin";
-/// Un pacchetto piu' grande non e' nostro.
-pub const MAX_SIZE: u64 = 64 * 1024 * 1024;
 const DAY: i64 = 86_400_000;
 const ATTEMPTS: u32 = 5;
 
@@ -34,7 +32,7 @@ pub type Result<T> = std::result::Result<T, TransportError>;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Blob {
     pub data: Vec<u8>,
-    /// Identifica questa versione del file (ETag o impronta).
+    /// Impronta del contenuto: identifica questa versione del file.
     pub tag: String,
 }
 
@@ -53,9 +51,17 @@ pub trait Transport {
     fn write(&mut self, name: &str, data: &[u8], expect: Expect<'_>) -> Result<()>;
     fn list(&mut self) -> Result<Vec<String>>;
     fn delete(&mut self, name: &str) -> Result<()>;
+    /// Altri file con lo stesso nome (Drive li permette, se due PC lo creano insieme):
+    /// (id, contenuto).
+    fn twins(&mut self, _name: &str) -> Result<Vec<(String, Vec<u8>)>> {
+        Ok(Vec::new())
+    }
+    fn delete_twin(&mut self, _name: &str, _id: &str) -> Result<()> {
+        Ok(())
+    }
 }
 
-/// Impronta del contenuto, per i posti che non hanno un ETag affidabile.
+/// Impronta del contenuto: Drive non offre scritture condizionate, si confronta questa.
 pub fn content_tag(data: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     let hex: String = Sha256::digest(data)
@@ -65,7 +71,7 @@ pub fn content_tag(data: &[u8]) -> String {
     format!("sha:{hex}")
 }
 
-/// Solo i nomi che Chrust usa: un server ostile non puo' farne leggere o cancellare altri.
+/// Solo i nomi che Chrust usa: un elenco manomesso non puo' farne leggere o cancellare altri.
 pub fn known_name(name: &str) -> bool {
     name == MAIN || name == DAMAGED || version_ms(name).is_some()
 }
@@ -125,7 +131,8 @@ fn look(data: &[u8], key: &SyncKey) -> Found {
 
 /// La versione piu' recente che si apre con la nostra chiave.
 fn newest_good(t: &mut dyn Transport, key: &SyncKey) -> Result<Option<Bundle>> {
-    for ms in versions(t)?.into_iter().take(12) {
+    // quelle illeggibili non contano: non devono nasconderne una buona piu' vecchia
+    for ms in versions(t)? {
         if let Some(blob) = t.read(&version_name(ms))?
             && let Ok(b) = open(&blob.data, key)
         {
@@ -174,13 +181,44 @@ pub struct Outcome {
     pub repaired: bool,
 }
 
-/// Cio' che merita una versione: senza cronologia e schede aperte, che cambiano di continuo.
+/// Cio' che merita una versione: senza cronologia e schede aperte, che cambiano di continuo e
+/// che, una volta cancellate, non devono restare nelle copie.
 pub fn lasting(b: &Bundle) -> Bundle {
     Bundle {
         history: Vec::new(),
         devices: Default::default(),
         ..b.clone()
     }
+}
+
+/// Applicare `merged` cambierebbe qualcosa di duraturo su questo PC? Conta il contenuto: non
+/// l'ordine, le date, ne' i campi che solo la 1.5.0 riempiva.
+///
+/// `shadow`: le voci ferme dall'ultimo allineamento non sono una novita', anche se qui sono
+/// scritte in modo diverso o non si possono applicare.
+pub fn worth_a_copy(before: &Bundle, merged: &Bundle, shadow: &Shadow) -> bool {
+    let content = |b: &Bundle| Bundle {
+        settings: None,
+        theme: None,
+        google_client: None,
+        userscripts: Default::default(),
+        wipes: Vec::new(),
+        ..lasting(&merge(b, &Bundle::default()))
+    };
+    let (mut now, mut after) = (content(before), content(merged));
+    if now.vault.is_none() {
+        // archivio bloccato: qui non si tocca
+        after.vault = None;
+    }
+    after.records.retain(|k, r| {
+        let here = now.records.get(k).and_then(|h| h.value.as_deref());
+        here != r.value.as_deref() && !shadow.settled(k, r, here)
+    });
+    if !after.records.is_empty() {
+        return true;
+    }
+    now.records.clear();
+    now != after
 }
 
 /// Legge, unisce, riscrive. Se nel frattempo un altro PC ha scritto, ricomincia da cio' che ha
@@ -192,6 +230,8 @@ pub fn exchange(
     device: &str,
     now: i64,
 ) -> std::result::Result<Outcome, SyncError> {
+    // cresce a ogni tentativo: cio' che si e' gia' letto non va perso se il file si rovina
+    let mut local = local.clone();
     for attempt in 0..ATTEMPTS {
         if attempt > 0 {
             std::thread::sleep(std::time::Duration::from_millis(150 << attempt));
@@ -205,8 +245,32 @@ pub fn exchange(
                 Found::Damaged => (newest_good(t, key)?, true),
             },
         };
-        let base = remote.unwrap_or_default();
-        let mut merged = merge(local, &base);
+        // `stored` e' cio' che c'e' nel file, `base` cio' a cui ci si unisce
+        let stored = remote.unwrap_or_default();
+        let mut base = stored.clone();
+        let mut joined = Vec::new();
+        if main.is_some() {
+            for (id, data) in t.twins(MAIN)? {
+                if let Found::Good(b) = look(&data, key) {
+                    base = merge(&base, &b);
+                    joined.push(id);
+                }
+            }
+        }
+        if main.is_some() && !damaged && stored.records.is_empty() {
+            // riscritto da un PC con la 1.5.0, che non conosce le voci e le perde: si riprendono
+            // dall'ultima versione, altrimenti varrebbero quelle di un nuovo arrivato
+            if let Some(v) = newest_good(t, key)? {
+                let kept = Bundle {
+                    records: v.records,
+                    wipes: v.wipes,
+                    ..Bundle::default()
+                };
+                base = merge(&base, &kept);
+            }
+        }
+        local = merge(&local, &base);
+        let mut merged = local.clone();
         merged.settle(now);
         // le stesse schede di prima non sono una novita'
         if let (Some(m), Some(r)) = (merged.devices.get_mut(device), base.devices.get(device))
@@ -216,7 +280,7 @@ pub fn exchange(
         {
             m.updated_at = r.updated_at;
         }
-        if main.is_some() && !damaged && merged == base {
+        if main.is_some() && !damaged && joined.is_empty() && merged == stored {
             return Ok(Outcome {
                 merged,
                 wrote: false,
@@ -225,9 +289,10 @@ pub fn exchange(
         }
         let data = seal(&merged, key)?;
         let stamp = now + i64::from(attempt);
-        let keep_version = main.is_none() || damaged || lasting(&merged) != lasting(&base);
+        let keep_version = main.is_none() || damaged || lasting(&merged) != lasting(&stored);
         if keep_version {
-            t.write(&version_name(stamp), &data, Expect::Any)?;
+            let version = seal(&lasting(&merged), key)?;
+            t.write(&version_name(stamp), &version, Expect::Any)?;
         }
         if damaged && let Some(b) = &main {
             let _ = t.write(DAMAGED, &b.data, Expect::Any);
@@ -236,13 +301,16 @@ pub fn exchange(
             .as_ref()
             .map_or(Expect::Absent, |b| Expect::Tag(b.tag.as_str()));
         let written = match t.write(MAIN, &data, expect) {
-            // rilettura: scopre i server che troncano o ignorano le scritture condizionate
+            // rilettura: scopre una scrittura troncata o un altro PC passato nel frattempo
             Ok(()) => t.read(MAIN)?.is_none_or(|b| b.data == data),
             Err(TransportError::Conflict) => false,
             Err(e) => return Err(e.into()),
         };
         if written {
-            if keep_version && let Ok(all) = versions(t) {
+            for id in &joined {
+                let _ = t.delete_twin(MAIN, id);
+            }
+            if let Ok(all) = versions(t) {
                 for ms in expired(&all, now) {
                     let _ = t.delete(&version_name(ms));
                 }
@@ -330,7 +398,7 @@ impl Bundle {
 pub(crate) mod tests {
     use super::*;
     use crate::{Bookmark, Record};
-    use std::collections::HashMap;
+    use std::collections::{BTreeMap, HashMap};
     use std::sync::LazyLock;
 
     /// Una chiave vera costa mezzo secondo: una per tutti i test.
@@ -344,6 +412,7 @@ pub(crate) mod tests {
         intruder: Option<Vec<u8>>,
         truncate_next: bool,
         main_writes: usize,
+        twins: Vec<(String, Vec<u8>)>,
     }
 
     impl Transport for Memory {
@@ -381,6 +450,14 @@ pub(crate) mod tests {
         }
         fn delete(&mut self, name: &str) -> Result<()> {
             self.files.remove(name);
+            Ok(())
+        }
+        fn twins(&mut self, name: &str) -> Result<Vec<(String, Vec<u8>)>> {
+            assert_eq!(name, MAIN);
+            Ok(self.twins.clone())
+        }
+        fn delete_twin(&mut self, _name: &str, id: &str) -> Result<()> {
+            self.twins.retain(|x| x.0 != id);
             Ok(())
         }
     }
@@ -477,6 +554,24 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn what_was_read_before_a_truncated_upload_is_kept() {
+        let mut t = Memory::default();
+        let mut theirs = with("uno", 1);
+        theirs.history.push(crate::Visit {
+            url: "https://visto.example/".into(),
+            title: String::new(),
+            visits: 1,
+            last_visit: 5,
+        });
+        exchange(&mut t, &KEY, &theirs, "pc1", 1000).unwrap();
+        t.truncate_next = true;
+        // le versioni non hanno la cronologia: era solo nel file che si e' troncato
+        let r = exchange(&mut t, &KEY, &with("due", 2), "pc2", 2000).unwrap();
+        assert_eq!(r.merged.history.len(), 1);
+        assert_eq!(open(&t.files[MAIN], &KEY).unwrap().history.len(), 1);
+    }
+
+    #[test]
     fn another_password_stops_without_touching_anything() {
         let mut t = Memory::default();
         let eco = KdfParams::for_profile("eco");
@@ -503,6 +598,124 @@ pub(crate) mod tests {
         assert_eq!(k.header, KEY.header);
         t.files.retain(|n, _| n == MAIN);
         assert!(join(&mut t, "frase", eco).is_err());
+    }
+
+    fn setting(value: &str, at: i64) -> Bundle {
+        Bundle {
+            records: [(
+                "set:x".to_string(),
+                Record {
+                    updated_at: at,
+                    value: Some(value.into()),
+                },
+            )]
+            .into(),
+            ..Bundle::default()
+        }
+    }
+
+    #[test]
+    fn a_pc_upgraded_later_does_not_undo_the_others_settings() {
+        let mut t = Memory::default();
+        // A ha gia' la versione nuova
+        exchange(&mut t, &KEY, &setting("di A", 100), "a", 1000).unwrap();
+        // B, ancora con la 1.5.0, riscrive il pacchetto senza le voci che non conosce
+        let mut old = open(&t.files[MAIN], &KEY).unwrap();
+        old.records.clear();
+        old.wipes.clear();
+        t.files.insert(MAIN.into(), seal(&old, &KEY).unwrap());
+        // B si aggiorna: e' un nuovo arrivato, con i suoi valori predefiniti
+        let b = exchange(&mut t, &KEY, &setting("predefinito", NEWCOMER), "b", 2000).unwrap();
+        assert_eq!(b.merged.records["set:x"].value.as_deref(), Some("di A"));
+        let a = exchange(&mut t, &KEY, &setting("di A", 100), "a", 3000).unwrap();
+        assert_eq!(a.merged.records["set:x"].value.as_deref(), Some("di A"));
+    }
+
+    #[test]
+    fn two_files_with_the_same_name_become_one_again() {
+        let mut t = Memory::default();
+        exchange(&mut t, &KEY, &with("uno", 1), "pc1", 1000).unwrap();
+        t.twins = vec![
+            ("b".into(), seal(&with("due", 2), &KEY).unwrap()),
+            ("rotto".into(), b"???".to_vec()),
+        ];
+        let r = exchange(&mut t, &KEY, &with("uno", 1), "pc1", 2000).unwrap();
+        assert_eq!(ids(&r.merged), ["due", "uno"]);
+        assert_eq!(ids(&open(&t.files[MAIN], &KEY).unwrap()), ["due", "uno"]);
+        // quello illeggibile resta: non e' stato unito, quindi non si elimina
+        assert_eq!(t.twins.len(), 1);
+        let r = exchange(&mut t, &KEY, &with("uno", 1), "pc1", 3000).unwrap();
+        assert!(!r.wrote);
+    }
+
+    #[test]
+    fn a_local_copy_is_made_only_when_something_lasting_changes() {
+        // ordine casuale come nel database, campi vecchi della 1.5.0 nel pacchetto
+        let mut here = merge(&with("a", 1), &with("b", 2));
+        here.bookmarks.reverse();
+        let mut shared = merge(&here, &Bundle::default());
+        shared.settings = Some(crate::Stamped {
+            updated_at: 1,
+            value: "tema".into(),
+        });
+        shared.records.get_mut("script:a.js").unwrap().updated_at = 99;
+        shared.vault = Some(Vec::new());
+        let none = Shadow::default();
+        assert!(!worth_a_copy(&here, &shared, &none));
+        assert!(worth_a_copy(&here, &merge(&shared, &with("c", 3)), &none));
+        // una voce che qui non si puo' applicare conta solo quando cambia
+        let mut odd = shared.clone();
+        let future = |v: &str| Record {
+            updated_at: 7,
+            value: Some(v.into()),
+        };
+        odd.records.insert("futura:1".into(), future("?"));
+        assert!(worth_a_copy(&here, &odd, &none));
+        let local = |b: &Bundle| -> BTreeMap<String, String> {
+            let live = |(k, r): (&String, &Record)| Some((k.clone(), r.value.clone()?));
+            b.records.iter().filter_map(live).collect()
+        };
+        let seen = Shadow::aligned(&odd.records, &local(&here));
+        assert!(!worth_a_copy(&here, &odd, &seen));
+        odd.records.insert("futura:1".into(), future("!"));
+        assert!(worth_a_copy(&here, &odd, &seen));
+        // scritta in modo diverso qui e altrove, ma gia' allineata: non e' una novita'
+        shared.records.get_mut("script:a.js").unwrap().value = Some("altro".into());
+        assert!(worth_a_copy(&here, &shared, &none));
+        let seen = Shadow::aligned(&shared.records, &local(&here));
+        assert!(!worth_a_copy(&here, &shared, &seen));
+        // qui e' cambiata dopo: la versione condivisa la sostituirebbe
+        here.records.get_mut("script:a.js").unwrap().value = Some("mia".into());
+        assert!(worth_a_copy(&here, &shared, &seen));
+    }
+
+    #[test]
+    fn unreadable_versions_do_not_hide_a_good_one() {
+        let mut t = Memory::default();
+        exchange(&mut t, &KEY, &with("uno", 1), "pc1", 1000).unwrap();
+        for i in 0..30 {
+            t.files.insert(version_name(5000 + i), Vec::new());
+        }
+        t.files.insert(MAIN.into(), b"rotto".to_vec());
+        let r = exchange(&mut t, &KEY, &Bundle::default(), "pc2", 9000).unwrap();
+        assert_eq!(ids(&r.merged), ["uno"]);
+    }
+
+    #[test]
+    fn versions_hold_no_history_and_no_open_tabs() {
+        let mut t = Memory::default();
+        let mut b = with("uno", 1);
+        b.history.push(crate::Visit {
+            url: "https://privato.example/".into(),
+            title: String::new(),
+            visits: 1,
+            last_visit: 5,
+        });
+        exchange(&mut t, &KEY, &b, "pc1", 1000).unwrap();
+        let version = open(&t.files[&version_name(1000)], &KEY).unwrap();
+        assert!(version.history.is_empty() && version.devices.is_empty());
+        assert_eq!(ids(&version), ["uno"]);
+        assert_eq!(open(&t.files[MAIN], &KEY).unwrap().history.len(), 1);
     }
 
     #[test]

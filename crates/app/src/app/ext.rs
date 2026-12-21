@@ -981,7 +981,6 @@ impl BrowserApp {
             "timeline" => st.timeline = flag,
             "predictor" => st.predictor = flag,
             "rules" => self.rules_command("rule_enabled", value),
-            "assistant" => self.assistant_command("ai_enabled", value),
             "extensions" => self.extensions_command("ext_enabled", value),
             "keep_sessions" => {
                 st.keep_sessions = flag;

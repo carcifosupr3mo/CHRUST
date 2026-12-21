@@ -1,11 +1,10 @@
 //! Account Google su un thread dedicato: OAuth, polling di Gmail e Calendar, Drive, Tasks, sync.
 
-use cloud_sync::folder::Folder;
+use cloud_sync::copies::Copies;
 use cloud_sync::transport::{
-    Blob, Expect, Transport, TransportError, content_tag, exchange, join, lasting, version_name,
-    versions,
+    Blob, Expect, MAIN, Transport, TransportError, content_tag, exchange, join, lasting,
+    version_ms, version_name, versions, worth_a_copy,
 };
-use cloud_sync::webdav::WebDav;
 use cloud_sync::{Bundle, DeviceTabs, SyncKey, Wipe};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use google_hub::calendar::Event as CalEvent;
@@ -28,47 +27,6 @@ const MINIMIZED_INTERVAL: Duration = Duration::from_secs(900);
 const CONSENT_TIMEOUT: Duration = Duration::from_secs(300);
 const NOTE_FILE: &str = "chrust-note.md";
 const HISTORY_DAYS_MS: i64 = 90 * 86_400_000;
-
-/// Dove sta il pacchetto cifrato.
-#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
-pub enum Place {
-    #[default]
-    Drive,
-    Folder(String),
-    WebDav {
-        url: String,
-        user: String,
-        password: String,
-        /// Reti in cui e' stata attivata (vuoto con https): in http la password del server non
-        /// parte verso una rete sconosciuta che usa gli stessi indirizzi.
-        #[serde(default)]
-        networks: Vec<String>,
-    },
-}
-
-impl Place {
-    fn plain_http(&self) -> bool {
-        matches!(self, Place::WebDav { url, .. } if !url.trim().to_ascii_lowercase().starts_with("https:"))
-    }
-
-    /// La rete attuale e' una di quelle di allora.
-    fn at_home(&self, now: impl FnOnce() -> Vec<String>) -> bool {
-        match self {
-            Place::WebDav { networks, .. } if self.plain_http() && !networks.is_empty() => {
-                now().iter().any(|n| networks.contains(n))
-            }
-            _ => true,
-        }
-    }
-
-    fn label(&self) -> String {
-        match self {
-            Place::Drive => "Google Drive".into(),
-            Place::Folder(p) => format!("Cartella {p}"),
-            Place::WebDav { url, .. } => format!("Server {url}"),
-        }
-    }
-}
 
 /// Parti del bundle che solo il thread UI puo leggere.
 pub struct LocalExtra {
@@ -108,7 +66,6 @@ pub enum Cmd {
     },
     NoteSave(String),
     SyncEnable {
-        place: Place,
         master: String,
     },
     SyncDisable,
@@ -159,12 +116,17 @@ pub enum Event {
     SyncState {
         enabled: bool,
         status: String,
-        place: String,
+        /// Indirizzo dell'account Google che conserva i dati.
+        account: String,
     },
     /// Una sincronizzazione e' finita, riuscita o no.
     SyncDone,
-    /// (data, su questo PC), dalla piu' recente.
-    SyncVersions(Vec<(i64, bool)>),
+    SyncVersions {
+        /// (data, su questo PC), dalla piu' recente.
+        list: Vec<(i64, bool)>,
+        /// Perche' quelle su Drive non si sono potute leggere.
+        error: Option<String>,
+    },
     Synced {
         merged: Box<Bundle>,
         device_id: String,
@@ -508,26 +470,29 @@ impl Worker {
                 self.load_tasks(&ws);
             }
             Cmd::NoteSave(text) => self.save_note(&ws, text),
-            Cmd::SyncEnable { place, master } => self.enable_sync(&ws, place, &master),
+            Cmd::SyncEnable { master } => self.enable_sync(&ws, &master),
             Cmd::SyncDisable => {
-                for f in ["sync.key", "sync.place", "sync_state.json"] {
+                for f in ["sync.key", "sync_state.json"] {
                     let _ = std::fs::remove_file(self.root.join(f));
                 }
                 self.kv_set(SYNC_ON, "0");
+                self.kv_set(SYNC_WS, "");
                 self.kv_set(WIPES, "[]");
                 self.sync_state(false, "");
             }
             Cmd::Sync(extra) => {
+                let ws = self.sync_ws();
                 let status = self.run_sync(&ws, *extra, None);
                 self.emit(Event::SyncDone);
                 self.sync_state(self.sync_on(), &status);
             }
-            Cmd::SyncVersions => self.list_versions(&ws),
+            Cmd::SyncVersions => self.list_versions(),
             Cmd::SyncRestore { ms, here, extra } => {
+                let ws = self.sync_ws();
                 let status = self.run_sync(&ws, *extra, Some((ms, here)));
                 self.emit(Event::SyncDone);
                 self.sync_state(self.sync_on(), &status);
-                self.list_versions(&ws);
+                self.list_versions();
             }
         }
     }
@@ -862,83 +827,60 @@ impl Worker {
         self.emit(Event::SyncState {
             enabled,
             status: status.into(),
-            place: if enabled {
-                self.place().label()
-            } else {
-                String::new()
-            },
+            account: self
+                .kv_get(SYNC_WS)
+                .and_then(|ws| self.kv_get(&format!("google.{ws}.email")))
+                .unwrap_or_default(),
         });
     }
 
-    /// Posto scelto; prima della 1.6 era sempre Drive.
-    fn place(&self) -> Place {
-        std::fs::read(self.root.join("sync.place"))
-            .ok()
-            .and_then(|b| vault::dpapi::unprotect(&b).ok())
-            .and_then(|p| serde_json::from_slice(&p).ok())
-            .unwrap_or_default()
-    }
-
-    /// Contiene la password del server: cifrato con DPAPI come la chiave.
-    fn store_place(&self, place: &Place) -> Result<(), String> {
-        let plain = serde_json::to_vec(place).map_err(|e| e.to_string())?;
-        let blob = vault::dpapi::protect(&plain).map_err(|e| e.to_string())?;
-        common::fsutil::write_atomic(&self.root.join("sync.place"), &blob)
-            .map_err(|e| e.to_string())
-    }
-
-    fn transport<'a>(
-        &'a mut self,
-        ws: &'a str,
-        place: &Place,
-    ) -> Result<Box<dyn Transport + 'a>, TransportError> {
-        Ok(match place {
-            Place::Drive => Box::new(DriveFiles {
-                worker: self,
-                ws,
-                ids: HashMap::new(),
-            }),
-            Place::Folder(p) => Box::new(Folder::new(p)?),
-            Place::WebDav {
-                url,
-                user,
-                password,
-                ..
-            } => {
-                if !place.at_home(crate::network::connected) {
-                    return Err(TransportError::Unreachable(
-                        "non sei nella rete del server: riprovo quando torni".into(),
-                    ));
-                }
-                Box::new(WebDav::new(url, user, password)?)
-            }
-        })
-    }
-
-    fn enable_sync(&mut self, ws: &str, mut place: Place, master: &str) {
-        if place.plain_http()
-            && let Place::WebDav { networks, .. } = &mut place
-        {
-            *networks = crate::network::connected();
+    /// Workspace il cui account Google conserva i dati. Ogni workspace puo' avere un account suo:
+    /// si usa sempre quello con cui la sincronizzazione e' stata attivata, qualunque sia quello
+    /// aperto. Chi l'ha attivata con la 1.5.0 non l'aveva annotato: si cerca dove sta il file.
+    fn sync_ws(&mut self) -> String {
+        if let Some(ws) = self.kv_get(SYNC_WS) {
+            return ws;
         }
-        let key = (|| {
-            match &place {
-                Place::Drive => {}
-                Place::Folder(p) => Folder::new(p)?.create()?,
-                Place::WebDav {
-                    url,
-                    user,
-                    password,
-                    ..
-                } => WebDav::new(url, user, password)?.create()?,
+        let active = self.active.clone();
+        let keys = self
+            .storage
+            .query(|db| db.kv_keys("google.").unwrap_or_default())
+            .unwrap_or_default();
+        let others = keys
+            .iter()
+            .filter_map(|k| k.strip_prefix("google.")?.strip_suffix(".refresh"))
+            .filter(|ws| *ws != active)
+            .map(str::to_string);
+        let mut sure = true;
+        for ws in std::iter::once(active.clone()).chain(others) {
+            match self.drive_files(&ws).ids(MAIN) {
+                Ok(ids) if ids.is_empty() => {}
+                Ok(_) => {
+                    self.kv_set(SYNC_WS, &ws);
+                    return ws;
+                }
+                // senza rete non si decide: si riprova la prossima volta
+                Err(_) => sure = false,
             }
-            let mut t = self.transport(ws, &place)?;
-            join(t.as_mut(), master, Self::sync_params())
-        })();
-        let done = match key {
-            Ok(k) => self
-                .store_place(&place)
-                .and_then(|()| self.store_sync_key(&k)),
+        }
+        if sure {
+            self.kv_set(SYNC_WS, &active);
+        }
+        active
+    }
+
+    /// Il pacchetto cifrato sta nella cartella applicativa nascosta di Drive.
+    fn drive_files<'a>(&'a mut self, ws: &'a str) -> DriveFiles<'a> {
+        DriveFiles {
+            worker: self,
+            ws,
+            ids: HashMap::new(),
+        }
+    }
+
+    fn enable_sync(&mut self, ws: &str, master: &str) {
+        let done = match join(&mut self.drive_files(ws), master, Self::sync_params()) {
+            Ok(k) => self.store_sync_key(&k),
             Err(cloud_sync::SyncError::Undecryptable) => {
                 Err("Password diversa da quella usata sugli altri PC".into())
             }
@@ -947,6 +889,7 @@ impl Worker {
         match done {
             Ok(()) => {
                 self.kv_set(SYNC_ON, "1");
+                self.kv_set(SYNC_WS, ws);
                 self.sync_state(true, "attiva");
             }
             Err(e) => self.sync_state(false, &e),
@@ -1014,34 +957,27 @@ impl Worker {
     }
 
     /// Copie di questo PC, fatte prima di applicare cio' che arriva dagli altri.
-    fn copies(&self) -> Result<Folder, TransportError> {
-        let dir = self.root.join("backup").join("sync");
-        let f = Folder::new(&dir.to_string_lossy())?;
-        f.create()?;
-        Ok(f)
+    fn copies(&self) -> Result<Copies, TransportError> {
+        Copies::open(&self.root.join("backup").join("sync"))
     }
 
-    fn list_versions(&mut self, ws: &str) {
-        if !self.sync_on() {
-            return self.emit(Event::SyncVersions(Vec::new()));
+    fn list_versions(&mut self) {
+        let mut list = Vec::new();
+        let mut error = None;
+        if self.sync_on() {
+            let here = self
+                .copies()
+                .and_then(|mut f| versions(&mut f))
+                .unwrap_or_default();
+            list.extend(here.into_iter().map(|ms| (ms, true)));
+            let ws = self.sync_ws();
+            match versions(&mut self.drive_files(&ws)) {
+                Ok(v) => list.extend(v.into_iter().map(|ms| (ms, false))),
+                Err(e) => error = Some(e.to_string()),
+            }
+            list.sort_unstable_by(|a, b| b.cmp(a));
         }
-        let mut all: Vec<(i64, bool)> = self
-            .copies()
-            .and_then(|mut f| versions(&mut f))
-            .unwrap_or_default()
-            .into_iter()
-            .map(|ms| (ms, true))
-            .collect();
-        let place = self.place();
-        let there = self
-            .transport(ws, &place)
-            .and_then(|mut t| versions(t.as_mut()));
-        match there {
-            Ok(v) => all.extend(v.into_iter().map(|ms| (ms, false))),
-            Err(e) => tracing::warn!("versioni della sincronizzazione: {e}"),
-        }
-        all.sort_unstable_by(|a, b| b.cmp(a));
-        self.emit(Event::SyncVersions(all));
+        self.emit(Event::SyncVersions { list, error });
     }
 
     /// Restituisce lo stato da mostrare.
@@ -1052,7 +988,6 @@ impl Worker {
         self.sync_state(true, "sincronizzazione in corso");
         let mut local = self.local_bundle(extra);
         let before = local.clone();
-        let place = self.place();
         let device = self.device_id.clone();
         let result = (|| {
             if let Some((ms, here)) = restore {
@@ -1060,14 +995,13 @@ impl Worker {
                 let blob = if here {
                     self.copies()?.read(&name)?
                 } else {
-                    self.transport(ws, &place)?.read(&name)?
+                    self.drive_files(ws).read(&name)?
                 };
                 let blob = blob
                     .ok_or_else(|| TransportError::Other("quella versione non c'e' piu'".into()))?;
                 local.bring_back(&cloud_sync::open(&blob.data, &key)?, now_ms());
             }
-            let mut t = self.transport(ws, &place)?;
-            exchange(t.as_mut(), &key, &local, &device, now_ms())
+            exchange(&mut self.drive_files(ws), &key, &local, &device, now_ms())
         })();
         let out = match result {
             Ok(o) => o,
@@ -1099,25 +1033,15 @@ impl Worker {
         merged: &Bundle,
         key: &SyncKey,
     ) -> Result<(), cloud_sync::SyncError> {
-        let mut after = lasting(merged);
-        if before.vault.is_none() {
-            after.vault = None;
-        }
-        // date a parte: conta il contenuto
-        let mut now = lasting(before);
-        for (k, r) in &mut now.records {
-            if let Some(m) = after.records.get(k) {
-                r.updated_at = m.updated_at;
-            }
-        }
-        if after == now {
+        let shadow = crate::app::sync::load_shadow(&self.root);
+        if !worth_a_copy(before, merged, &shadow) {
             return Ok(());
         }
         let mut f = self.copies()?;
         let ms = now_ms();
         f.write(
             &version_name(ms),
-            &cloud_sync::seal(before, key)?,
+            &cloud_sync::seal(&lasting(before), key)?,
             Expect::Any,
         )?;
         for old in cloud_sync::transport::expired(&versions(&mut f)?, ms) {
@@ -1140,16 +1064,7 @@ impl Worker {
                 deleted: b.deleted,
             })
             .collect();
-        let visits: Vec<ImportedVisit> = merged
-            .history
-            .iter()
-            .map(|v| ImportedVisit {
-                url: v.url.clone(),
-                title: v.title.clone(),
-                visits: v.visits,
-                last_visit_ms: v.last_visit,
-            })
-            .collect();
+        let mut visits = merged.history.clone();
         let perms = merged.permissions.clone();
         let wipes = merged.wipes.clone();
         // solo le cancellazioni nuove per questo PC: una cronologia importata dopo resta
@@ -1158,13 +1073,31 @@ impl Worker {
             .filter(|w| !known.contains(w))
             .cloned()
             .collect();
+        let known_here = known.to_vec();
         let _ = self.storage.query(move |db| {
             for w in &news {
                 apply_wipe(db, w);
             }
-            if let Ok(t) = serde_json::to_string(&wipes) {
+            // cio' che l'utente ha cancellato mentre la sincronizzazione era in corso: chi l'ha
+            // unito non lo sapeva
+            let late: Vec<Wipe> = read_wipes(db)
+                .into_iter()
+                .filter(|w| !wipes.contains(w) && !known_here.contains(w))
+                .collect();
+            visits.retain(|v| !late.iter().any(|w| w.covers(v)));
+            let all: Vec<&Wipe> = wipes.iter().chain(&late).collect();
+            if let Ok(t) = serde_json::to_string(&all) {
                 let _ = db.kv_set(WIPES, &t);
             }
+            let visits: Vec<ImportedVisit> = visits
+                .into_iter()
+                .map(|v| ImportedVisit {
+                    url: v.url,
+                    title: v.title,
+                    visits: v.visits,
+                    last_visit_ms: v.last_visit,
+                })
+                .collect();
             for b in &bookmarks {
                 let _ = db.bookmark_upsert_if_newer(b);
             }
@@ -1177,6 +1110,8 @@ impl Worker {
 }
 
 const SYNC_ON: &str = "sync.on";
+/// Workspace il cui account Google conserva i dati.
+const SYNC_WS: &str = "sync.ws";
 const WIPES: &str = "sync.wipes";
 
 fn read_wipes(db: &storage::Db) -> Vec<Wipe> {
@@ -1223,7 +1158,9 @@ fn apply_wipe(db: &mut storage::Db, w: &Wipe) {
 struct DriveFiles<'a> {
     worker: &'a mut Worker,
     ws: &'a str,
-    ids: HashMap<String, String>,
+    /// Nome -> id, dal file piu' vecchio: con due file dello stesso nome tutti i PC scelgono il
+    /// primo.
+    ids: HashMap<String, Vec<String>>,
 }
 
 impl DriveFiles<'_> {
@@ -1239,54 +1176,101 @@ impl DriveFiles<'_> {
         })
     }
 
-    fn id(&mut self, name: &str) -> Result<Option<String>, TransportError> {
-        if let Some(id) = self.ids.get(name) {
-            return Ok(Some(id.clone()));
+    fn ids(&mut self, name: &str) -> Result<Vec<String>, TransportError> {
+        if let Some(ids) = self.ids.get(name) {
+            return Ok(ids.clone());
         }
-        let id = self.call(|api| drive::appdata_find(api, name))?;
-        if let Some(id) = &id {
-            self.ids.insert(name.into(), id.clone());
+        let ids: Vec<String> = self
+            .call(|api| drive::appdata_files(api, Some(name)))?
+            .into_iter()
+            .map(|f| f.id)
+            .collect();
+        if !ids.is_empty() {
+            self.ids.insert(name.into(), ids.clone());
         }
-        Ok(id)
+        Ok(ids)
+    }
+
+    /// `None` se il file non c'e' piu' (un altro PC lo ha appena eliminato).
+    fn content(&mut self, id: &str) -> Result<Option<Vec<u8>>, TransportError> {
+        self.call(|api| match drive::appdata_read(api, id) {
+            Ok(d) => Ok(Some(d)),
+            Err(GoogleError::Http { status: 404, .. }) => Ok(None),
+            Err(e) => Err(e),
+        })
     }
 }
 
 impl Transport for DriveFiles<'_> {
     fn read(&mut self, name: &str) -> Result<Option<Blob>, TransportError> {
-        let Some(id) = self.id(name)? else {
-            return Ok(None);
-        };
-        let data = self.call(|api| drive::appdata_read(api, &id))?;
-        Ok(Some(Blob {
-            tag: content_tag(&data),
-            data,
-        }))
+        for _ in 0..2 {
+            let Some(id) = self.ids(name)?.first().cloned() else {
+                return Ok(None);
+            };
+            if let Some(data) = self.content(&id)? {
+                return Ok(Some(Blob {
+                    tag: content_tag(&data),
+                    data,
+                }));
+            }
+            self.ids.remove(name);
+        }
+        Ok(None)
     }
 
     fn write(&mut self, name: &str, data: &[u8], expect: Expect<'_>) -> Result<(), TransportError> {
         let ok = match expect {
             Expect::Any => true,
-            Expect::Absent => self.id(name)?.is_none(),
+            Expect::Absent => self.ids(name)?.is_empty(),
             Expect::Tag(t) => self.read(name)?.is_some_and(|b| b.tag == t),
         };
         if !ok {
             return Err(TransportError::Conflict);
         }
-        let id = self.id(name)?;
-        self.call(|api| drive::appdata_write(api, name, id.as_deref(), data.to_vec()))
-            .map(|_| ())
+        let id = self.ids(name)?.first().cloned();
+        self.call(|api| drive::appdata_write(api, name, id.as_deref(), data.to_vec()))?;
+        if id.is_none() {
+            // appena creato: un altro PC potrebbe averlo fatto nello stesso momento
+            self.ids.remove(name);
+        }
+        Ok(())
     }
 
     fn list(&mut self) -> Result<Vec<String>, TransportError> {
-        let files = self.call(drive::appdata_list)?;
-        self.ids = files.into_iter().map(|(id, name)| (name, id)).collect();
+        let files = self.call(|api| drive::appdata_files(api, None))?;
+        self.ids.clear();
+        // una versione vuota e' una scrittura interrotta, non una versione
+        for f in files
+            .into_iter()
+            .filter(|f| !(f.empty && version_ms(&f.name).is_some()))
+        {
+            self.ids.entry(f.name).or_default().push(f.id);
+        }
         Ok(self.ids.keys().cloned().collect())
     }
 
     fn delete(&mut self, name: &str) -> Result<(), TransportError> {
-        if let Some(id) = self.id(name)? {
+        for id in self.ids(name)? {
             self.call(|api| drive::appdata_delete(api, &id))?;
-            self.ids.remove(name);
+        }
+        self.ids.remove(name);
+        Ok(())
+    }
+
+    fn twins(&mut self, name: &str) -> Result<Vec<(String, Vec<u8>)>, TransportError> {
+        let mut out = Vec::new();
+        for id in self.ids(name)?.into_iter().skip(1) {
+            if let Some(data) = self.content(&id)? {
+                out.push((id, data));
+            }
+        }
+        Ok(out)
+    }
+
+    fn delete_twin(&mut self, name: &str, id: &str) -> Result<(), TransportError> {
+        self.call(|api| drive::appdata_delete(api, id))?;
+        if let Some(ids) = self.ids.get_mut(name) {
+            ids.retain(|x| x != id);
         }
         Ok(())
     }
@@ -1298,26 +1282,4 @@ fn zeroize_box(key: [u8; 32]) -> vault::container::KeyBytes {
 
 pub fn tz_offset_minutes() -> i32 {
     crate::library::tz_offset_minutes()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::Place;
-
-    #[test]
-    fn plain_http_only_in_the_network_where_it_was_enabled() {
-        let dav = |url: &str, nets: &[&str]| Place::WebDav {
-            url: url.into(),
-            user: "io".into(),
-            password: "x".into(),
-            networks: nets.iter().map(|n| (*n).to_string()).collect(),
-        };
-        let cafe = || vec!["bar".to_string()];
-        assert!(!dav("http://nas/x", &["casa"]).at_home(cafe));
-        assert!(!dav("http://nas/x", &["casa"]).at_home(Vec::new));
-        assert!(dav("http://nas/x", &["casa", "bar"]).at_home(cafe));
-        assert!(dav("https://nas.example.com/x", &["casa"]).at_home(cafe));
-        assert!(Place::Drive.at_home(cafe));
-        assert!(!format!("{:?}", crate::network::connected()).contains("password"));
-    }
 }

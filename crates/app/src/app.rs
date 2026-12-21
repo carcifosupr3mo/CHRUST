@@ -15,7 +15,6 @@ use ui::model::{Model, NEWTAB_URL, TabState};
 use ui::monitor::{ResRow, ResourceInfo};
 use ui::{Shell, ShellOutput};
 
-mod assistant;
 mod automation;
 mod background;
 mod center;
@@ -185,7 +184,6 @@ pub struct BrowserApp {
     center: center::CenterState,
     pub(crate) auto: automation::Automation,
     pub(crate) predict: predictor::Predictor,
-    pub(crate) assistant: assistant::Assistant,
     pub(crate) sync: sync::SyncState,
     pub(crate) exts: extensions::Extensions,
     /// Scheda su cui e' aperto il menu immagine.
@@ -399,7 +397,6 @@ impl BrowserApp {
             center: Default::default(),
             auto: Default::default(),
             predict: Default::default(),
-            assistant: Default::default(),
             sync: Default::default(),
             exts: Default::default(),
             image_tab: 0,
@@ -925,9 +922,6 @@ impl BrowserApp {
                 }
                 EngineEvent::Eval { tab, tag, json } if tag == tools::TAG_MEMORY => {
                     self.memory_page(tab, &json);
-                }
-                EngineEvent::Eval { tab, tag, json } if tag == tools::TAG_ASSISTANT => {
-                    self.assistant_text(tab, &json);
                 }
                 EngineEvent::Eval { tab, tag, json } => {
                     self.res.evals.push((tab, tag, json));
@@ -1968,12 +1962,7 @@ impl BrowserApp {
             Action::SuggestFetch(q) => self.suggest_fetch(q),
             Action::OpenAppearance => self.shell.theme_editor_open = true,
             Action::OpenFolder(kind) => self.open_folder(&kind),
-            Action::GoogleToggleSidebar => {
-                self.shell.sidebar_open = !self.shell.sidebar_open;
-                if self.shell.sidebar_open {
-                    self.assistant_opened();
-                }
-            }
+            Action::GoogleToggleSidebar => self.shell.sidebar_open = !self.shell.sidebar_open,
             Action::GoogleConnect {
                 client_id,
                 client_secret,
@@ -1996,10 +1985,7 @@ impl BrowserApp {
                 .cloud
                 .send(crate::cloud::Cmd::TaskDelete { list, task }),
             Action::NoteSave(text) => self.cloud.send(crate::cloud::Cmd::NoteSave(text)),
-            Action::SyncEnable(master) => self.cloud.send(crate::cloud::Cmd::SyncEnable {
-                place: crate::cloud::Place::Drive,
-                master,
-            }),
+            Action::SyncEnable(master) => self.cloud.send(crate::cloud::Cmd::SyncEnable { master }),
             Action::SyncNow => self.sync_now(),
             Action::SyncDisable => self.cloud.send(crate::cloud::Cmd::SyncDisable),
             Action::VaultSavePending => {
@@ -2213,21 +2199,22 @@ impl BrowserApp {
                 Event::SyncState {
                     enabled,
                     status,
-                    place,
+                    account,
                 } => {
+                    self.sync.account = account;
                     let started = enabled && !self.sync_enabled;
                     self.sync_enabled = enabled;
                     g.sync_enabled = enabled;
                     g.sync_status = status;
-                    self.sync.place = place;
                     if started {
                         self.sync_now();
                     }
                     self.tool_changed(ui::model::Tool::Sync);
                 }
                 Event::SyncDone => self.sync_done(),
-                Event::SyncVersions(v) => {
-                    self.sync.versions = v;
+                Event::SyncVersions { list, error } => {
+                    self.sync.versions = list;
+                    self.sync.versions_error = error;
                     self.tool_changed(ui::model::Tool::Sync);
                 }
                 Event::Synced { merged, device_id } => self.apply_synced(&merged, &device_id),
@@ -2939,11 +2926,6 @@ impl eframe::App for BrowserApp {
         self.predictor_tick(&ctx);
         if self.exts.seen_tab.replace(self.model.active) != Some(self.model.active) {
             self.extensions_changed();
-        }
-        if self.shell.sidebar_open
-            && self.assistant.seen_tab.replace(self.model.active) != Some(self.model.active)
-        {
-            self.tool_changed(ui::model::Tool::Assistant);
         }
         let actions = out.actions.clone();
         self.last_output = out;

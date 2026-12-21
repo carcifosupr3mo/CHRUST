@@ -145,14 +145,6 @@ impl Memory {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
-    /// Testo intero di una pagina (per l'assistente locale).
-    pub fn text(&self, id: i64) -> Result<Option<String>> {
-        Ok(self
-            .conn
-            .query_row("SELECT text FROM pages WHERE id = ?1", [id], |r| r.get(0))
-            .optional()?)
-    }
-
     pub fn stats(&self) -> Result<MemoryStats> {
         Ok(self.conn.query_row(
             "SELECT COUNT(*), COALESCE(SUM(size), 0) FROM pages",

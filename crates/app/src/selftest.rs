@@ -67,6 +67,11 @@ impl SelfTest {
             .join("target")
             .join("selftest");
         let _ = std::fs::create_dir_all(&shots);
+        let mock = if phase >= 5 || group.is_some() {
+            mock_google()
+        } else {
+            None
+        };
         Self {
             phase,
             group,
@@ -80,7 +85,7 @@ impl SelfTest {
             settle: 0,
             checks: Vec::new(),
             fixtures,
-            mock: if phase >= 5 { mock_google() } else { None },
+            mock,
             shots,
             report,
             process_start,
@@ -1560,7 +1565,7 @@ fn mock_google() -> Option<google_hub::mock::MockServer> {
         r#"{"items":[{"id":"a","title":"Uno","status":"needsAction"}]}"#,
     );
     m.respond("GET", "/drive/files", 200, r#"{"files":[]}"#);
-    m.respond("POST", "/drive/files", 200, r#"{"id":"F1"}"#);
+    m.respond("POST", "/upload/files", 200, r#"{"id":"F1"}"#);
     m.respond("PATCH", "/upload/files/F1", 200, r#"{"id":"F1"}"#);
     m.respond("POST", "/revoke", 200, "{}");
     Some(m)
@@ -1662,7 +1667,7 @@ fn drive_phase5(t: &mut SelfTest, app: &mut BrowserApp) {
             let reqs = t.mock.as_ref().map(|m| m.requests()).unwrap_or_default();
             let uploaded = reqs
                 .iter()
-                .any(|r| r.method == "PATCH" && r.path == "/upload/files/F1");
+                .any(|r| r.method == "POST" && r.path == "/upload/files");
             let plain = reqs.iter().any(|r| r.body.contains("test@example.test"));
             t.check("sync_bundle_uploaded", uploaded, "");
             t.check("sync_bundle_not_plaintext", uploaded && !plain, "");

@@ -73,7 +73,6 @@ pub fn tool_glyph(t: crate::model::Tool) -> Glyph {
         Tool::Timeline => Glyph::History,
         Tool::Memory => Glyph::Book,
         Tool::Rules => Glyph::Bolt,
-        Tool::Assistant => Glyph::Sparkle,
         Tool::Sync => Glyph::Sync,
         Tool::Extensions => Glyph::Puzzle,
     }

@@ -72,7 +72,6 @@ pub const SWITCHES: &[(&str, &str)] = &[
     ("vault_save_prompt", "Proponi di salvare le password"),
     ("timeline", "Registra le istantanee"),
     ("rules", "Regole automatiche attive"),
-    ("assistant", "Assistente locale"),
     ("extensions", "Consenti le estensioni"),
     ("predictor", "Prepara le schede probabili"),
 ];
@@ -1585,9 +1584,9 @@ impl SettingsState {
                 ui,
                 c,
                 "Sincronizzazione cifrata",
-                Some("Su Google Drive, in una cartella o sul tuo server: chi conserva i dati non puo' leggerli"),
+                Some("Su Google Drive: Google conserva i dati ma non puo' leggerli"),
             );
-            if widgets::secondary_button(ui, c, "Cartella, NAS e versioni precedenti").clicked() {
+            if widgets::secondary_button(ui, c, "Cosa si sincronizza e versioni precedenti").clicked() {
                 actions.push(Action::OpenPage(crate::model::Tool::Sync.page()));
             }
             ui.add_space(6.0);
@@ -1608,7 +1607,7 @@ impl SettingsState {
                 );
             } else {
                 ui.label(
-                    RichText::new("Oppure su Google Drive: password di sincronizzazione")
+                    RichText::new("Password di sincronizzazione")
                         .size(12.0)
                         .color(c.text_dim),
                 );
