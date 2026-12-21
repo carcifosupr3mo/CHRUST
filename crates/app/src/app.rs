@@ -15,6 +15,7 @@ use ui::model::{Model, NEWTAB_URL, TabState};
 use ui::monitor::{ResRow, ResourceInfo};
 use ui::{Shell, ShellOutput};
 
+mod automation;
 mod background;
 mod center;
 mod ext;
@@ -178,6 +179,7 @@ pub struct BrowserApp {
     pub(crate) timeline: timeline::TimelineState,
     pub(crate) recall: recall::Recall,
     center: center::CenterState,
+    pub(crate) auto: automation::Automation,
 }
 
 /// Funzionamento regolare dopo il quale un avvio e' considerato riuscito.
@@ -374,6 +376,7 @@ impl BrowserApp {
             timeline: Default::default(),
             recall: Default::default(),
             center: Default::default(),
+            auto: Default::default(),
         };
         app.init_background();
         app.shell.onboarding.open =
@@ -391,6 +394,7 @@ impl BrowserApp {
             app.shell.notice = Some(format!("settings.toml non valido (uso i default): {e}"));
         }
         app.apply_shortcuts();
+        app.load_rules();
         app.apply_resource_settings();
         crate::library::set_auto_lock_minutes(app.feat.settings.vault_lock_minutes);
         if app.test.is_none() && !secondary {
@@ -823,10 +827,12 @@ impl BrowserApp {
                         if !crate::snapshot::same_page(&t.url, &url) {
                             t.scroll = (0.0, 0.0);
                         }
-                        t.url = url;
+                        t.url.clone_from(&url);
                         self.session_dirty = true;
+                        self.site_opened(tab, &url);
                     }
                 }
+                EngineEvent::Reroute { tab, url } => self.reroute(tab, &url),
                 EngineEvent::Title { tab, title } => {
                     if let Some(t) = self.model.tab_mut(tab) {
                         if !t.is_temporary() {
@@ -1032,7 +1038,11 @@ impl BrowserApp {
                 EngineEvent::DownloadSaveAs { id, url, path, .. } => {
                     self.save_download_as(id, url, &path);
                 }
-                EngineEvent::DownloadFinished { url, path, success } => {
+                EngineEvent::DownloadFinished {
+                    url,
+                    mut path,
+                    success,
+                } => {
                     // fine di un download gia' annullato dall'utente: gia' registrato
                     if !success && let Some(n) = self.dl_suppress.get_mut(&url) {
                         *n -= 1;
@@ -1042,6 +1052,14 @@ impl BrowserApp {
                         continue;
                     }
                     let reason = self.engine.take_download_reason(&url);
+                    if success
+                        && let Some(old) = &path
+                        && let Some(new) = self.download_rules(old)
+                    {
+                        self.lib
+                            .download_moved(&old.display().to_string(), &new.display().to_string());
+                        path = Some(new);
+                    }
                     self.lib.download_finished(
                         &url,
                         success,
@@ -2306,6 +2324,7 @@ impl BrowserApp {
             w.prefs = snapshot;
         }
         self.after_workspace_settings_changed();
+        self.workspace_entered(id);
         // primo ingresso: pagina di avvio propria di questo workspace
         if first_visit && self.feat.settings.startup == "url" {
             let u = self.feat.settings.startup_url.trim().to_string();
@@ -2567,6 +2586,7 @@ impl BrowserApp {
         self.res.pending_hibernate.remove(&id);
         self.drop_unused_temp_identities();
         self.waiting_pages.remove(&id);
+        self.auto.hosts.remove(&id);
         self.wake.forget(id);
         self.shell.previews.remove(&id);
         self.shell.close_info_bar(&format!("hang{id}"));
@@ -2609,6 +2629,9 @@ impl BrowserApp {
 
     /// Crea la WebView della scheda con profilo, tema, zoom e silenzio che le spettano.
     fn create_view(&mut self, id: TabId, frame: &eframe::Frame, px: PxRect) -> bool {
+        if self.route_before_open(id) {
+            return false;
+        }
         let Some(t) = self.model.tab(id) else {
             return false;
         };
@@ -2618,8 +2641,9 @@ impl BrowserApp {
         } else {
             t.zoom
         };
+        let host = host_of(&url);
         let dark = match self.feat.dark_mode() {
-            DarkMode::Off if !self.feat.dark_for(&host_of(&url)) => None,
+            DarkMode::Off if !self.feat.dark_for(&host) && !self.auto.dark.contains(&host) => None,
             _ => Some(true),
         };
         let opts = TabOptions {
@@ -2786,6 +2810,7 @@ impl eframe::App for BrowserApp {
         if polled {
             self.timeline_tick();
             self.memory_tick();
+            self.rules_tick();
         }
         if polled && self.test.is_none() {
             self.run_policy();

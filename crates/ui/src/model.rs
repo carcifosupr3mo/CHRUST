@@ -24,10 +24,11 @@ pub enum NativePage {
 pub enum Tool {
     Timeline,
     Memory,
+    Rules,
 }
 
 /// (strumento, indirizzo, titolo, descrizione breve)
-pub const TOOLS: [(Tool, &str, &str, &str); 2] = [
+pub const TOOLS: [(Tool, &str, &str, &str); 3] = [
     (
         Tool::Timeline,
         "chrust://timeline",
@@ -39,6 +40,12 @@ pub const TOOLS: [(Tool, &str, &str, &str); 2] = [
         "chrust://memory",
         "Memoria personale",
         "Ritrova una pagina ricordando di cosa parlava",
+    ),
+    (
+        Tool::Rules,
+        "chrust://rules",
+        "Regole automatiche",
+        "Quando succede qualcosa, Chrust agisce da solo",
     ),
 ];
 

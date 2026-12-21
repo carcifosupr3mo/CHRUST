@@ -404,7 +404,7 @@ pub fn results(s: &Sources<'_>, query: &str) -> Vec<Item> {
     let engine = omnibox::engine_name(&s.st.search_engine);
     out.push(Item {
         kind: Kind::Search,
-        label: if omnibox::is_address(q) {
+        label: if omnibox::is_address(q) && !q.contains(' ') {
             format!("Vai a {q}")
         } else {
             format!("Cerca con {engine}: «{q}»")

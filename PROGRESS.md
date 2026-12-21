@@ -107,3 +107,4 @@
 - [x] 4. Macchina del tempo: linea del tempo con dettaglio e immagini, ripristino di tutto, di un workspace, di una finestra o di una scheda, annullabile; avviso con "Riaprile tutte" dopo molte chiusure; selftest gruppo `tempo` (14 controlli: 20 schede e una finestra recuperate dal database)
 - [x] 5. Memoria personale del web: indice locale con estratto e data, esclusioni, limiti, cancellazione con la cronologia; selftest gruppo `memoria` (10 controlli) e test con 10.000 pagine
 - [x] 6. Centro di comando unico: ricerca su schede di tutti i workspace, segnalibri, cronologia, memoria, download, impostazioni e azioni; frasi concatenate con anteprima e "Annulla"; scorciatoie unificate; selftest gruppo `comando` (16 controlli con tasti veri dentro la pagina)
+- [x] 7. Regole automatiche: 5 eventi, condizioni, 10 azioni, editor, prova senza agire, modalita' di prova, registro del perche', protezione dai cicli; selftest gruppo `regole` (13 controlli)

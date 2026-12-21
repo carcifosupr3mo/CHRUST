@@ -109,6 +109,7 @@ impl BrowserApp {
         self.res.cfg.thresholds = t;
         let mut whitelist = self.feat.settings.hibernate_whitelist.clone();
         whitelist.extend(self.messaging_whitelist());
+        whitelist.extend(self.auto.awake.iter().cloned());
         self.res.cfg.whitelist = whitelist;
         let st = &self.feat.settings;
         self.res.cfg.hibernate_pinned = !st.protect_pinned;
@@ -978,6 +979,7 @@ impl BrowserApp {
             "update_guard" => st.update_guard = flag,
             "safe_mode_auto" => st.safe_mode_auto = flag,
             "timeline" => st.timeline = flag,
+            "rules" => self.rules_command("rule_enabled", value),
             "keep_sessions" => {
                 st.keep_sessions = flag;
                 if !flag {

@@ -105,6 +105,15 @@ Un'identità è un insieme di accessi separato, con un nome e un colore, che dai
 - La scheda porta la linea del colore dell'identità; i collegamenti che apri da lì restano nella stessa identità.
 - **Identità temporanea:** non lascia cronologia, sessione né accessi, e sparisce chiudendo la sua ultima scheda. I file che scarichi restano.
 
+### Regole automatiche
+Nel menu principale. Una regola dice: **quando** succede qualcosa, **se** valgono le condizioni, **allora** Chrust agisce. Per esempio: "i siti di lavoro si aprono sempre con l'identità Lavoro".
+
+- **Quando:** si apre un sito, a una certa ora, cambia il workspace, la RAM è poca, finisce un download.
+- **Se:** workspace, fascia oraria, giorni.
+- **Allora:** identità, workspace, silenzia, tema o sito scuro, vista divisa, non ibernare, iberna le inattive, sposta il download in una cartella.
+
+Con **Prova senza agire** vedi quali regole scatterebbero per un indirizzo e perché. Ogni regola può stare in **modalità di prova**: scrive nel registro cosa farebbe, senza farlo. Nessuna regola può eseguire programmi, inviare dati, leggere password o abbassare le protezioni.
+
 ### Più finestre
 Con **Ctrl+N**, con "Nuova finestra" nel menu, cliccando di nuovo l'icona di Chrust o trascinando una scheda fuori dalla finestra.
 
@@ -342,6 +351,7 @@ Molte si possono cambiare in Impostazioni e valgono ovunque, anche con il cursor
 | `google_hub` | Gmail, Calendar, Drive, Tasks |
 | `cloud_sync` | sincronizzazione cifrata |
 | `common` | percorsi, impostazioni, log |
+| `rules` | decisione delle regole automatiche |
 | `release_sign` | verifica della firma degli aggiornamenti e strumento `chrust-firma` |
 
 ### Scelte principali

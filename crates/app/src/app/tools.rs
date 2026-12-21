@@ -91,6 +91,7 @@ impl BrowserApp {
         match tool {
             Tool::Timeline => self.timeline_sheet(),
             Tool::Memory => self.memory_sheet(),
+            Tool::Rules => self.rules_sheet(),
         }
     }
 
@@ -99,6 +100,7 @@ impl BrowserApp {
         match tool {
             Tool::Timeline => self.timeline_reload(),
             Tool::Memory => self.memory_opened(),
+            Tool::Rules => {}
         }
         self.tool_changed(tool);
     }
@@ -108,6 +110,7 @@ impl BrowserApp {
         match name.split('_').next().unwrap_or("") {
             "time" => self.timeline_command(name, arg),
             "memory" => self.memory_command(name, arg),
+            "rule" => self.rules_command(name, arg),
             _ => return false,
         }
         true

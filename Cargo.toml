@@ -13,6 +13,7 @@ members = [
     "crates/cloud_sync",
     "crates/common",
     "crates/release_sign",
+    "crates/rules",
 ]
 
 [profile.release]

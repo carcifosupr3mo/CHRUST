@@ -117,3 +117,7 @@
 ## Centro di comando
 - Le frasi sono in italiano e seguono schemi fissi ("apri X in vista divisa nel workspace Y e poi ..."); un nome sbagliato non produce nulla.
 - Con il cursore in un riquadro di un altro sito (editor incorporati) Ctrl+B e Ctrl+K vanno alla pagina anche se li' non si sta scrivendo.
+## Regole automatiche
+- Se un sito con identita' propria viene raggiunto con l'invio di un modulo (POST) da un'altra identita', si riapre senza i dati inviati.
+- Tema scuro del sito e "non ibernare" decisi da una regola valgono fino alla chiusura di Chrust e non modificano le tue impostazioni.
+- Il registro resta in memoria: si svuota alla chiusura. Le regole a orario scattano solo con Chrust aperto.

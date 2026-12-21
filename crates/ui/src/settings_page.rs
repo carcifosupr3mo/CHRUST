@@ -71,6 +71,7 @@ pub const SWITCHES: &[(&str, &str)] = &[
     ("keep_sessions", "Conserva gli accessi cambiando Workspace"),
     ("vault_save_prompt", "Proponi di salvare le password"),
     ("timeline", "Registra le istantanee"),
+    ("rules", "Regole automatiche attive"),
 ];
 
 /// Titolo e parole chiave di ogni sezione.

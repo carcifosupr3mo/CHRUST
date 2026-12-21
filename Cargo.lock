@@ -274,6 +274,7 @@ dependencies = [
  "importer",
  "release_sign",
  "resource_mgr",
+ "rules",
  "serde",
  "serde_json",
  "sha2",
@@ -3575,6 +3576,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "353b74f9810d5b085b6c42c9d86a5f0fdb795553235cdd48753b32e3809d18a7"
 dependencies = [
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "rules"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

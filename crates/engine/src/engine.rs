@@ -180,6 +180,12 @@ pub enum EngineEvent {
         profile: String,
         signed_in: bool,
     },
+    /// Navigazione fermata verso un sito che ha una destinazione propria (`Engine::set_routes`):
+    /// aprirlo altrove, oppure `allow_navigation` e ricaricarlo.
+    Reroute {
+        tab: TabId,
+        url: String,
+    },
     /// "Solo HTTPS": una navigazione http:// e' stata fermata; aprire `url` (https).
     HttpsUpgrade {
         tab: TabId,
@@ -191,6 +197,49 @@ pub enum EngineEvent {
         url: String,
         host: String,
     },
+}
+
+/// Siti da aprire in un profilo preciso, condivisi con i gestori di navigazione.
+#[derive(Default)]
+struct Routes {
+    /// (dominio, profilo atteso)
+    list: RefCell<Vec<(String, String)>>,
+    /// Ultimo sito di ogni scheda: dentro lo stesso sito non si ferma piu' nulla.
+    last: RefCell<HashMap<TabId, String>>,
+    /// Navigazioni gia' valutate, da lasciar passare una volta.
+    allowed: RefCell<std::collections::HashSet<(TabId, String)>>,
+}
+
+impl Routes {
+    fn domain_of(&self, host: &str) -> Option<(String, String)> {
+        self.list
+            .borrow()
+            .iter()
+            .find(|(d, _)| {
+                host == d
+                    || host
+                        .strip_suffix(d.as_str())
+                        .is_some_and(|h| h.ends_with('.'))
+            })
+            .cloned()
+    }
+
+    /// Vero se la navigazione va fermata e valutata: si entra in un sito che ha una
+    /// destinazione propria da una scheda che usa un altro profilo.
+    fn intercept(&self, tab: TabId, profile: &str, url: &str) -> bool {
+        let host = host_of(url);
+        let before = self.last.borrow().get(&tab).cloned().unwrap_or_default();
+        let wanted = self.domain_of(&host);
+        let stop = wanted.as_ref().is_some_and(|(domain, want)| {
+            want != profile
+                && self.domain_of(&before).map(|b| b.0).as_ref() != Some(domain)
+                && !self.allowed.borrow_mut().remove(&(tab, url.to_string()))
+        });
+        if !stop {
+            self.last.borrow_mut().insert(tab, host);
+        }
+        stop
+    }
 }
 
 /// Stato di "Solo HTTPS", condiviso con i gestori di navigazione delle schede.
@@ -539,6 +588,7 @@ pub struct Engine {
     download_reasons: Rc<RefCell<HashMap<String, &'static str>>>,
     /// Cartella dati WebView2 (marker delle migrazioni per profilo).
     data_dir: PathBuf,
+    routes: Rc<Routes>,
     /// Combinazioni di tasti che spettano al browser anche dentro le pagine.
     reserved_keys: Rc<RefCell<Vec<Reserved>>>,
     /// Schede in cui si sta scrivendo in un editor della pagina.
@@ -773,6 +823,7 @@ impl Engine {
             download_requests: Rc::new(RefCell::new(HashMap::new())),
             next_download: Rc::new(std::cell::Cell::new(1)),
             ask_download_path: Rc::new(std::cell::Cell::new(false)),
+            routes: Default::default(),
             reserved_keys: Default::default(),
             editing: Default::default(),
             https: Rc::new(HttpsGuard::default()),
@@ -953,7 +1004,12 @@ impl Engine {
             true
         });
         let (e7, w7, guard) = (ev.clone(), wk.clone(), self.https.clone());
+        let (routes, profile) = (self.routes.clone(), opts.profile.clone());
         builder = builder.with_navigation_handler(move |url| {
+            if routes.intercept(id, &profile, &url) {
+                Self::push(&e7, &w7, EngineEvent::Reroute { tab: id, url });
+                return false;
+            }
             if !guard.on.get() {
                 return true;
             }
@@ -2008,6 +2064,18 @@ impl Engine {
         }
     }
 
+    pub fn set_routes(&self, list: Vec<(String, String)>) {
+        *self.routes.list.borrow_mut() = list;
+    }
+
+    /// La prossima navigazione di `id` verso `url` e' gia' stata valutata.
+    pub fn allow_navigation(&self, id: TabId, url: &str) {
+        self.routes
+            .allowed
+            .borrow_mut()
+            .insert((id, url.to_string()));
+    }
+
     pub fn set_reserved_keys(&self, list: Vec<Reserved>) {
         *self.reserved_keys.borrow_mut() = list;
     }
@@ -2608,6 +2676,8 @@ impl Engine {
     pub fn close_tab(&mut self, id: TabId) -> bool {
         self.notifications.borrow_mut().remove(&id);
         self.editing.borrow_mut().remove(&id);
+        self.routes.last.borrow_mut().remove(&id);
+        self.routes.allowed.borrow_mut().retain(|(t, _)| *t != id);
         if let Some(p) = self.permission_requests.borrow_mut().remove(&id) {
             finish_permission(p, None);
         }
@@ -2785,6 +2855,26 @@ mod tests {
         for service in 4..=9 {
             assert!(ev(service).is_none());
         }
+    }
+
+    #[test]
+    fn only_entering_a_routed_site_from_another_profile_is_stopped() {
+        let r = super::Routes::default();
+        *r.list.borrow_mut() = vec![("lavoro.example".into(), "id-1".into())];
+        assert!(!r.intercept(1, "personale", "https://altro.example/"));
+        assert!(r.intercept(1, "personale", "https://git.lavoro.example/a"));
+        // valutata e lasciata passare: da li' in poi si naviga liberamente nel sito
+        r.allowed
+            .borrow_mut()
+            .insert((1, "https://git.lavoro.example/a".into()));
+        assert!(!r.intercept(1, "personale", "https://git.lavoro.example/a"));
+        assert!(!r.intercept(1, "personale", "https://lavoro.example/b"));
+        // uscita e nuovo ingresso: si valuta di nuovo
+        assert!(!r.intercept(1, "personale", "https://altro.example/"));
+        assert!(r.intercept(1, "personale", "https://lavoro.example/"));
+        // gia' nel profilo giusto: mai fermata (accessi aziendali con moduli POST)
+        assert!(!r.intercept(2, "id-1", "https://lavoro.example/"));
+        assert!(!r.intercept(3, "personale", "https://nonlavoro.example/"));
     }
 
     #[test]

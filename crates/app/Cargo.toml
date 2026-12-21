@@ -24,6 +24,7 @@ ui = { path = "../ui" }
 cloud_sync = { path = "../cloud_sync" }
 google_hub = { path = "../google_hub" }
 release_sign = { path = "../release_sign" }
+rules = { path = "../rules" }
 serde = { version = "1.0.230", features = ["derive"] }
 importer = { path = "../importer" }
 storage = { path = "../storage" }
