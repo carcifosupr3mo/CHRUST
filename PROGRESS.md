@@ -97,4 +97,4 @@
 - [x] v1.4.1: schede, gruppi (anche compressi) e vista divisa restano uguali dopo un aggiornamento; piu' finestre (nuovo avvio, Ctrl+N, menu); pulsante e popup Download con barra di avanzamento; + accanto ai quattro quadrati; casetta = pagina di avvio o Google
 - [x] v1.5.0: Solo HTTPS con avviso, protezione dal tracciamento Base/Bilanciata/Rigorosa, schede ibernate pronte al passaggio del mouse, colore principale a scelta
 - [x] v1.5.0: scorciatoie della barra indirizzi solo a parole intere (youtube, github, calendar): "yt dlp" e' una ricerca normale
-- [x] v1.5.0: popup veri per accessi di lavoro/SSO; scorciatoie personali della barra indirizzi nelle impostazioni; selftest 180/180 controlli fino a Solo HTTPS (avviso verificato a mano)
+- [x] v1.5.0: popup veri per accessi di lavoro/SSO; scorciatoie personali della barra indirizzi nelle impostazioni; selftest 181/181 (l'avviso Solo HTTPS non e' nel selftest e non e' stato verificato a schermo)

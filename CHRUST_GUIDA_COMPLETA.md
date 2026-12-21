@@ -1,0 +1,387 @@
+# Chrust — la guida completa
+
+Versione **1.5.0** · aggiornata al 21 dicembre 2026
+
+## Indice
+1. [Che cos'è](#1-che-cosè)
+2. [Installarlo, aggiornarlo, rimuoverlo](#2-installarlo-aggiornarlo-rimuoverlo)
+3. [Come è fatta la finestra](#3-come-è-fatta-la-finestra)
+4. [Schede, gruppi, workspace, finestre](#4-schede-gruppi-workspace-finestre)
+5. [Barra degli indirizzi](#5-barra-degli-indirizzi)
+6. [Sicurezza e privacy](#6-sicurezza-e-privacy)
+7. [Password](#7-password)
+8. [Download, immagini, popup](#8-download-immagini-popup)
+9. [RAM e prestazioni](#9-ram-e-prestazioni)
+10. [Personalizzazione](#10-personalizzazione)
+11. [Google e sincronizzazione](#11-google-e-sincronizzazione)
+12. [Scorciatoie da tastiera](#12-scorciatoie-da-tastiera)
+13. [Tutte le impostazioni](#13-tutte-le-impostazioni)
+14. [Problemi comuni](#14-problemi-comuni)
+15. [Com'è costruito](#15-comè-costruito)
+16. [Sviluppo e pubblicazione](#16-sviluppo-e-pubblicazione)
+17. [Storia del progetto](#17-storia-del-progetto)
+18. [Cosa è verificato e cosa no](#18-cosa-è-verificato-e-cosa-no)
+19. [Limiti noti](#19-limiti-noti)
+
+---
+
+## 1. Che cos'è
+
+Chrust è un browser per Windows 10 e 11 (64 bit) scritto in Rust.
+
+- **Le pagine web** sono mostrate da WebView2, il motore di Microsoft Edge. I siti funzionano quindi come in Chrome o Edge.
+- **L'interfaccia** (barre, schede, menu, impostazioni) è nativa, disegnata con egui.
+- **L'obiettivo** è consumare meno RAM, restare personalizzabile e proteggere chi naviga.
+
+Il codice è su https://github.com/carcifosupr3mo/CHRUST.
+
+## 2. Installarlo, aggiornarlo, rimuoverlo
+
+### Installazione
+1. Scarica `Chrust-Setup.exe` dall'[ultima release](https://github.com/carcifosupr3mo/CHRUST/releases/latest) e avvialo.
+2. Windows può mostrare "Windows ha protetto il PC", perché l'eseguibile non è firmato. Premi **Ulteriori informazioni** e poi **Esegui comunque**.
+3. Chrust chiede se installarsi:
+   - **Sì:** si copia in `%LOCALAPPDATA%\Programs\Chrust`, crea i collegamenti e si registra tra i browser, senza permessi di amministratore.
+   - **No:** lo usi senza installarlo.
+
+### Aggiornamento automatico
+Chrust controlla all'avvio e ogni 6 ore. Quando c'è una versione nuova mostra "Aggiornamento disponibile". Con **Aggiorna ora**:
+1. scarica il file, con la barra di avanzamento;
+2. ne controlla l'impronta SHA-256;
+3. sostituisce il programma e riavvia;
+4. riapre schede, gruppi e vista divisa com'erano.
+
+Si spegne in Impostazioni → Generale → Aggiornamenti.
+
+### Rimozione
+Da "App installate" di Windows, oppure con `Chrust.exe --uninstall`. Ti viene chiesto se cancellare anche i tuoi dati.
+
+### Opzioni da riga di comando
+
+| Opzione | Effetto |
+|---|---|
+| `--portable` | non propone l'installazione |
+| `--install` | installa senza domande |
+| `--uninstall --silent` | rimuove senza domande, conservando i dati |
+| `--new-window --url <indirizzo>` | apre una finestra aggiuntiva |
+
+### Dove stanno i dati
+In `%LOCALAPPDATA%\Chrust`: impostazioni (`settings.toml`), tema (`theme.toml`), sessione, cronologia, segnalibri, archivio password, sfondi e log.
+
+## 3. Come è fatta la finestra
+
+- **Striscia in alto:** workspace (e gruppi, quando la barra laterale è nascosta).
+- **Barra strumenti:** indietro, avanti, ricarica, casetta, panoramica schede, **+**, indirizzo, download, vista divisa, estensioni, impostazioni, profilo, assistente, menu.
+- **Barra laterale:** schede divise per gruppi, con RAM usata e profilo in basso.
+- **Area centrale:** la pagina, o più pagine in vista divisa.
+- **Pannello destro:** Google, azioni rapide sulla pagina e appunti.
+
+**La casetta** apre l'indirizzo impostato in "All'avvio" per quel workspace; se non c'è, apre Google.
+
+## 4. Schede, gruppi, workspace, finestre
+
+### Schede
+Puoi aprirle, chiuderle, riaprirle (fino a 25), duplicarle, fissarle, silenziarle, rinominarle, trascinarle e ibernarle a mano. Il clic destro apre il menu della scheda.
+
+### Gruppi
+Gruppi colorati in stile Chrome, comprimibili. Si gestiscono dal clic destro.
+
+### Workspace
+Sono ambienti separati, per esempio "Personale" e "Lavoro". Ognuno ha:
+- schede proprie;
+- cookie e accessi propri;
+- pagina di avvio, Home, ricerca e colori propri.
+
+Puoi rinominarli, cambiare icona e colore, riordinarli, ibernarli o cancellarne i cookie.
+
+### Più finestre
+Con **Ctrl+N**, con "Nuova finestra" nel menu, cliccando di nuovo l'icona di Chrust o trascinando una scheda fuori dalla finestra.
+
+### Vista divisa
+Più pagine insieme, affiancate o una sopra l'altra, con divisori trascinabili. **Ctrl+Maiusc+S**.
+
+### Sessione
+Alla riapertura ritrovi le schede. Solo quella attiva viene caricata subito, le altre quando le apri.
+
+## 5. Barra degli indirizzi
+
+Scrivi un indirizzo o una ricerca. I suggerimenti arrivano da schede aperte, segnalibri e cronologia.
+
+### Scorciatoie integrate (parola intera)
+
+| Scrivi | Va su |
+|---|---|
+| `youtube` | YouTube |
+| `gmail` | Gmail |
+| `drive` | Google Drive |
+| `calendar` | Google Calendar |
+| `maps` | Google Maps |
+| `github` | GitHub |
+
+Da sola la parola apre il sito; con del testo dopo ci cerca dentro, per esempio `youtube gatti`.
+
+### Le tue scorciatoie
+In Impostazioni → Privacy → "Scorciatoie della barra indirizzi" scrivi una parola e un link.
+
+- **Semplice:** `email` → `https://mail.google.com`. Scrivi `email` e premi Invio.
+- **Con ricerca:** metti `%s` dove va il testo, per esempio `wiki` → `https://it.wikipedia.org/w/index.php?search=%s`. Poi scrivi `wiki Roma`.
+- Se usi la stessa parola di una scorciatoia integrata, vince la tua.
+
+## 6. Sicurezza e privacy
+
+| Protezione | Cosa fa |
+|---|---|
+| Blocco pubblicità | filtra annunci e tracker, con contatore e scudo per sito |
+| Solo HTTPS | porta i siti `http://` su `https://`; se non si può, avvisa |
+| Tracciamento | livello Base, Bilanciata (predefinito) o Rigorosa |
+| SmartScreen | avvisa su siti e file pericolosi |
+| Isolamento dei siti | i siti restano separati tra loro |
+| Download eseguibili | chiede conferma |
+| Suggerimenti Google | spenti finché non li accendi |
+| Barra indirizzi | una pagina non può falsificare indirizzo o lucchetto |
+
+**Solo HTTPS in pratica.** Se un sito non ha HTTPS compare "Connessione non sicura":
+- **Torna indietro:** lasci il sito;
+- **Apri comunque:** il sito resta consentito fino alla chiusura del browser.
+
+Router, stampanti e reti interne non vengono forzati.
+
+**Cancellare i dati:** Impostazioni → Privacy → "Cancella dati di navigazione".
+
+## 7. Password
+
+L'archivio è cifrato (Argon2id + AES-256-GCM) e si apre con la password principale o con Windows Hello.
+
+- Si blocca dopo 15 minuti di inattività.
+- Compila i moduli solo quando premi **Compila**, e solo sul sito esatto per cui hai salvato la password.
+- Propone di salvare dopo un accesso.
+- Ha un generatore di password e svuota gli appunti dopo 30 secondi.
+- Importa le password da Chrome o Edge tramite file CSV (cancella il CSV dopo).
+
+**Attenzione:** conserva la password principale, perché protegge tutto l'archivio.
+
+## 8. Download, immagini, popup
+
+- **Download:** il pulsante nella barra mostra l'avanzamento. Dal popup puoi annullare o aprire il file; l'elenco completo è con **Ctrl+J**.
+- **Salva con nome:** attivo di default. I file esistenti non vengono mai sovrascritti.
+- **Immagini:** con il clic destro puoi aprirle in una nuova scheda, salvarle, copiarle, copiare l'indirizzo o cercarle sul web.
+- **Popup:** le finestre aperte dai siti con una dimensione (accessi aziendali, pagamenti) si aprono come popup veri. I link "apri in nuova scheda" restano schede.
+
+## 9. RAM e prestazioni
+
+Chrust alleggerisce le schede che non usi.
+
+| Stato | Cosa significa |
+|---|---|
+| Attiva | in uso |
+| Congelata | ferma, si risveglia quasi subito |
+| Ibernata | chiusa in memoria (0 MB); si ricarica quando la apri |
+
+### Profili
+
+| Profilo | Quando è automatico | Congela dopo | Iberna dopo | Limite RAM |
+|---|---|---|---|---|
+| Eco | fino a 4 thread o 16 GB | 3 min | 10 min | 2 GB |
+| Bilanciato | gli altri PC | 5 min | 20 min | 4 GB |
+| Workstation | almeno 32 GB e 8 thread | 10 min | 45 min | 8 GB |
+
+**Non vengono ibernate** le schede visibili, con audio, con microfono o camera, con un modulo compilato a metà, con un download in corso o nei domini esclusi. Quelle fissate vengono solo congelate.
+
+- **Ultra-Risparmio RAM:** automatico sui PC con 8 GB o meno.
+- **Passaggio del mouse:** una scheda ibernata si prepara prima del clic (non in Ultra).
+- **Monitor risorse:** **Maiusc+Esc**.
+
+## 10. Personalizzazione
+
+- Tema Chiaro, Scuro o di Sistema, con preset.
+- Colore principale a scelta.
+- Home: foto o sfondo pronto, orologio, ricerca e siti rapidi.
+- Con una foto nella Home, il browser ne riprende i colori.
+- Dimensione dell'interfaccia dall'85% al 125%.
+- Pulsanti della barra accendibili o spegnibili (clic destro sulla barra).
+- Scritte personalizzate.
+- Modalità scura forzata sui siti.
+- Userscript e CSS personali.
+
+## 11. Google e sincronizzazione
+
+### Accesso normale
+Accedi a Google come in qualsiasi browser. Non serve configurare niente.
+
+### Funzioni avanzate (facoltative)
+La sincronizzazione tra PC richiede un tuo Client ID Google, gratuito. In breve:
+1. Su https://console.cloud.google.com crea un progetto.
+2. Abilita le API Gmail, Calendar, Drive e Tasks.
+3. Configura la schermata di consenso (tipo Esterno) e mettila "In produzione".
+4. Crea un ID client di tipo **App desktop**.
+5. Incolla ID e Secret nella pagina "Account Google" di Chrust.
+
+I passaggi dettagliati, con l'elenco dei permessi, sono in `GUIDA_AVVIO_E_GOOGLE_CLOUD.md`.
+
+### Sincronizzazione
+Sincronizza segnalibri, cronologia (90 giorni), permessi, impostazioni, tema, password e schede aperte. È tutto cifrato con una chiave derivata dalla tua password principale.
+
+## 12. Scorciatoie da tastiera
+
+| Tasti | Azione |
+|---|---|
+| Ctrl+T | nuova scheda |
+| Ctrl+N | nuova finestra |
+| Ctrl+W | chiudi scheda |
+| Ctrl+Maiusc+T | riapri scheda chiusa |
+| Ctrl+Tab / Ctrl+Maiusc+Tab | scheda successiva / precedente |
+| Ctrl+1…9 | vai a una scheda |
+| Ctrl+Alt+1…9 | vai a un workspace |
+| Ctrl+L, Alt+D, F6 | barra indirizzi |
+| Ctrl+K | palette comandi |
+| Ctrl+F | cerca nella pagina |
+| Ctrl+R, F5 | ricarica |
+| Ctrl+F5 | ricarica completa |
+| Alt+← / Alt+→ | indietro / avanti |
+| Ctrl + / − / 0 | zoom |
+| Ctrl+H | cronologia |
+| Ctrl+J | download |
+| Ctrl+D | aggiungi ai segnalibri |
+| Ctrl+Maiusc+O | segnalibri |
+| Ctrl+Maiusc+B | barra dei segnalibri |
+| Ctrl+Maiusc+L | password |
+| Ctrl+B | pannello Google |
+| Ctrl+Maiusc+S | vista divisa |
+| Ctrl+Maiusc+V | cambia disposizione delle schede |
+| Ctrl+virgola | impostazioni |
+| Maiusc+Esc | monitor risorse |
+| F11 | schermo intero |
+| F12 | strumenti per sviluppatori |
+
+Alcune si possono cambiare in Impostazioni, ma la modifica non vale quando il cursore è dentro la pagina.
+
+## 13. Tutte le impostazioni
+
+| Sezione | Cosa trovi |
+|---|---|
+| Generale | avvio, motore di ricerca, cartella download, aggiornamenti, notifiche, area di notifica, avvio con Windows, browser predefinito, importazione |
+| Aspetto e Home | tema, colori, Home, sfondo, dimensioni |
+| Schede e Prestazioni | profilo risorse, Ultra-Risparmio, accelerazione grafica, riproduzione automatica, soglie, protezioni |
+| Privacy e Blocco annunci | blocco, siti esclusi, modalità scura, suggerimenti, Solo HTTPS, tracciamento, scorciatoie, cancellazione dati |
+| Workspace | crea, modifica, elimina |
+| Password | archivio, Windows Hello, salvataggio, blocco automatico |
+| Account Google e Sync | collegamento e sincronizzazione |
+| Userscript e CSS | script e stili tuoi |
+| Scorciatoie da tastiera | elenco e modifica |
+| Sistema e Info | versione, cartella dati, log |
+
+## 14. Problemi comuni
+
+| Problema | Cosa fare |
+|---|---|
+| Avviso di Windows al primo avvio | Ulteriori informazioni → Esegui comunque |
+| Un sito di lavoro non apre la finestra di accesso | serve la 1.5.0 o successiva |
+| Un sito interno non si apre | se è `http://`, usa "Apri comunque" o spegni Solo HTTPS |
+| Un sito si vede male o non funziona | spegni il blocco annunci per quel sito dallo scudo |
+| Nel pop-up di accesso mancano barre e pulsanti | è normale |
+| Errore `redirect_uri_mismatch` | l'ID client Google non è di tipo App desktop |
+| Errore `access_denied` | la tua email non è tra gli utenti di test |
+| "Sessione scaduta o revocata" | pagina Account Google → Collega |
+
+## 15. Com'è costruito
+
+| Modulo (`crates/`) | Compito |
+|---|---|
+| `app` | programma, avvio, aggiornamenti, installazione, selftest |
+| `ui` | tutta l'interfaccia (senza codice `unsafe`) |
+| `engine` | WebView2, schede, filtro delle richieste |
+| `adblock_ext` | blocco pubblicità, userscript, modalità scura |
+| `resource_mgr` | congelamento e ibernazione |
+| `storage` | database SQLite |
+| `vault` | archivio password |
+| `importer` | importazione da Chrome ed Edge |
+| `google_hub` | Gmail, Calendar, Drive, Tasks |
+| `cloud_sync` | sincronizzazione cifrata |
+| `common` | percorsi, impostazioni, log |
+
+### Scelte principali
+- Una pagina non visibile non ha una WebView finché non serve.
+- Cronologia, segnalibri, download, password e impostazioni sono pagine native: non consumano memoria web.
+- I salvataggi importanti sono atomici, per non corrompere i file se il PC si spegne.
+- Il registro completo delle decisioni è in `DECISIONS.md`.
+
+## 16. Sviluppo e pubblicazione
+
+```powershell
+cargo fmt --all
+```
+```powershell
+cargo clippy --workspace --all-targets -- -D warnings
+```
+```powershell
+cargo test --workspace
+```
+```powershell
+cargo run -p app -- --selftest --portable --phase 7
+```
+```powershell
+cargo build --release -p app
+```
+
+### Pubblicare una versione
+1. Alza `version` in `crates/app/Cargo.toml`.
+2. Fai commit e push su `main`: il messaggio diventa la descrizione dell'aggiornamento.
+3. La Action `Release` esegue i test, compila e pubblica.
+
+Un push senza cambio di versione non crea release.
+
+## 17. Storia del progetto
+
+| Tappa | Cosa è arrivato |
+|---|---|
+| Fase 0–1 | base del progetto, browser con schede, sessione, temi |
+| Fase 2 | risparmio RAM |
+| Fase 3 | blocco pubblicità e workspace |
+| Fase 4 | cronologia, segnalibri, password, importazione |
+| Fase 5 | Google e sincronizzazione |
+| Fase 6–7 | impostazioni, installazione, rifinitura |
+| 1.1.0 | nuova interfaccia, Home, Impostazioni, animazioni |
+| 1.2.0 | menu, accesso Google dal web, personalizzazione, RAM |
+| 1.2.1 | correzioni di sicurezza dopo il controllo completo |
+| 1.2.2–1.2.4 | accessibilità, contrasto, download, popup sopra la pagina |
+| 1.3.0–1.3.1 | aggiornamento automatico |
+| 1.4.0 | gruppi colorati, workspace separati, vista divisa libera, più finestre |
+| 1.4.1 | schede salve negli aggiornamenti, download visibili |
+| 1.5.0 | Solo HTTPS, tracciamento, popup veri, scorciatoie personali, colore |
+
+## 18. Cosa è verificato e cosa no
+
+### Verificato sulla 1.5.0
+- `cargo clippy` senza avvisi.
+- 181 test passati.
+- Selftest 181/181.
+- Popup da 420×300 aperto come finestra (prova a mano).
+- Release pubblicata su GitHub con i tre file.
+
+### Non verificato
+- L'avviso "Connessione non sicura" non è mai stato visto a schermo nell'app reale, e "Apri comunque" non è provato fino in fondo.
+- La sostituzione del programma durante un aggiornamento è coperta solo da un test unitario.
+- Lettori dello schermo reali (NVDA, Assistente vocale).
+- Video protetti (Netflix, Spotify, Prime Video).
+
+### Misure da versioni precedenti
+- RAM con 20 schede: da 1492 a 637 MB (−57%, v1.2.3).
+- CPU a riposo: circa 0,05%.
+- Avvio: la v1.4.0 ha tolto circa 420 ms; l'obiettivo di 1,5 s non risultava raggiunto nelle prime misure.
+- Eseguibile: 27,7 MB (v1.5.0).
+
+## 19. Limiti noti
+
+- Niente estensioni del Chrome Web Store né Chrome Sync.
+- L'eseguibile non è firmato. L'aggiornamento si fida di HTTPS e dell'account GitHub.
+- I popup veri non hanno barra di Chrust, blocco pubblicità né scorciatoie.
+- Una scheda spostata in una nuova finestra viene ricaricata.
+- Le schede delle finestre aggiuntive non vengono ripristinate, ed "Esci" chiude solo quella finestra.
+- Cambiando workspace si perdono i cookie di sessione.
+- Una scheda ibernata non conserva la cronologia indietro/avanti.
+- "Solo HTTPS" non conserva i dati di un modulo inviato a un sito `http`, e non tocca le porte non standard (es. `:8080`).
+- Il blocco pubblicità è escluso su alcune app Google, per non romperle.
+- Il menu del clic destro di Chrust c'è solo sulle immagini.
+- Le password copiate possono restare nella cronologia appunti di Windows (Win+V).
+
+L'elenco completo è in `KNOWN_LIMITATIONS.md`.

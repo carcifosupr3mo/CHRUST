@@ -7,7 +7,7 @@
 - EcoQoS/priorità ridotta sui renderer sospesi e `EmptyWorkingSet`: non applicati, perché WebView2 non permette di associare in modo affidabile un renderer a una scheda; la riduzione RAM si basa su `TrySuspend` + `MemoryUsageTargetLevel=Low` e sulla distruzione della WebView (ibernazione).
 - RAM e CPU "per scheda" nel Monitor sono stime (RAM totale WebView2 divisa per le schede vive); la CPU mostrata è quella della shell.
 - Le schede ibernate ripristinano URL, titolo e scroll; la cronologia indietro/avanti interna della scheda non viene ricostruita. Nessuna miniatura WebP (nessun encoder WebP lato Rust senza dipendenze pesanti).
-- Il prompt dei permessi (camera/microfono/...) è quello nativo di WebView2, non un overlay egui; i popup con `window.opener` si aprono come schede normali.
+- Il prompt dei permessi (camera/microfono/...) è quello nativo di WebView2, non un overlay egui; dalla v1.5.0 i `window.open` con dimensioni o posizione sono popup veri, quelli semplici restano schede.
 
 
 ## Fase 3
@@ -32,7 +32,6 @@
 - Sync: i userscript non sono ancora inclusi nel bundle; le impostazioni remote si applicano al riavvio; la cronologia sincronizzata e limitata a 90 giorni.
 - Keep non ha API pubbliche per account personali: si apre keep.google.com in una scheda normale.
 - Jump list della barra delle applicazioni non implementata (richiede IPropertyStore/PROPVARIANT); "Nuova scheda" resta disponibile da riga di comando e dal menu.
-- Una scheda non si trascina fuori in una nuova finestra: finestra singola con workspace.
 - Dopo l'aggiornamento dell'exe installato l'istanza in esecuzione va riavviata a mano.
 
 ## Misure della release (Windows 11, 14 thread, 31 GB RAM, Intel integrata)
@@ -46,7 +45,7 @@
 - Password e cookie di Chrome non sono decifrabili direttamente: import via CSV, login ai siti da rifare una volta.
 ## Redesign UI
 - Il popup tracker mostra totale pagina/sessione (non le categorie Pubblicitari/Analisi/Social/Fingerprinting: l'engine non le distingue).
-- Non replicati perche senza funzione reale: Nuova finestra/incognito, Estensioni, Navigazione ospite, scorrimento sincronizzato. Il dialogo "Chiudere la finestra?" non c'e': la X nasconde nell'area di notifica (o chiude se l'opzione e' spenta) e le schede vengono sempre ripristinate.
+- Non replicati perche senza funzione reale (Nuova finestra esiste dalla v1.4.0): incognito, Estensioni, Navigazione ospite, scorrimento sincronizzato. Il dialogo "Chiudere la finestra?" non c'e': la X nasconde nell'area di notifica (o chiude se l'opzione e' spenta) e le schede vengono sempre ripristinate.
 - Verifica visiva fatta sulle due immagini panoramiche e sui popover del selftest; i 60 PNG di `ui_spec\` non sono stati confrontati uno a uno.
 - L'installazione utente in `%LOCALAPPDATA%\Programs\Chrust` non era presente: non reinstallata.
 ## v1.1.0
@@ -88,5 +87,5 @@
 - Menu del clic destro di Chrust solo sulle immagini: testo, link e pagina usano ancora il menu di WebView2. Le voci "Descrivi l'immagine con l'IA" e "Ispeziona" del mockup non ci sono (manca un servizio IA; gli strumenti per sviluppatori restano dal menu principale).
 - "Solo HTTPS": un modulo inviato (POST) verso un sito http pubblico viene riaperto in https senza i dati inviati; le porte non standard (es. :8080) restano in http.
 - La pre-apertura al passaggio del mouse esegue per un attimo la pagina ripristinata anche se poi non la apri.
-- Il selftest automatico non prova l'avviso "Connessione non sicura": dopo la simulazione d'aggiornamento il test non riceve sempre altri fotogrammi, quindi termina col controllo della protezione dal tracciamento. L'avviso e' verificato a mano (variabile `CHRUST_HTTPS_TEST_PORT`) e la logica dai test unitari.
+- Il selftest automatico non prova l'avviso "Connessione non sicura": dopo la simulazione d'aggiornamento il test non riceve sempre altri fotogrammi, quindi termina col controllo della protezione dal tracciamento. L'avviso NON e' stato verificato a schermo nell'app reale e "Apri comunque" non e' provato fino in fondo: sono coperte solo la logica degli indirizzi (test unitari) e, in un giro precedente del selftest, l'attivazione dell'avviso. Per provarlo a mano c'e' la variabile `CHRUST_HTTPS_TEST_PORT`.
 - Le finestre popup vere (window.open con dimensioni) sono finestre di WebView2: senza barra di Chrust, adblock e scorciatoie.
