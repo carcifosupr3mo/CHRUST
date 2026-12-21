@@ -934,6 +934,7 @@ impl BrowserApp {
                     self.updater.check_now();
                 }
             }
+            "update_guard" => st.update_guard = flag,
             "start_with_windows" => self.set_start_with_windows(flag),
             "onboarded" => st.onboarded = flag,
             "autoplay_media" => {

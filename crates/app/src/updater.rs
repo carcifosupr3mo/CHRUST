@@ -2,13 +2,14 @@
 //!
 //! 1. Un thread controlla l'ultima release (all'avvio e ogni 6 ore, o su richiesta).
 //! 2. Se la versione e' piu' nuova, l'app mostra il popup; "Aggiorna ora" scarica `Chrust.exe`
-//!    accanto all'eseguibile in uso, verificando dimensione, intestazione PE e SHA-256.
-//! 3. L'exe in uso viene rinominato in `.old` (Windows lo consente anche se e' in esecuzione),
-//!    il nuovo prende il suo posto e viene avviato con `--after-update --wait-pid <pid>`:
-//!    attende la chiusura di questo processo e riapre le schede salvate.
+//!    accanto all'eseguibile in uso, verificando firma Ed25519 dell'autore (versione +
+//!    SHA-256), dimensione, intestazione PE e SHA-256.
+//! 3. L'exe in uso viene rinominato in `.old` (Windows lo consente anche se e' in esecuzione)
+//!    e il nuovo prende il suo posto; il vecchio ne sorveglia l'avvio (`update_guard`).
 
 use anyhow::{Context, Result, bail};
 use crossbeam_channel::{Receiver, Sender, unbounded};
+use release_sign::PublicKey;
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -22,6 +23,8 @@ pub const REPO: &str = "carcifosupr3mo/CHRUST";
 pub const ASSET: &str = "Chrust.exe";
 /// File con lo SHA-256 dell'eseguibile (`<hex>  Chrust.exe`).
 pub const SUM_ASSET: &str = "Chrust.exe.sha256";
+/// Firma Ed25519 dell'autore su versione e SHA-256.
+pub const SIG_ASSET: &str = "Chrust.exe.sig";
 const MIN_EXE: u64 = 1024 * 1024;
 const MAX_EXE: u64 = 256 * 1024 * 1024;
 const RECHECK: Duration = Duration::from_secs(6 * 3600);
@@ -35,13 +38,54 @@ pub struct Endpoints {
     pub download_prefix: String,
 }
 
+/// Guasti decisi alla compilazione per la prova reale (`scripts/prova-aggiornamento.ps1`).
+/// Prima di cadere rovina impostazioni e sessione, come una migrazione sbagliata.
+#[cfg(feature = "update-test")]
+pub fn simulate_fault(phase: &str, paths: &common::paths::AppPaths) {
+    if option_env!("CHRUST_TEST_FAULT") != Some(phase) {
+        return;
+    }
+    let _ = std::fs::write(paths.settings(), "formato = \"nuovo\"\n");
+    let _ = std::fs::remove_file(paths.root().join("session.json"));
+    match phase {
+        "avvio" => panic!("guasto simulato all'avvio"),
+        "finestra" => std::process::abort(),
+        _ => {}
+    }
+}
+
 impl Default for Endpoints {
     fn default() -> Self {
+        #[cfg(feature = "update-test")]
+        if let Ok(base) = std::env::var("CHRUST_TEST_RELEASES") {
+            return Self {
+                latest_api: format!("{base}latest.json"),
+                download_prefix: base,
+            };
+        }
         Self {
             latest_api: format!("https://api.github.com/repos/{REPO}/releases/latest"),
             download_prefix: format!("https://github.com/{REPO}/releases/download/"),
         }
     }
+}
+
+/// Chiavi pubbliche incorporate alla compilazione: nessuna impostazione puo' cambiarle.
+pub fn trusted_keys() -> Vec<PublicKey> {
+    #[cfg(feature = "update-test")]
+    if let Some(k) = option_env!("CHRUST_TEST_PUBKEY") {
+        return release_sign::parse_public_keys(k);
+    }
+    release_sign::parse_public_keys(include_str!("../assets/update_key.pub"))
+}
+
+/// Aggiornamento scaricato e verificato, pronto da installare.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Staged {
+    pub path: PathBuf,
+    pub version: String,
+    pub sha256: String,
+    pub signature: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -54,24 +98,16 @@ pub struct Release {
     pub sha256: Option<String>,
     /// URL del file `.sha256`, se pubblicato.
     pub sum_url: Option<String>,
+    pub sig_url: String,
 }
 
 #[derive(Debug)]
 pub enum Msg {
-    Available(Release),
-    UpToDate {
-        manual: bool,
-    },
-    CheckFailed {
-        manual: bool,
-        error: String,
-    },
-    Progress {
-        done: u64,
-        total: u64,
-    },
-    /// File scaricato e il suo SHA-256 verificato (ricontrollato prima di installarlo).
-    Downloaded(PathBuf, String),
+    Available { release: Release, manual: bool },
+    UpToDate { manual: bool },
+    CheckFailed { manual: bool, error: String },
+    Progress { done: u64, total: u64 },
+    Downloaded(Staged),
     DownloadFailed(String),
 }
 
@@ -80,6 +116,7 @@ pub struct Updater {
     rx: Receiver<Msg>,
     wake: Arc<dyn Fn() + Send + Sync>,
     endpoints: Endpoints,
+    keys: Vec<PublicKey>,
     /// Richieste di controllo al thread periodico (true = chiesto dall'utente).
     poke: Option<Sender<bool>>,
     auto: Arc<AtomicBool>,
@@ -96,6 +133,7 @@ impl Updater {
             rx,
             wake: Arc::new(wake),
             endpoints: Endpoints::default(),
+            keys: trusted_keys(),
             poke: None,
             auto: Arc::new(AtomicBool::new(auto)),
             cancel: Arc::new(AtomicBool::new(false)),
@@ -143,9 +181,10 @@ impl Updater {
         self.auto.store(on, Ordering::Relaxed);
     }
 
-    /// Solo selftest: legge le release da un altro indirizzo.
-    pub fn set_endpoints(&mut self, ep: Endpoints) {
+    /// Solo selftest: legge le release da un altro indirizzo, firmate con la chiave di prova.
+    pub fn set_test_source(&mut self, ep: Endpoints, keys: Vec<PublicKey>) {
         self.endpoints = ep;
+        self.keys = keys;
     }
 
     /// Controllo immediato chiesto dall'utente (o dal selftest).
@@ -177,6 +216,7 @@ impl Updater {
         let wake = self.wake.clone();
         let cancel = self.cancel.clone();
         let ep = self.endpoints.clone();
+        let keys = self.keys.clone();
         let spawned = std::thread::Builder::new()
             .name("updater-download".into())
             .spawn(move || {
@@ -184,8 +224,8 @@ impl Updater {
                     let _ = tx.send(Msg::Progress { done, total });
                     wake();
                 };
-                let msg = match download_release(&ep, &rel, &exe, &cancel, progress) {
-                    Ok((p, h)) => Msg::Downloaded(p, h),
+                let msg = match download_release(&ep, &keys, &rel, &exe, &cancel, progress) {
+                    Ok(staged) => Msg::Downloaded(staged),
                     Err(e) => Msg::DownloadFailed(format!("{e:#}")),
                 };
                 let _ = tx.send(msg);
@@ -203,7 +243,7 @@ impl Updater {
 
     pub fn try_recv(&mut self) -> Option<Msg> {
         let m = self.rx.try_recv().ok()?;
-        if matches!(m, Msg::Downloaded(..) | Msg::DownloadFailed(_)) {
+        if matches!(m, Msg::Downloaded(_) | Msg::DownloadFailed(_)) {
             self.downloading = false;
         }
         Some(m)
@@ -220,7 +260,7 @@ fn agent(timeout: Duration) -> ureq::Agent {
 
 fn check_msg(ep: &Endpoints, manual: bool) -> Msg {
     match fetch_latest(ep) {
-        Ok(Some(rel)) => Msg::Available(rel),
+        Ok(Some(release)) => Msg::Available { release, manual },
         Ok(None) => Msg::UpToDate { manual },
         Err(e) => {
             tracing::info!("controllo aggiornamenti: {e:#}");
@@ -286,6 +326,11 @@ pub fn parse_release(
     if sha256.is_none() && sum_url.is_none() {
         bail!("la release {tag} non pubblica lo SHA-256 di {ASSET}");
     }
+    let sig_url = find(SIG_ASSET)
+        .and_then(|a| a["browser_download_url"].as_str())
+        .filter(|u| url_ok(u, SIG_ASSET))
+        .with_context(|| format!("la release {tag} non e' firmata dall'autore"))?
+        .to_string();
     let notes: String = json["body"]
         .as_str()
         .unwrap_or("")
@@ -300,6 +345,7 @@ pub fn parse_release(
         size,
         sha256,
         sum_url,
+        sig_url,
     }))
 }
 
@@ -354,13 +400,27 @@ pub fn staged_path(exe: &Path) -> PathBuf {
     exe.with_file_name(format!("{name}.update"))
 }
 
+/// Piccolo file di testo della release (impronta o firma).
+fn small_text(agent: &ureq::Agent, url: &str, what: &str) -> Result<String> {
+    agent
+        .get(url)
+        .call()
+        .with_context(|| format!("download di {what} non riuscito"))?
+        .body_mut()
+        .with_config()
+        .limit(4096)
+        .read_to_string()
+        .with_context(|| format!("{what}: contenuto non leggibile"))
+}
+
 fn download_release(
     ep: &Endpoints,
+    keys: &[PublicKey],
     rel: &Release,
     exe: &Path,
     cancel: &AtomicBool,
     progress: impl Fn(u64, u64),
-) -> Result<(PathBuf, String)> {
+) -> Result<Staged> {
     let agent = agent(Duration::from_secs(30 * 60));
     let expected = match &rel.sha256 {
         Some(h) => h.clone(),
@@ -369,18 +429,16 @@ fn download_release(
             if !asset_url_ok(url, &ep.download_prefix, SUM_ASSET) {
                 bail!("indirizzo dello SHA-256 non attendibile");
             }
-            let text = agent
-                .get(url)
-                .call()
-                .context("download dello SHA-256 non riuscito")?
-                .body_mut()
-                .with_config()
-                .limit(4096)
-                .read_to_string()
-                .context("SHA-256 non leggibile")?;
+            let text = small_text(&agent, url, "SHA-256")?;
             parse_hex_digest(&text).context("file SHA-256 non valido")?
         }
     };
+    if !asset_url_ok(&rel.sig_url, &ep.download_prefix, SIG_ASSET) {
+        bail!("indirizzo della firma non attendibile");
+    }
+    // prima la firma, poi il file: senza una firma valida non si scarica nulla
+    let signature = small_text(&agent, &rel.sig_url, "firma")?;
+    release_sign::verify(keys, &rel.version, &expected, &signature)?;
     if !asset_url_ok(&rel.exe_url, &ep.download_prefix, ASSET) {
         bail!("indirizzo di download non attendibile");
     }
@@ -449,25 +507,37 @@ fn download_release(
         let _ = std::fs::remove_file(&staged);
         return Err(e);
     }
-    Ok((staged, expected))
+    Ok(Staged {
+        path: staged,
+        version: rel.version.clone(),
+        sha256: expected,
+        signature,
+    })
 }
 
-fn file_sha256(path: &Path) -> Result<String> {
-    let mut f = std::fs::File::open(path).context("aggiornamento scaricato non leggibile")?;
-    let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; 64 * 1024];
-    loop {
-        let n = f.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
+/// Il file su disco e' ancora quello firmato? (puo' essere cambiato dopo il download)
+fn check_file(
+    keys: &[PublicKey],
+    path: &Path,
+    version: &str,
+    sha256: &str,
+    signature: &str,
+) -> Result<()> {
+    release_sign::verify(keys, version, sha256, signature)?;
+    let got = release_sign::file_sha256(path).context("aggiornamento scaricato non leggibile")?;
+    if got != sha256 {
+        bail!("verifica SHA-256 fallita: file corrotto o manomesso");
     }
-    Ok(hex(&hasher.finalize()))
+    Ok(())
 }
 
-/// Mette `staged` al posto di `exe` (il vecchio diventa `<exe>.old`, rimosso al prossimo avvio).
-pub fn swap_in(staged: &Path, exe: &Path) -> Result<()> {
+/// Come `check_file`, con le sole chiavi incorporate.
+pub fn check_signed_file(path: &Path, version: &str, sha256: &str, signature: &str) -> Result<()> {
+    check_file(&trusted_keys(), path, version, sha256, signature)
+}
+
+/// Mette `staged` al posto di `exe` e restituisce il percorso del vecchio (`<exe>.old`).
+pub fn swap_in(staged: &Path, exe: &Path) -> Result<PathBuf> {
     let name = exe
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -483,30 +553,70 @@ pub fn swap_in(staged: &Path, exe: &Path) -> Result<()> {
         let _ = std::fs::rename(&old, exe);
         return Err(e).context("installazione dell'aggiornamento non riuscita");
     }
-    Ok(())
+    Ok(old)
 }
 
-/// Installa l'aggiornamento scaricato e avvia la nuova versione, che attende la chiusura di
-/// questo processo e riapre le schede. Il chiamante deve poi uscire.
-pub fn install_and_relaunch(staged: &Path, sha256: &str) -> Result<()> {
+/// Installa l'aggiornamento scaricato e lo avvia; il chiamante deve poi uscire. Con `guarded`
+/// la versione attuale resta a sorvegliare l'avvio e torna al suo posto se qualcosa non va.
+pub fn install_and_relaunch(
+    staged: &Staged,
+    paths: &common::paths::AppPaths,
+    guarded: bool,
+) -> Result<()> {
     let exe = std::env::current_exe().context("percorso dell'eseguibile")?;
-    // il file potrebbe essere cambiato tra il download e il clic: si ricontrolla
-    if file_sha256(staged)? != sha256 {
-        bail!("verifica SHA-256 fallita: file corrotto o manomesso");
+    check_signed_file(
+        &staged.path,
+        &staged.version,
+        &staged.sha256,
+        &staged.signature,
+    )?;
+    let mut pending = crate::update_guard::Pending {
+        from: crate::install::VERSION.into(),
+        to: staged.version.clone(),
+        exe: exe.clone(),
+        old: exe.with_extension("exe.old"),
+        sha256: staged.sha256.clone(),
+        signature: staged.signature.clone(),
+        copy: None,
+        starts: 0,
+        watcher: None,
+        restoring: false,
+    };
+    if guarded {
+        // registrato prima dello scambio: uno spegnimento subito dopo non lascia la nuova
+        // versione senza guardia
+        pending.save(paths)?;
     }
-    swap_in(staged, &exe)?;
-    std::process::Command::new(&exe)
-        .args([
-            "--after-update",
-            "--wait-pid",
-            &std::process::id().to_string(),
-        ])
-        .spawn()
-        .context("avvio della nuova versione non riuscito")?;
-    Ok(())
+    let old = match swap_in(&staged.path, &exe) {
+        Ok(old) => old,
+        Err(e) => {
+            crate::update_guard::forget(paths);
+            return Err(e);
+        }
+    };
+    let started = if guarded {
+        pending.old = old.clone();
+        crate::update_guard::start_watch(&pending, paths)
+    } else {
+        std::process::Command::new(&exe)
+            .args([
+                "--after-update",
+                "--wait-pid",
+                &std::process::id().to_string(),
+            ])
+            .spawn()
+            .map(|_| ())
+            .context("avvio della nuova versione non riuscito")
+    };
+    if started.is_err() {
+        // niente e' partito: il programma in uso torna al suo posto
+        let _ = std::fs::rename(&exe, staged_path(&exe));
+        let _ = std::fs::rename(&old, &exe);
+    }
+    started
 }
 
-/// Rimuove `.old` e download interrotti accanto all'eseguibile in uso.
+/// Rimuove i resti degli aggiornamenti accanto all'eseguibile in uso.
 pub fn cleanup_beside_exe() {
     let Ok(exe) = std::env::current_exe() else {
         return;
@@ -522,30 +632,31 @@ pub fn cleanup_beside_exe() {
         let f = e.file_name().to_string_lossy().to_string();
         let leftover = f
             .strip_prefix(&name)
-            .is_some_and(|rest| rest == ".update" || rest.starts_with(".old"));
+            .is_some_and(|r| r == ".update" || r == ".difettoso" || r.starts_with(".old"));
         if leftover {
             let _ = std::fs::remove_file(e.path());
         }
     }
 }
 
-/// Attende (al massimo `timeout`) che il processo `pid` termini.
-pub fn wait_for_exit(pid: u32, timeout: Duration) {
-    use windows::Win32::Foundation::CloseHandle;
+/// Attende (al massimo `timeout`) che il processo `pid` termini: false se e' ancora vivo.
+pub fn wait_for_exit(pid: u32, timeout: Duration) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
     use windows::Win32::System::Threading::{
         OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
     };
     if pid == std::process::id() {
-        return;
+        return true;
     }
     // SAFETY: handle aperto con il solo diritto SYNCHRONIZE, usato e chiuso qui.
     unsafe {
         let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) else {
-            return; // gia' terminato
+            return true; // gia' terminato
         };
         let ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX);
-        let _ = WaitForSingleObject(h, ms);
+        let left = WaitForSingleObject(h, ms) != WAIT_TIMEOUT;
         let _ = CloseHandle(h);
+        left
     }
 }
 
@@ -560,6 +671,8 @@ mod tests {
             "assets": [
                 {"name": "Chrust.exe", "size": 5_000_000,
                  "browser_download_url": format!("{prefix}{tag}/Chrust.exe")},
+                {"name": "Chrust.exe.sig", "size": 150,
+                 "browser_download_url": format!("{prefix}{tag}/Chrust.exe.sig")},
                 {"name": "Chrust.exe.sha256", "size": 80,
                  "browser_download_url": format!("{prefix}{tag}/Chrust.exe.sha256")}
             ]
@@ -629,6 +742,39 @@ mod tests {
     }
 
     #[test]
+    fn unsigned_releases_are_never_offered() {
+        let p = Endpoints::default().download_prefix;
+        let mut unsigned = release_json("v9.0.0", &p);
+        unsigned["assets"].as_array_mut().unwrap().remove(1);
+        let e = parse_release(&unsigned, "1.0.0", &p).unwrap_err();
+        assert!(e.to_string().contains("firmata"), "{e}");
+        let mut foreign = release_json("v9.0.0", &p);
+        foreign["assets"][1]["browser_download_url"] =
+            serde_json::json!("https://evil.example/Chrust.exe.sig");
+        assert!(parse_release(&foreign, "1.0.0", &p).is_err());
+    }
+
+    #[test]
+    fn staged_file_must_match_signature_version_and_content() {
+        let dir = std::env::temp_dir().join(format!("chrust-staged-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("Chrust.exe.update");
+        std::fs::write(&file, b"MZ nuovo").unwrap();
+        let key = release_sign::PrivateKey::generate().unwrap();
+        let keys = [key.public().unwrap()];
+        let sha = release_sign::file_sha256(&file).unwrap();
+        let sig = key.sign("2.0.0", &sha).unwrap();
+        check_file(&keys, &file, "2.0.0", &sha, &sig).unwrap();
+        assert!(check_file(&keys, &file, "3.0.0", &sha, &sig).is_err());
+        assert!(check_file(&[], &file, "2.0.0", &sha, &sig).is_err());
+        std::fs::write(&file, b"MZ manomesso").unwrap();
+        assert!(check_file(&keys, &file, "2.0.0", &sha, &sig).is_err());
+        let other = release_sign::file_sha256(&file).unwrap();
+        assert!(check_file(&keys, &file, "2.0.0", &other, &sig).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn digest_file_formats() {
         let h = "a".repeat(64);
         assert_eq!(
@@ -649,7 +795,8 @@ mod tests {
         let staged = staged_path(&exe);
         assert!(staged.ends_with("Chrust.exe.update"));
         std::fs::write(&staged, b"new").unwrap();
-        swap_in(&staged, &exe).unwrap();
+        let old = swap_in(&staged, &exe).unwrap();
+        assert_eq!(old, dir.join("Chrust.exe.old"));
         assert_eq!(std::fs::read(&exe).unwrap(), b"new");
         assert_eq!(std::fs::read(dir.join("Chrust.exe.old")).unwrap(), b"old");
         assert!(!staged.exists());

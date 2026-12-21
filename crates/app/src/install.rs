@@ -16,7 +16,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{Interface, PCWSTR, w};
 
+#[cfg(not(feature = "update-test"))]
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+#[cfg(feature = "update-test")]
+pub const VERSION: &str = match option_env!("CHRUST_TEST_VERSION") {
+    Some(v) => v,
+    None => env!("CARGO_PKG_VERSION"),
+};
 const UNINSTALL_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Chrust";
 const CLIENT_KEY: &str = "Software\\Clients\\StartMenuInternet\\Chrust";
 const PROG_ID: &str = "ChrustHTML";

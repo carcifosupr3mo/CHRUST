@@ -181,6 +181,9 @@ pub struct Settings {
     pub ask_download_path: bool,
     /// Controllo automatico di nuove versioni su GitHub (popup "Aggiornamento disponibile").
     pub auto_update: bool,
+    /// Dopo un aggiornamento la versione precedente resta di guardia: se la nuova non si avvia
+    /// bene, torna lei con i dati di prima.
+    pub update_guard: bool,
     /// Con una foto come sfondo della Home, tutta l'interfaccia ne prende i colori.
     pub theme_from_wallpaper: bool,
     /// Suggerimenti live Google Autocomplete nella barra indirizzi: opt-in (GDPR/LPD), perche'
@@ -297,6 +300,7 @@ impl Default for Settings {
             download_dir: String::new(),
             ask_download_path: true,
             auto_update: true,
+            update_guard: true,
             theme_from_wallpaper: true,
             suggest_google: false,
             https_only: true,

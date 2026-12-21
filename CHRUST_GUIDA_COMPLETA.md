@@ -46,12 +46,14 @@ Il codice è su https://github.com/carcifosupr3mo/CHRUST.
 
 ### Aggiornamento automatico
 Chrust controlla all'avvio e ogni 6 ore. Quando c'è una versione nuova mostra "Aggiornamento disponibile". Con **Aggiorna ora**:
-1. scarica il file, con la barra di avanzamento;
-2. ne controlla l'impronta SHA-256;
-3. sostituisce il programma e riavvia;
+1. controlla la firma dell'autore: senza una firma valida non scarica nulla;
+2. scarica il file, con la barra di avanzamento, e ne verifica l'impronta SHA-256;
+3. copia database e impostazioni, sostituisce il programma e riavvia;
 4. riapre schede, gruppi e vista divisa com'erano.
 
-Si spegne in Impostazioni → Generale → Aggiornamenti.
+**Se la nuova versione non parte**, la precedente riprende il suo posto da sola, con i dati e le schede di prima, e ti dice cosa è successo. Quella versione non viene più proposta automaticamente.
+
+I due comportamenti si spengono in Impostazioni → Generale → Aggiornamenti. La verifica della firma no.
 
 ### Rimozione
 Da "App installate" di Windows, oppure con `Chrust.exe --uninstall`. Ti viene chiesto se cancellare anche i tuoi dati.
@@ -298,6 +300,7 @@ Alcune si possono cambiare in Impostazioni, ma la modifica non vale quando il cu
 | `google_hub` | Gmail, Calendar, Drive, Tasks |
 | `cloud_sync` | sincronizzazione cifrata |
 | `common` | percorsi, impostazioni, log |
+| `release_sign` | verifica della firma degli aggiornamenti e strumento `chrust-firma` |
 
 ### Scelte principali
 - Una pagina non visibile non ha una WebView finché non serve.
@@ -326,9 +329,33 @@ cargo build --release -p app
 ### Pubblicare una versione
 1. Alza `version` in `crates/app/Cargo.toml`.
 2. Fai commit e push su `main`: il messaggio diventa la descrizione dell'aggiornamento.
-3. La Action `Release` esegue i test, compila e pubblica.
+3. La Action `Release` esegue i test, compila e prepara una **bozza**, che nessuno riceve.
+4. Compila lo stesso sorgente sul tuo PC e firma il file (la password la chiede lo strumento):
+
+```powershell
+cargo build --release --locked -p app
+```
+```powershell
+cargo run --release -p release_sign -- firma --chiave D:\chiavi\chrust.key --exe target\release\Chrust.exe --versione 1.6.0
+```
+
+5. Nella bozza su GitHub sostituisci `Chrust.exe` e `Chrust-Setup.exe` con il tuo `Chrust.exe` (il secondo è lo stesso file con un altro nome), aggiungi `Chrust.exe.sig`, aggiorna `Chrust.exe.sha256` con l'impronta mostrata dallo strumento e premi **Publish release**.
+
+Puoi anche firmare il `Chrust.exe` scaricato dalla bozza: è più rapido, ma ti fidi della compilazione fatta da GitHub.
 
 Un push senza cambio di versione non crea release.
+
+### Creare la chiave di firma (una volta sola)
+```powershell
+cargo run --release -p release_sign -- chiave --file D:\chiavi\chrust.key
+```
+Scegli una password lunga e incolla la chiave pubblica mostrata in `crates/app/assets/update_key.pub`. Il file `.key` va tenuto fuori dal repository e copiato su un supporto separato: **se lo perdi, le copie già installate non potranno più aggiornarsi da sole.**
+
+### Provare un aggiornamento senza rischi
+```powershell
+python scripts/prova_aggiornamento.py
+```
+Compila versioni buone e difettose e aggiorna davvero copie temporanee di Chrust, senza toccare la tua.
 
 ## 17. Storia del progetto
 
@@ -360,7 +387,6 @@ Un push senza cambio di versione non crea release.
 
 ### Non verificato
 - L'avviso "Connessione non sicura" non è mai stato visto a schermo nell'app reale, e "Apri comunque" non è provato fino in fondo.
-- La sostituzione del programma durante un aggiornamento è coperta solo da un test unitario.
 - Lettori dello schermo reali (NVDA, Assistente vocale).
 - Video protetti (Netflix, Spotify, Prime Video).
 
@@ -373,7 +399,7 @@ Un push senza cambio di versione non crea release.
 ## 19. Limiti noti
 
 - Niente estensioni del Chrome Web Store né Chrome Sync.
-- L'eseguibile non è firmato. L'aggiornamento si fida di HTTPS e dell'account GitHub.
+- L'eseguibile non ha una firma Windows (SmartScreen può avvisare). Gli aggiornamenti hanno invece la firma dell'autore.
 - I popup veri non hanno barra di Chrust, blocco pubblicità né scorciatoie.
 - Una scheda spostata in una nuova finestra viene ricaricata.
 - Le schede delle finestre aggiuntive non vengono ripristinate, ed "Esci" chiude solo quella finestra.

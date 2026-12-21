@@ -14,6 +14,7 @@ mod selftest;
 mod setup_ui;
 mod single_instance;
 mod tray;
+mod update_guard;
 mod updater;
 mod winstyle;
 
@@ -56,6 +57,12 @@ pub struct Cli {
     pub background: bool,
     /// Avvio della nuova versione dopo un aggiornamento: riapre le schede.
     pub after_update: bool,
+    /// Vecchia versione in attesa che la nuova confermi di funzionare (`update_guard`).
+    pub watch_update: bool,
+    /// Vecchia versione chiamata a riprendere il suo posto.
+    pub restore_update: bool,
+    /// Riavvio dopo un aggiornamento annullato: versione che non si e' avviata.
+    pub update_failed: Option<String>,
     /// Processo (vecchia versione) da attendere prima di partire.
     pub wait_pid: Option<u32>,
     /// Finestra aggiuntiva (scheda trascinata fuori): stesso profilo, nessuna sessione propria.
@@ -79,6 +86,13 @@ impl Cli {
                 "--silent" => cli.silent = true,
                 "--background" => cli.background = true,
                 "--after-update" => cli.after_update = true,
+                "--watch-update" => cli.watch_update = true,
+                "--restore-update" => cli.restore_update = true,
+                "--update-failed" => {
+                    cli.update_failed = it.next().filter(|v| {
+                        v.len() <= 32 && v.chars().all(|c| c.is_ascii_digit() || c == '.')
+                    });
+                }
                 "--wait-pid" => cli.wait_pid = it.next().and_then(|v| v.parse().ok()),
                 "--new-window" => cli.new_window = true,
                 "--window-pos" => {
@@ -100,7 +114,16 @@ impl Cli {
     }
 }
 
+/// Vero nel processo del selftest: un errore termina subito, senza finestre in attesa di clic.
+static SELFTEST: AtomicBool = AtomicBool::new(false);
+
 fn crash_dialog(report: &std::path::Path) {
+    // con un aggiornamento in prova il sorvegliante ripristina la versione precedente: nessuna
+    // finestra deve trattenerlo
+    if update_guard::on_trial() || SELFTEST.load(Ordering::Relaxed) {
+        eprintln!("{}", std::fs::read_to_string(report).unwrap_or_default());
+        std::process::exit(101);
+    }
     let msg = format!(
         "{} ha riscontrato un errore imprevisto.\nReport salvato in:\n{}",
         common::APP_NAME,
@@ -143,6 +166,19 @@ pub fn is_secondary_window() -> bool {
     SECONDARY.load(Ordering::Relaxed)
 }
 
+/// Cartella dei dati: quella abituale, quella indicata da `CHRUST_DATA_DIR` (misure e prove
+/// senza toccare il profilo vero) o una temporanea per il selftest.
+fn data_paths(selftest: bool) -> anyhow::Result<AppPaths> {
+    if selftest {
+        let dir = std::env::temp_dir().join(format!("Chrust-selftest-{}", std::process::id()));
+        return Ok(AppPaths::with_root(dir));
+    }
+    match std::env::var_os("CHRUST_DATA_DIR").filter(|d| !d.is_empty()) {
+        Some(dir) => Ok(AppPaths::with_root(std::path::PathBuf::from(dir))),
+        None => Ok(AppPaths::standard()?),
+    }
+}
+
 /// Apre `url` in una nuova finestra Chrust (nuovo processo sullo stesso profilo `root`).
 pub fn spawn_window(
     root: &std::path::Path,
@@ -165,13 +201,19 @@ fn main() -> anyhow::Result<()> {
     let started = Instant::now();
     let _ = PROCESS_START.set(started);
     let cli = Cli::parse(std::env::args());
+    SELFTEST.store(cli.selftest, Ordering::Relaxed);
     SECONDARY.store(cli.new_window && !cli.selftest, Ordering::Relaxed);
+    if cli.watch_update || cli.restore_update {
+        let paths = data_paths(false)?;
+        paths.ensure()?;
+        return if cli.watch_update {
+            update_guard::watch(&paths, cli.wait_pid)
+        } else {
+            update_guard::restore(&paths, cli.wait_pid)
+        };
+    }
     if let Some(pid) = cli.wait_pid {
         updater::wait_for_exit(pid, std::time::Duration::from_secs(60));
-    }
-    install::cleanup_old_binaries();
-    if !cli.selftest && !cli.new_window {
-        updater::cleanup_beside_exe();
     }
     if cli.install {
         let _ = install::ensure_webview2_runtime(|_| {});
@@ -186,15 +228,7 @@ fn main() -> anyhow::Result<()> {
     if explicit_setup {
         return setup_ui::run_setup(&cli, true);
     }
-    let paths = if cli.selftest {
-        let dir = std::env::temp_dir().join(format!("Chrust-selftest-{}", std::process::id()));
-        AppPaths::with_root(dir)
-    } else if let Some(dir) = std::env::var_os("CHRUST_DATA_DIR").filter(|d| !d.is_empty()) {
-        // profilo separato (misure e prove senza toccare quello abituale)
-        AppPaths::with_root(std::path::PathBuf::from(dir))
-    } else {
-        AppPaths::standard()?
-    };
+    let paths = data_paths(cli.selftest)?;
     paths.ensure()?;
     if cli.selftest {
         // Custom filter used by the self-test (cosmetic rule on a local host).
@@ -214,19 +248,43 @@ fn main() -> anyhow::Result<()> {
 
     if !cli.selftest && !cli.new_window {
         let url = cli.url.clone().unwrap_or_default();
+        // aggiornamento in corso: i dati sono del sorvegliante e della versione che ha avviato;
+        // questo avvio (un link, un secondo clic) aspetta e poi le passa l'indirizzo
+        let t0 = Instant::now();
+        while !cli.after_update
+            && update_guard::being_watched(&paths)
+            && t0.elapsed() < std::time::Duration::from_secs(300)
+        {
+            if single_instance::forward_to_running(&paths, &url) {
+                return Ok(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
         if single_instance::forward_to_running(&paths, &url) {
             tracing::info!("handed over to the running instance");
             return Ok(());
         }
+        match update_guard::on_start(&paths, cli.after_update) {
+            update_guard::Start::Leave => return Ok(()),
+            // finche' la nuova versione non conferma, la vecchia deve poter tornare
+            update_guard::Start::Trial => {}
+            update_guard::Start::Normal => {
+                install::cleanup_old_binaries();
+                updater::cleanup_beside_exe();
+            }
+        }
     }
+    #[cfg(feature = "update-test")]
+    updater::simulate_fault("avvio", &paths);
 
-    if cli.after_update && install::is_running_installed() {
+    let replaced = cli.after_update || cli.update_failed.is_some();
+    if replaced && install::is_running_installed() {
         install::refresh_registration();
     }
     mark_startup("istanza unica");
     if !cli.selftest
         && !cli.portable
-        && !cli.after_update
+        && !replaced
         && !cli.new_window
         && offer_install(&paths, &cli)?
     {
@@ -282,6 +340,7 @@ fn main() -> anyhow::Result<()> {
     let selftest_mode = cli.selftest;
     let background = cli.background && !cli.selftest;
     let after_update = cli.after_update && !cli.selftest && !cli.new_window;
+    let update_failed = cli.update_failed.clone().filter(|_| !cli.new_window);
     let listen = !selftest_mode && !cli.new_window;
     eframe::run_native(
         common::APP_NAME,
@@ -301,6 +360,8 @@ fn main() -> anyhow::Result<()> {
             mark_startup("stato del browser");
             if after_update {
                 app.after_update();
+            } else if let Some(v) = &update_failed {
+                app.after_failed_update(v);
             } else if background {
                 app.start_in_tray();
             }
@@ -308,6 +369,8 @@ fn main() -> anyhow::Result<()> {
         }),
     )
     .map_err(|e| anyhow::anyhow!("{e}"))?;
+    // chiusa normalmente dall'utente: la nuova versione ha funzionato
+    update_guard::confirm(&paths);
 
     if cli.selftest {
         let code = selftest::EXIT_CODE.load(Ordering::SeqCst);
@@ -341,5 +404,9 @@ mod tests {
         let u = Cli::parse(["x", "--after-update", "--wait-pid", "42"].map(String::from));
         assert!(u.after_update && u.url.is_none());
         assert_eq!(u.wait_pid, Some(42));
+        let f = Cli::parse(["x", "--update-failed", "1.6.0"].map(String::from));
+        assert_eq!(f.update_failed.as_deref(), Some("1.6.0"));
+        let f = Cli::parse(["x", "--update-failed", "<b>1"].map(String::from));
+        assert!(f.update_failed.is_none());
     }
 }

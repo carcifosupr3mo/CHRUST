@@ -98,3 +98,6 @@
 - [x] v1.5.0: Solo HTTPS con avviso, protezione dal tracciamento Base/Bilanciata/Rigorosa, schede ibernate pronte al passaggio del mouse, colore principale a scelta
 - [x] v1.5.0: scorciatoie della barra indirizzi solo a parole intere (youtube, github, calendar): "yt dlp" e' una ricerca normale
 - [x] v1.5.0: popup veri per accessi di lavoro/SSO; scorciatoie personali della barra indirizzi nelle impostazioni; selftest 181/181 (l'avviso Solo HTTPS non e' nel selftest e non e' stato verificato a schermo)
+
+## Funzioni 2026 (branch `funzioni-2026`, versione non alzata)
+- [x] 1. Aggiornamenti indistruttibili: firma Ed25519, sorvegliante, ripristino di programma e dati, copia prima delle migrazioni; strumento `chrust-firma`; revisione di sicurezza (3 rilievi alti, 2 medi: corretti); 7 scenari reali in installazione temporanea (`scripts/prova_aggiornamento.py`)

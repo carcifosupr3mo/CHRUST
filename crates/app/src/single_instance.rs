@@ -32,7 +32,7 @@ fn same_token(a: &str, b: &str) -> bool {
 }
 
 /// Il processo `pid` e' ancora in esecuzione?
-fn process_alive(pid: u32) -> bool {
+pub(crate) fn process_alive(pid: u32) -> bool {
     use windows::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
     use windows::Win32::System::Threading::{
         GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,

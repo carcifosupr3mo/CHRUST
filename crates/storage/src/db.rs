@@ -83,9 +83,24 @@ impl Db {
         let conn = Connection::open(path)?;
         // piu' finestre (processi) sullo stesso profilo: si attende invece di fallire
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        Self::copy_before_migration(&conn, path)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         Self::init(conn)
+    }
+
+    /// Schema piu' vecchio di questa versione: copia del database accanto all'originale
+    /// (`backup\\Chrust-schema-<n>.db`) prima di cambiarlo. Senza copia non si migra.
+    fn copy_before_migration(conn: &Connection, path: &Path) -> Result<()> {
+        let v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        let Some(dir) = path.parent().filter(|_| (1..SCHEMA_VERSION).contains(&v)) else {
+            return Ok(());
+        };
+        let copy = dir.join("backup").join(format!("Chrust-schema-{v}.db"));
+        if copy.exists() {
+            std::fs::remove_file(&copy)?;
+        }
+        crate::copy_database(path, &copy)
     }
 
     pub fn open_in_memory() -> Result<Self> {

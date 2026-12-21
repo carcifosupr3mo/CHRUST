@@ -109,6 +109,11 @@ impl SelfTest {
         self.settle = 0;
     }
 
+    fn goto(&mut self, step: usize) {
+        self.next();
+        self.step = step;
+    }
+
     /// True once `cond` holds; on timeout records a failed check and moves on.
     fn wait(&mut self, cond: bool, name: &str, detail: &str) -> bool {
         if cond {
@@ -150,6 +155,21 @@ impl SelfTest {
         EXIT_CODE.store(if ok { 0 } else { 1 }, Ordering::SeqCst);
         self.finished = true;
     }
+}
+
+/// Passo aggiuntivo tra 159 e 160: aggiornamento firmato da un'altra chiave.
+const FORGED_UPDATE: usize = 9_159;
+
+/// Release finta del server locale, firmata con la chiave creata per questo selftest.
+fn update_source(t: &SelfTest, app: &mut BrowserApp, manifest: &str) {
+    let keys = crate::fixtures::test_key().and_then(|k| k.public().ok());
+    app.updater.set_test_source(
+        crate::updater::Endpoints {
+            latest_api: t.fixtures.url(&format!("/update/{manifest}")),
+            download_prefix: t.fixtures.url("/update/"),
+        },
+        keys.into_iter().collect(),
+    );
 }
 
 /// Stato dell'ultimo download il cui percorso finisce con `name`.
@@ -1143,7 +1163,7 @@ pub fn drive(t: &mut SelfTest, app: &mut BrowserApp, ctx: &egui::Context, _frame
         73..=99 => drive_phase4(t, app),
         100..=113 => drive_phase5(t, app),
         114..=116 => drive_phase6(t, app),
-        117..=170 => drive_phase7(t, app),
+        117..=170 | FORGED_UPDATE => drive_phase7(t, app),
         _ => {}
     }
 }
@@ -2451,10 +2471,7 @@ fn drive_phase7(t: &mut SelfTest, app: &mut BrowserApp) {
                 );
                 app.engine.set_ask_download_path(false);
                 // aggiornamento: release finta servita dal server locale
-                app.updater.set_endpoints(crate::updater::Endpoints {
-                    latest_api: t.fixtures.url("/update/latest.json"),
-                    download_prefix: t.fixtures.url("/update/"),
-                });
+                update_source(t, app, "latest.json");
                 app.upd.snoozed = false;
                 app.updater.check_now();
                 t.next();
@@ -2485,6 +2502,7 @@ fn drive_phase7(t: &mut SelfTest, app: &mut BrowserApp) {
             let staged = app.upd.staged.clone();
             let failed = matches!(app.shell.update, Some(ui::shell::UpdateView::Failed { .. }));
             if staged.is_some() || failed || t.step_started.elapsed() > STEP_TIMEOUT {
+                let staged = staged.map(|s| s.path);
                 let same = staged.as_ref().is_some_and(|p| {
                     let me = std::env::current_exe()
                         .and_then(std::fs::read)
@@ -2501,10 +2519,7 @@ fn drive_phase7(t: &mut SelfTest, app: &mut BrowserApp) {
                 }
                 app.upd.staged = None;
                 // SHA-256 sbagliato: l'aggiornamento deve essere rifiutato
-                app.updater.set_endpoints(crate::updater::Endpoints {
-                    latest_api: t.fixtures.url("/update/bad.json"),
-                    download_prefix: t.fixtures.url("/update/"),
-                });
+                update_source(t, app, "bad.json");
                 app.shell.update = None;
                 app.upd.release = None;
                 app.updater.check_now();
@@ -2532,7 +2547,33 @@ fn drive_phase7(t: &mut SelfTest, app: &mut BrowserApp) {
                     failed && !crate::updater::staged_path(&me).exists(),
                     format!("{:?}", app.shell.update),
                 );
-                t.next();
+                // file giusto ma firmato da qualcun altro
+                update_source(t, app, "forged.json");
+                app.shell.update = None;
+                app.upd.release = None;
+                app.updater.check_now();
+                t.goto(FORGED_UPDATE);
+            }
+        }
+        FORGED_UPDATE => {
+            if matches!(
+                app.shell.update,
+                Some(ui::shell::UpdateView::Available { .. })
+            ) && !app.updater.downloading
+            {
+                app.apply(Action::UpdateInstall);
+            }
+            let failed = matches!(
+                &app.shell.update,
+                Some(ui::shell::UpdateView::Failed { message }) if message.contains("firma")
+            );
+            if failed || t.step_started.elapsed() > STEP_TIMEOUT {
+                t.check(
+                    "update_forged_signature_refused",
+                    failed,
+                    format!("{:?}", app.shell.update),
+                );
+                t.goto(160);
             }
         }
         160 => {

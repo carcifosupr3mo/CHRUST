@@ -158,7 +158,13 @@ pub struct BrowserApp {
     pub prewarmed: u32,
     /// Selftest: scheda "sotto il mouse" simulata.
     pub(crate) test_hover: Option<TabId>,
+    /// Primo frame disegnato: da qui si contano i secondi di funzionamento regolare.
+    first_frame: Option<std::time::Instant>,
+    healthy: bool,
 }
+
+/// Funzionamento regolare dopo il quale un avvio e' considerato riuscito.
+const HEALTHY_AFTER: std::time::Duration = std::time::Duration::from_secs(8);
 
 fn download_dir() -> std::path::PathBuf {
     directories::UserDirs::new()
@@ -334,6 +340,8 @@ impl BrowserApp {
             prewarm: None,
             prewarmed: 0,
             test_hover: None,
+            first_frame: None,
+            healthy: false,
         };
         app.init_background();
         app.shell.onboarding.open =
@@ -599,6 +607,26 @@ impl BrowserApp {
             common::fsutil::write_atomic(&self.session_path(), doc.to_string().as_bytes())
         {
             tracing::warn!("cannot save session: {e}");
+        }
+    }
+
+    /// Avvio riuscito: finestra disegnata, pagina attiva creata e alcuni secondi senza problemi.
+    /// Conferma l'aggiornamento in prova.
+    fn check_healthy_start(&mut self, ctx: &egui::Context) {
+        if self.healthy || self.test.is_some() || crate::is_secondary_window() {
+            return;
+        }
+        let Some(t0) = self.first_frame else { return };
+        let left = HEALTHY_AFTER.saturating_sub(t0.elapsed());
+        let page_ready = self
+            .model
+            .active_tab()
+            .is_none_or(|t| t.is_native() || t.crashed || self.engine.has_tab(t.id));
+        if left.is_zero() && page_ready {
+            self.healthy = true;
+            crate::update_guard::confirm(&self.paths);
+        } else {
+            ctx.request_repaint_after(left.max(std::time::Duration::from_millis(500)));
         }
     }
 
@@ -2401,10 +2429,14 @@ impl eframe::App for BrowserApp {
     /// Eseguito da eframe anche a finestra nascosta (in quel caso `ui()` non gira).
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.background_tick(ctx);
+        self.check_healthy_start(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         crate::mark_startup("primo frame");
+        self.first_frame.get_or_insert_with(std::time::Instant::now);
+        #[cfg(feature = "update-test")]
+        crate::updater::simulate_fault("finestra", &self.paths);
         let ctx = ui.ctx().clone();
         self.ppp = ctx.pixels_per_point();
         let screen = ctx.content_rect();

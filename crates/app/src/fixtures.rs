@@ -117,6 +117,13 @@ fn serve(mut s: TcpStream, dir: &Path) {
     }
 }
 
+/// Chiave di firma creata per questo selftest: esiste solo in memoria.
+pub fn test_key() -> Option<&'static release_sign::PrivateKey> {
+    static KEY: std::sync::OnceLock<Option<release_sign::PrivateKey>> = std::sync::OnceLock::new();
+    KEY.get_or_init(|| release_sign::PrivateKey::generate().ok())
+        .as_ref()
+}
+
 fn serve_update(s: &mut TcpStream, path: &str) {
     use sha2::{Digest, Sha256};
     let port = s.local_addr().map(|a| a.port()).unwrap_or(0);
@@ -125,11 +132,20 @@ fn serve_update(s: &mut TcpStream, path: &str) {
             .and_then(std::fs::read)
             .unwrap_or_default()
     };
-    // i file della release stanno sotto `<tag>/`; il tag "bad" pubblica uno SHA-256 sbagliato
+    // i file della release stanno sotto `<tag>/`: "bad" pubblica uno SHA-256 sbagliato (ma
+    // firmato), "forged" una firma fatta con un'altra chiave
     let (tag, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let sum = || match tag {
+        "bad" => "0".repeat(64),
+        _ => release_sign::to_hex(&Sha256::digest(exe())),
+    };
     let (ctype, body): (&str, Vec<u8>) = match name {
-        "latest.json" | "bad.json" => {
-            let dir = if name == "bad.json" { "bad" } else { "v99.0.0" };
+        "latest.json" | "bad.json" | "forged.json" => {
+            let dir = match name {
+                "bad.json" => "bad",
+                "forged.json" => "forged",
+                _ => "v99.0.0",
+            };
             let size = std::env::current_exe()
                 .and_then(std::fs::metadata)
                 .map_or(0, |m| m.len());
@@ -140,6 +156,8 @@ fn serve_update(s: &mut TcpStream, path: &str) {
                 "assets": [
                     {"name": "Chrust.exe", "size": size,
                      "browser_download_url": format!("{base}Chrust.exe")},
+                    {"name": "Chrust.exe.sig", "size": 150,
+                     "browser_download_url": format!("{base}Chrust.exe.sig")},
                     {"name": "Chrust.exe.sha256", "size": 80,
                      "browser_download_url": format!("{base}Chrust.exe.sha256")}
                 ]
@@ -147,16 +165,22 @@ fn serve_update(s: &mut TcpStream, path: &str) {
             ("application/json", json.to_string().into_bytes())
         }
         "Chrust.exe" => ("application/octet-stream", exe()),
-        "Chrust.exe.sha256" => {
-            let h: String = if tag == "bad" {
-                "0".repeat(64)
+        "Chrust.exe.sha256" => (
+            "text/plain",
+            format!("{}  Chrust.exe\n", sum()).into_bytes(),
+        ),
+        "Chrust.exe.sig" => {
+            let key = if tag == "forged" {
+                release_sign::PrivateKey::generate().ok()
             } else {
-                Sha256::digest(exe())
-                    .iter()
-                    .map(|b| format!("{b:02x}"))
-                    .collect()
+                None
             };
-            ("text/plain", format!("{h}  Chrust.exe\n").into_bytes())
+            let sig = key
+                .as_ref()
+                .or(test_key())
+                .and_then(|k| k.sign("99.0.0", &sum()).ok())
+                .unwrap_or_default();
+            ("text/plain", sig.into_bytes())
         }
         _ => ("text/plain", Vec::new()),
     };

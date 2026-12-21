@@ -256,7 +256,7 @@ impl GoogleState {
             ui.horizontal(|ui| {
                 if ui
                     .add_sized(
-                        [ui.available_width() - 62.0, 22.0],
+                        [(ui.available_width() - 62.0).max(1.0), 22.0],
                         egui::Button::new(RichText::new(name).size(12.0).color(c.text)),
                     )
                     .clicked()

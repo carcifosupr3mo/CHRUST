@@ -73,8 +73,8 @@
 - "Salva con nome": i file scaricati senza estensione non hanno filtro di tipo (solo "Tutti i file").
 
 ## v1.3.0
-- L'eseguibile non ha firma Authenticode: l'aggiornamento si fida di HTTPS e dell'account GitHub. Lo SHA-256 arriva dalla stessa release, quindi garantisce l'integrita' del file, non l'autenticita' di chi lo pubblica.
-- Il selftest verifica controllo, popup, download, SHA-256 e rifiuto di un file manomesso, ma non la sostituzione reale dell'exe e il riavvio (lo farebbe sul profilo vero dell'utente); la sostituzione e' coperta da un test unitario.
+- L'eseguibile non ha firma Authenticode (SmartScreen puo' avvisare al primo avvio). L'autenticita' degli aggiornamenti e' garantita dalla firma Ed25519: vedi "Aggiornamenti firmati".
+- Il selftest verifica controllo, popup, download, SHA-256 e firma; la sostituzione reale dell'exe, il riavvio e il ripristino li prova `scripts/prova_aggiornamento.py` in un'installazione temporanea.
 - Le copie con versione precedente alla 1.3.0 non hanno l'aggiornamento automatico: vanno aggiornate una volta a mano con `Chrust-Setup.exe`.
 - Se Chrust e' installato in una cartella senza permessi di scrittura, l'aggiornamento fallisce con un messaggio (l'installazione standard e' in `%LOCALAPPDATA%\Programs\Chrust`, scrivibile).
 
@@ -89,3 +89,11 @@
 - La pre-apertura al passaggio del mouse esegue per un attimo la pagina ripristinata anche se poi non la apri.
 - Il selftest automatico non prova l'avviso "Connessione non sicura": dopo la simulazione d'aggiornamento il test non riceve sempre altri fotogrammi, quindi termina col controllo della protezione dal tracciamento. L'avviso NON e' stato verificato a schermo nell'app reale e "Apri comunque" non e' provato fino in fondo: sono coperte solo la logica degli indirizzi (test unitari) e, in un giro precedente del selftest, l'attivazione dell'avviso. Per provarlo a mano c'e' la variabile `CHRUST_HTTPS_TEST_PORT`.
 - Le finestre popup vere (window.open con dimensioni) sono finestre di WebView2: senza barra di Chrust, adblock e scorciatoie.
+
+## Aggiornamenti firmati
+- **Finche' `crates/app/assets/update_key.pub` non contiene la tua chiave pubblica nessun aggiornamento viene accettato** e la Action si ferma. La chiave la crei tu (guida, "Pubblicare una versione").
+- Le copie fino alla 1.5.0 non conoscono la firma: il primo passaggio a una versione nuova usa ancora solo HTTPS e SHA-256.
+- La firma garantisce che il file l'hai approvato tu, non che il sorgente sia sano: se firmi l'exe compilato da GitHub ti fidi della Action. La procedura consigliata compila e firma in locale.
+- Se il PC si spegne nell'istante tra le due rinomine dell'eseguibile, `Chrust.exe` puo' mancare: basta rinominare `Chrust.exe.old`.
+- La copia dei dati comprende database, impostazioni, tema, sessione, archivio password e filtri personali, non i profili WebView2 (cookie e cache), che nessuna versione di Chrust modifica.
+- Una versione che si avvia bene e si guasta dopo i primi 8 secondi non viene annullata.

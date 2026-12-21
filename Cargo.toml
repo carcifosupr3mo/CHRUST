@@ -12,6 +12,7 @@ members = [
     "crates/google_hub",
     "crates/cloud_sync",
     "crates/common",
+    "crates/release_sign",
 ]
 
 [profile.release]

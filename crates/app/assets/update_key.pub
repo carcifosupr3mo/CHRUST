@@ -1,0 +1,4 @@
+# Chiave pubblica Ed25519 con cui Chrust verifica gli aggiornamenti (64 cifre esadecimali).
+# Si crea con:  cargo run --release -p release_sign -- chiave --file <fuori dal repository>
+# Per cambiare chiave: aggiungi la nuova sotto la vecchia, pubblica una versione firmata con la
+# vecchia, poi togli la vecchia.

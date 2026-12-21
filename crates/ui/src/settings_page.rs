@@ -596,6 +596,18 @@ impl SettingsState {
             ) {
                 actions.push(set("auto_update", x.to_string()));
             }
+            if let Some(x) = widgets::toggle_row(
+                ui,
+                c,
+                "update_guard",
+                "Torna indietro se un aggiornamento non parte",
+                Some(
+                    "La versione precedente resta di guardia: se la nuova non si avvia, riprende il suo posto con i tuoi dati e le schede",
+                ),
+                st.update_guard,
+            ) {
+                actions.push(set("update_guard", x.to_string()));
+            }
             widgets::row(
                 ui,
                 c,

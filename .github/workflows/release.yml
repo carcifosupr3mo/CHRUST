@@ -1,5 +1,7 @@
-# Pubblica una release quando cambia la versione in crates/app/Cargo.toml.
-# Le copie installate di Chrust la trovano da sole e propongono l'aggiornamento.
+# Prepara la BOZZA di una release quando cambia la versione in crates/app/Cargo.toml.
+# La bozza non arriva a nessuno finche' l'autore non aggiunge la firma e la pubblica a mano
+# (procedura in CHRUST_GUIDA_COMPLETA.md, "Pubblicare una versione"). La chiave privata non sta
+# qui e non sta nei segreti di GitHub.
 name: Release
 
 on:
@@ -38,6 +40,16 @@ jobs:
           }
           exit 0
 
+      - name: Chiave pubblica di firma presente
+        if: steps.ver.outputs.exists == 'false'
+        shell: pwsh
+        run: |
+          # senza chiave questa versione non potrebbe piu' ricevere aggiornamenti
+          if (-not (Select-String -Path crates/app/assets/update_key.pub -Pattern '^[0-9a-fA-F]{64}\s*$' -Quiet)) {
+            Write-Error "crates/app/assets/update_key.pub non contiene una chiave pubblica"
+            exit 1
+          }
+
       - name: Toolchain Rust
         if: steps.ver.outputs.exists == 'false'
         uses: dtolnay/rust-toolchain@stable
@@ -54,7 +66,7 @@ jobs:
         if: steps.ver.outputs.exists == 'false'
         run: cargo build --release --locked -p app
 
-      - name: Pubblica la release
+      - name: Prepara la bozza da firmare
         if: steps.ver.outputs.exists == 'false'
         shell: pwsh
         env:
@@ -70,4 +82,5 @@ jobs:
           [IO.File]::WriteAllText("$PWD/out/notes.md", ($notes -join "`n"))
           gh release create "v$v" out/Chrust-Setup.exe out/Chrust.exe out/Chrust.exe.sha256 `
             --repo "${{ github.repository }}" --target "${{ github.sha }}" `
-            --title "Chrust $v" --notes-file out/notes.md
+            --title "Chrust $v" --notes-file out/notes.md --draft
+          "Bozza v$v pronta. SHA-256 di Chrust.exe: ``$h``. Manca Chrust.exe.sig: firma in locale, carica e pubblica." >> $env:GITHUB_STEP_SUMMARY

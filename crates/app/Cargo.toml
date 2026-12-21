@@ -23,6 +23,8 @@ resource_mgr = { path = "../resource_mgr" }
 ui = { path = "../ui" }
 cloud_sync = { path = "../cloud_sync" }
 google_hub = { path = "../google_hub" }
+release_sign = { path = "../release_sign" }
+serde = { version = "1.0.230", features = ["derive"] }
 importer = { path = "../importer" }
 storage = { path = "../storage" }
 vault = { path = "../vault" }
@@ -30,6 +32,11 @@ zeroize = "1.9.2"
 ureq = { version = "3.6.0", default-features = false, features = ["rustls"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "bmp", "webp"] }
 windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_ProcessStatus", "Win32_System_Registry", "Win32_System_Threading", "Win32_System_Time", "Win32_Security_WinTrust", "Win32_Security_Cryptography", "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Controls_Dialogs", "Win32_UI_Controls", "Win32_UI_Shell_Common"] }
+
+[features]
+# Prova reale dell'aggiornamento in un'installazione temporanea (scripts/prova-aggiornamento.ps1):
+# chiave, versione e guasto simulato decisi alla compilazione. Mai attiva nelle release.
+update-test = []
 
 [build-dependencies]
 embed-resource = "3"
