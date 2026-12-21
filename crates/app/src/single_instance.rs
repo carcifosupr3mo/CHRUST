@@ -165,6 +165,15 @@ pub fn listen(
     Ok(())
 }
 
+/// Questa istanza non riceve piu' indirizzi.
+pub fn stop(paths: &AppPaths) {
+    let ours = std::fs::read_to_string(lock_path(paths))
+        .is_ok_and(|t| t.lines().nth(2) == Some(std::process::id().to_string().as_str()));
+    if ours {
+        let _ = std::fs::remove_file(lock_path(paths));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

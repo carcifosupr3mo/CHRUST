@@ -370,6 +370,7 @@ impl BrowserApp {
                         url: text("url").trim().into(),
                         user: text("user").trim().into(),
                         password: text("password"),
+                        networks: Vec::new(),
                     },
                     _ => Place::Drive,
                 };
@@ -471,7 +472,7 @@ impl BrowserApp {
                             ..Field::default()
                         }))
                         .with(Part::Note(
-                            "http:// e' ammesso solo nella rete di casa: li' la password del server viaggia in chiaro, i dati di Chrust restano cifrati.".into(),
+                            "Preferisci https://. Con http:// la password del server viaggia in chiaro, quindi Chrust sincronizza solo nella rete in cui lo attivi; i dati restano sempre cifrati.".into(),
                         )),
                 )
                 .only_if(

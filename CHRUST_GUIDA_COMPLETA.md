@@ -281,6 +281,14 @@ Il pulsante **Assistente** usa un modello sul tuo PC: serve un programma come [O
 - L'assistente risponde soltanto: non clicca, non compila e non esegue nulla, neanche se una pagina glielo chiede.
 - Non legge mai pagine con campi password o di pagamento, né schede temporanee.
 
+### Estensioni
+Menu → **Estensioni**, o l'icona del puzzle. Chrust usa estensioni Chromium **scompattate**: scarica il file .zip dal sito dell'autore, estrailo e scegli la cartella che contiene `manifest.json`.
+
+- Prima di installare leggi cosa potrà fare, in parole semplici. Un'estensione con accesso a tutti i siti può leggere anche le password: aggiungila solo se ti fidi.
+- Ogni estensione si attiva per workspace e identità. Nelle schede temporanee non gira mai.
+- La pagina contiene l'elenco di cosa funziona e cosa no. Provate: Dark Reader, uBlock Origin Lite e Vimium. Non è il Chrome Web Store: alcune estensioni non funzioneranno.
+- Se una non parte subito, ricarica la pagina o riavvia Chrust. In modalità sicura sono tutte in pausa.
+
 ### Sincronizzazione tra PC
 Menu → **Sincronizzazione**. Scegli dove tenere i dati: una **cartella** (disco di rete, chiavetta, cartella già allineata da un altro programma), un **server WebDAV** (NAS, Nextcloud) o **Google Drive**. Usa la stessa password di sincronizzazione su tutti i PC.
 
@@ -370,6 +378,7 @@ Molte si possono cambiare in Impostazioni e valgono ovunque, anche con il cursor
 | `common` | percorsi, impostazioni, log |
 | `rules` | decisione delle regole automatiche |
 | `local_ai` | collegamento a un modello locale |
+| `extensions` | lettura, permessi e copia delle estensioni |
 | `release_sign` | verifica della firma degli aggiornamenti e strumento `chrust-firma` |
 
 ### Scelte principali

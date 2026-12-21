@@ -20,6 +20,7 @@ mod automation;
 mod background;
 mod center;
 mod ext;
+mod extensions;
 mod gweb;
 mod identity;
 mod predictor;
@@ -186,6 +187,9 @@ pub struct BrowserApp {
     pub(crate) predict: predictor::Predictor,
     pub(crate) assistant: assistant::Assistant,
     pub(crate) sync: sync::SyncState,
+    pub(crate) exts: extensions::Extensions,
+    /// Scheda su cui e' aperto il menu immagine.
+    image_tab: TabId,
 }
 
 /// Funzionamento regolare dopo il quale un avvio e' considerato riuscito.
@@ -273,6 +277,12 @@ impl BrowserApp {
             // stesso ambiente WebView2 della finestra che ha aperto questa
             engine.set_browser_args(std::env::var("CHRUST_ENGINE_ARGS").ok());
         }
+        engine.set_extensions(if crate::is_secondary_window() {
+            std::env::var("CHRUST_ENGINE_EXTENSIONS").is_ok_and(|v| v == "1")
+        } else {
+            feat.settings.extensions && !crate::startup::safe_mode()
+        });
+        crate::EXTENSIONS.store(engine.extensions_on(), std::sync::atomic::Ordering::Relaxed);
         let wake_ctx = ctx.clone();
         feat.start_adblock_worker(&paths, move || wake_ctx.request_repaint());
         engine.set_filter(std::sync::Arc::new(BlockFilter(feat.adblock.clone())));
@@ -391,6 +401,8 @@ impl BrowserApp {
             predict: Default::default(),
             assistant: Default::default(),
             sync: Default::default(),
+            exts: Default::default(),
+            image_tab: 0,
         };
         app.init_background();
         app.shell.onboarding.open =
@@ -410,6 +422,7 @@ impl BrowserApp {
         }
         app.apply_shortcuts();
         app.load_rules();
+        app.load_extensions();
         app.load_habits();
         app.apply_resource_settings();
         crate::library::set_auto_lock_minutes(app.feat.settings.vault_lock_minutes);
@@ -813,6 +826,17 @@ impl BrowserApp {
         self.model.open(url, background)
     }
 
+    /// Apre `url` per conto della scheda `from`: stessa identita', quindi stessi accessi (e
+    /// nessuna traccia, se e' temporanea).
+    fn open_from(&mut self, from: TabId, url: &str, background: bool) -> TabId {
+        let identity = self.model.tab(from).map(|t| t.identity.clone());
+        let id = self.open_url(url, background);
+        if let (Some(t), Some(identity)) = (self.model.tab_mut(id), identity) {
+            t.identity = identity;
+        }
+        id
+    }
+
     fn px(&self, r: egui::Rect) -> PxRect {
         PxRect {
             x: (r.min.x * self.ppp).round() as i32,
@@ -887,14 +911,10 @@ impl BrowserApp {
                 }
                 EngineEvent::NewTab { url, from } => {
                     // il collegamento aperto da una scheda ne eredita l'identita'
-                    let identity = self.model.tab(from).map(|t| t.identity.clone());
-                    if let Some(identity) = identity
+                    if self.model.tab(from).is_some()
                         && (url.starts_with("http://") || url.starts_with("https://"))
                     {
-                        let id = self.open_url(&url, false);
-                        if let Some(t) = self.model.tab_mut(id) {
-                            t.identity = identity;
-                        }
+                        self.open_from(from, &url, false);
                     }
                 }
                 EngineEvent::Ipc { tab, msg, source } => self.apply_ipc(tab, &msg, &source),
@@ -948,6 +968,7 @@ impl BrowserApp {
                         (None, None) => egui::pos2(200.0, 200.0),
                     };
                     tracing::debug!("menu immagine aperto in {at:?}");
+                    self.image_tab = tab;
                     self.shell.open_image_menu(src, commands, at);
                     self.ctx.request_repaint();
                 }
@@ -988,6 +1009,19 @@ impl BrowserApp {
                 EngineEvent::GoogleSession { profile, signed_in } => {
                     self.on_google_session(&profile, signed_in);
                 }
+                EngineEvent::DevTools { tab, tag, result } => {
+                    if let Err(e) = &result {
+                        tracing::warn!("DevTools {tag} nella scheda {tab}: {e}");
+                    }
+                }
+                EngineEvent::Extensions { profile, list } => {
+                    self.extensions_listed(&profile, &list);
+                }
+                EngineEvent::ExtensionAdded {
+                    profile,
+                    dir,
+                    result,
+                } => self.extension_added(&profile, &dir, result),
                 EngineEvent::HttpsUpgrade { tab, url } => {
                     tracing::info!("solo HTTPS: scheda {tab} portata su {url}");
                     let _ = self.engine.load_url(tab, &url);
@@ -2397,8 +2431,10 @@ impl BrowserApp {
             ZoomOp::Out => (t.zoom - 0.1).max(0.25),
             ZoomOp::Reset => 1.0,
         };
-        let (z, host) = (t.zoom, host_of(&t.url));
-        self.lib.set_zoom(&host, z);
+        let (z, host, temporary) = (t.zoom, host_of(&t.url), t.is_temporary());
+        if !temporary {
+            self.lib.set_zoom(&host, z);
+        }
         let _ = self.engine.zoom(id, z);
     }
 
@@ -2481,6 +2517,7 @@ impl BrowserApp {
     /// (immagine vera negli appunti, finestra "Salva con nome" di Windows).
     fn image_command(&mut self, cmd: ui::actions::ImageCmd, src: String) {
         use ui::actions::ImageCmd;
+        let tab = self.image_tab;
         let native = match cmd {
             ImageCmd::Save => Some("saveImageAs"),
             ImageCmd::Copy => Some("copyImage"),
@@ -2500,7 +2537,7 @@ impl BrowserApp {
         self.engine.dismiss_context_menu();
         match cmd {
             ImageCmd::Open => {
-                self.open_url(&src, true);
+                self.open_from(tab, &src, true);
             }
             ImageCmd::CopyAddress => self.apply(Action::CopyText(src)),
             ImageCmd::Search if src.starts_with("http://") || src.starts_with("https://") => {
@@ -2508,7 +2545,7 @@ impl BrowserApp {
                     "https://lens.google.com/uploadbyurl?url={}",
                     percent_encode(&src)
                 );
-                self.open_url(&url, false);
+                self.open_from(tab, &url, false);
             }
             _ => {}
         }
@@ -2661,6 +2698,12 @@ impl BrowserApp {
         if let Some(t) = self.model.tab_mut(id) {
             t.view_created();
         }
+        if self.engine.tab_count() == 1
+            && let Some(pid) = self.engine.browser_pid()
+        {
+            crate::reaper::note(&self.paths, pid);
+        }
+        self.extensions_tab_created(&opts.profile, opts.private);
         if muted {
             let _ = self.engine.set_muted(id, true);
         }
@@ -2894,6 +2937,9 @@ impl eframe::App for BrowserApp {
         }
         self.track_hover(&ctx, out.hover_tab.or(self.test_hover));
         self.predictor_tick(&ctx);
+        if self.exts.seen_tab.replace(self.model.active) != Some(self.model.active) {
+            self.extensions_changed();
+        }
         if self.shell.sidebar_open
             && self.assistant.seen_tab.replace(self.model.active) != Some(self.model.active)
         {

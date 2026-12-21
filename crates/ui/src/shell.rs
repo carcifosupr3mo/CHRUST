@@ -116,6 +116,8 @@ pub struct Shell {
     pub url_text: String,
     url_editing: bool,
     focus_url: bool,
+    /// Estensioni attive nella scheda in uso: (nome, pagina da aprire).
+    pub extensions: Vec<(String, Option<String>)>,
     last_synced: (TabId, String),
     pub palette: Palette,
     pub find_open: bool,
@@ -216,6 +218,7 @@ impl Shell {
             url_text: String::new(),
             url_editing: false,
             focus_url: false,
+            extensions: Vec::new(),
             last_synced: (0, String::new()),
             palette: Palette::default(),
             find_open: false,

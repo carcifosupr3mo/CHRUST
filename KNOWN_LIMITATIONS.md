@@ -137,3 +137,14 @@
 - Le impostazioni della 1.5.0 e quelle nuove non si scambiano: aggiorna tutti i PC. Segnalibri, cronologia, password e permessi restano compatibili.
 - Sfondi scelti da un file, estensioni e pagine archiviate non si sincronizzano.
 - Script oltre 1 MB restano sul PC.
+## Estensioni
+- Solo cartelle scompattate con manifest 3. Nessun supporto al Chrome Web Store, nessun aggiornamento automatico: per aggiornare si ripete l'aggiunta con la versione nuova.
+- **Non funzionano** `tabs.create`, `windows.create`, `action.openPopup` e `sidePanel.open`: un'estensione che ne ha bisogno puo' fermarsi, e i suoi comandi "apri in una nuova scheda" non aprono nulla.
+- Appena installata, un'estensione puo' non agire sulla prima pagina ricaricata (visto con Vimium 1 volta su 3): ricarica di nuovo. Dopo il riavvio ha funzionato 3 volte su 3.
+- Una scheda chiesta da un'estensione resta una pagina invisibile fino alla chiusura di Chrust e occupa memoria.
+- La finestrella dell'estensione si apre in una scheda normale, quindi "la scheda attiva" per lei e' se stessa.
+- **Non verificato:** se compaiono le notifiche e le voci nel menu contestuale delle estensioni, se partono le loro scorciatoie da tastiera.
+- Chrust non controlla il codice delle estensioni. Non si sincronizzano tra PC.
+
+## Immagini delle pagine ibernate
+- Un modulo con password o carta dentro un riquadro (iframe) di un altro sito non e' leggibile da Chrust: l'immagine viene esclusa solo se il riquadro sembra di pagamento. Una password in un riquadro di accesso esterno resta comunque coperta dai pallini.

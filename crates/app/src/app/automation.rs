@@ -39,6 +39,8 @@ pub(crate) struct Automation {
     /// Siti che le regole scuriscono o proteggono dall'ibernazione, fino alla chiusura.
     pub(super) dark: HashSet<String>,
     pub(super) awake: HashSet<String>,
+    /// La regola in corso riguarda una scheda temporanea: il sito non si scrive da nessuna parte.
+    private: bool,
 }
 
 /// Dove deve aprirsi un sito secondo le regole.
@@ -163,10 +165,13 @@ impl BrowserApp {
     }
 
     fn log_rule(&mut self, v: &Verdict, did: String) {
-        tracing::info!("regola «{}»: {} -> {did}", v.name, v.why);
-        self.auto
-            .log
-            .push((now_ms(), v.name.clone(), v.why.clone(), did));
+        let why = if self.auto.private {
+            "in una scheda temporanea".to_string()
+        } else {
+            v.why.clone()
+        };
+        tracing::info!("regola «{}»: {why} -> {did}", v.name);
+        self.auto.log.push((now_ms(), v.name.clone(), why, did));
         let extra = self.auto.log.len().saturating_sub(MAX_LOG);
         self.auto.log.drain(..extra);
         self.tool_changed(Tool::Rules);
@@ -333,6 +338,7 @@ impl BrowserApp {
         if known.as_deref() == Some(host.as_str()) {
             return;
         }
+        self.auto.private = self.model.tab(tab).is_some_and(|t| t.is_temporary());
         for v in self.fired(&Event::Site { host: host.clone() }, &host) {
             for a in &v.then {
                 if matches!(a, Act::Identity { .. } | Act::Workspace { .. }) {
@@ -343,6 +349,7 @@ impl BrowserApp {
                 self.log_rule(&v, did);
             }
         }
+        self.auto.private = false;
     }
 
     pub(super) fn workspace_entered(&mut self, id: &str) {

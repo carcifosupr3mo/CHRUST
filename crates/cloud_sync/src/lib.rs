@@ -241,10 +241,10 @@ impl SyncKey {
     pub fn from_remote(master: &str, blob: &[u8]) -> Result<Self> {
         let (header, _) = Header::decode(blob).map_err(|e| SyncError::Invalid(e.to_string()))?;
         // Un bundle remoto con parametri KDF deboli (manomesso da chi scrive sul Drive)
-        // renderebbe economico il brute force dei bundle futuri: sotto il profilo Eco si rifiuta.
-        if !strong_enough(header.params) {
+        // renderebbe economico il brute force dei bundle futuri; con parametri enormi bloccherebbe il PC.
+        if !acceptable(header.params) {
             return Err(SyncError::Invalid(format!(
-                "parametri di cifratura troppo deboli nel bundle remoto ({} KiB, t={})",
+                "parametri di cifratura non ammessi nel pacchetto condiviso ({} KiB, t={})",
                 header.params.m_kib, header.params.t
             )));
         }
@@ -254,10 +254,14 @@ impl SyncKey {
     }
 }
 
-/// Parametri almeno pari al profilo Eco (64 MiB, 3 iterazioni), il minimo usato dall'app.
-pub fn strong_enough(p: KdfParams) -> bool {
+/// Parametri tra il profilo Eco (64 MiB, 3 iterazioni), il minimo usato dall'app, e il doppio del
+/// piu' alto: un pacchetto manomesso non deve ne' indebolire la chiave ne' bloccare il PC.
+pub fn acceptable(p: KdfParams) -> bool {
     let eco = KdfParams::for_profile("eco");
-    p.m_kib >= eco.m_kib && p.t >= eco.t
+    let top = KdfParams::for_profile("workstation");
+    (eco.m_kib..=top.m_kib * 2).contains(&p.m_kib)
+        && (eco.t..=top.t * 2).contains(&p.t)
+        && (1..=top.p * 2).contains(&p.p)
 }
 
 pub fn seal(bundle: &Bundle, key: &SyncKey) -> Result<Vec<u8>> {
@@ -488,6 +492,14 @@ mod tests {
             SyncKey::from_remote("master", &weak_blob),
             Err(SyncError::Invalid(_))
         ));
+        assert!(acceptable(KdfParams::for_profile("workstation")));
+        for (m_kib, t, p) in [
+            (2 * 1024 * 1024, 3, 1),
+            (64 * 1024, 64, 1),
+            (64 * 1024, 3, 16),
+        ] {
+            assert!(!acceptable(KdfParams { m_kib, t, p }));
+        }
         let key = SyncKey::new("master", KdfParams::for_profile("eco")).unwrap();
         let blob = seal(&b, &key).unwrap();
         assert_eq!(open(&blob, &key).unwrap(), b);

@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "Sonda di compatibilita'",
+  "description": "Prova quali API delle estensioni funzionano dentro Chrust.",
+  "version": "1.0",
+  "default_locale": "it",
+  "permissions": ["alarms", "bookmarks", "contextMenus", "cookies", "declarativeNetRequest", "downloads", "history", "identity", "idle", "management", "notifications", "offscreen", "scripting", "sidePanel", "storage", "tabs", "webNavigation", "webRequest"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "sw.js" },
+  "action": { "default_popup": "popup.html", "default_title": "Sonda" },
+  "options_ui": { "page": "opzioni.html", "open_in_tab": true },
+  "commands": {
+    "prova": { "suggested_key": { "default": "Alt+Shift+9" }, "description": "Prova" }
+  },
+  "content_scripts": [
+    { "matches": ["http://127.0.0.1/*"], "js": ["pagina.js"], "run_at": "document_end" }
+  ]
+}

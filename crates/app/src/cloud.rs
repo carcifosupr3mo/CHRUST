@@ -39,10 +39,28 @@ pub enum Place {
         url: String,
         user: String,
         password: String,
+        /// Reti in cui e' stata attivata (vuoto con https): in http la password del server non
+        /// parte verso una rete sconosciuta che usa gli stessi indirizzi.
+        #[serde(default)]
+        networks: Vec<String>,
     },
 }
 
 impl Place {
+    fn plain_http(&self) -> bool {
+        matches!(self, Place::WebDav { url, .. } if !url.trim().to_ascii_lowercase().starts_with("https:"))
+    }
+
+    /// La rete attuale e' una di quelle di allora.
+    fn at_home(&self, now: impl FnOnce() -> Vec<String>) -> bool {
+        match self {
+            Place::WebDav { networks, .. } if self.plain_http() && !networks.is_empty() => {
+                now().iter().any(|n| networks.contains(n))
+            }
+            _ => true,
+        }
+    }
+
     fn label(&self) -> String {
         match self {
             Place::Drive => "Google Drive".into(),
@@ -885,11 +903,24 @@ impl Worker {
                 url,
                 user,
                 password,
-            } => Box::new(WebDav::new(url, user, password)?),
+                ..
+            } => {
+                if !place.at_home(crate::network::connected) {
+                    return Err(TransportError::Unreachable(
+                        "non sei nella rete del server: riprovo quando torni".into(),
+                    ));
+                }
+                Box::new(WebDav::new(url, user, password)?)
+            }
         })
     }
 
-    fn enable_sync(&mut self, ws: &str, place: Place, master: &str) {
+    fn enable_sync(&mut self, ws: &str, mut place: Place, master: &str) {
+        if place.plain_http()
+            && let Place::WebDav { networks, .. } = &mut place
+        {
+            *networks = crate::network::connected();
+        }
         let key = (|| {
             match &place {
                 Place::Drive => {}
@@ -898,6 +929,7 @@ impl Worker {
                     url,
                     user,
                     password,
+                    ..
                 } => WebDav::new(url, user, password)?.create()?,
             }
             let mut t = self.transport(ws, &place)?;
@@ -1266,4 +1298,26 @@ fn zeroize_box(key: [u8; 32]) -> vault::container::KeyBytes {
 
 pub fn tz_offset_minutes() -> i32 {
     crate::library::tz_offset_minutes()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Place;
+
+    #[test]
+    fn plain_http_only_in_the_network_where_it_was_enabled() {
+        let dav = |url: &str, nets: &[&str]| Place::WebDav {
+            url: url.into(),
+            user: "io".into(),
+            password: "x".into(),
+            networks: nets.iter().map(|n| (*n).to_string()).collect(),
+        };
+        let cafe = || vec!["bar".to_string()];
+        assert!(!dav("http://nas/x", &["casa"]).at_home(cafe));
+        assert!(!dav("http://nas/x", &["casa"]).at_home(Vec::new));
+        assert!(dav("http://nas/x", &["casa", "bar"]).at_home(cafe));
+        assert!(dav("https://nas.example.com/x", &["casa"]).at_home(cafe));
+        assert!(Place::Drive.at_home(cafe));
+        assert!(!format!("{:?}", crate::network::connected()).contains("password"));
+    }
 }

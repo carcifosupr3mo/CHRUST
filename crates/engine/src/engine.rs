@@ -186,6 +186,23 @@ pub enum EngineEvent {
         tab: TabId,
         url: String,
     },
+    /// Risposta a `Engine::devtools` (JSON, o l'errore).
+    DevTools {
+        tab: TabId,
+        tag: u64,
+        result: Result<String, String>,
+    },
+    /// Esito di `Engine::add_extension`.
+    ExtensionAdded {
+        profile: String,
+        dir: PathBuf,
+        result: Result<crate::ExtensionInfo, String>,
+    },
+    /// Risposta a `Engine::list_extensions`.
+    Extensions {
+        profile: String,
+        list: Vec<crate::ExtensionInfo>,
+    },
     /// "Solo HTTPS": una navigazione http:// e' stata fermata; aprire `url` (https).
     HttpsUpgrade {
         tab: TabId,
@@ -430,6 +447,8 @@ var dirty=false,odd=false,inner=null,wasPw=new WeakSet(),wait=0;
 document.addEventListener('input',function(e){var x=e.target;if(!(x instanceof HTMLInputElement||x instanceof HTMLTextAreaElement||x instanceof HTMLSelectElement))odd=true;
 if(!dirty){dirty=true;post({t:'dirty',v:true})}},true);
 document.addEventListener('focusin',function(e){if(e.target&&e.target.type==='password')wasPw.add(e.target)},true);
+try{new MutationObserver(function(l){l.forEach(function(m){if(String(m.oldValue).toLowerCase()==='password')wasPw.add(m.target)})})
+.observe(document,{subtree:true,attributes:true,attributeFilter:['type'],attributeOldValue:true})}catch(e){}
 if(window===window.top)document.addEventListener('scroll',function(e){if(e.target!==document&&e.target.scrollHeight>e.target.clientHeight+200)inner=e.target;
 clearTimeout(wait);wait=setTimeout(function(){post({t:'scroll',x:scrollX,y:scrollY})},600)},{capture:true,passive:true});
 var path=function(e){var p=[];while(e&&e.nodeType===1&&p.length<14){if(e.id&&document.querySelectorAll('#'+CSS.escape(e.id)).length===1){p.unshift('#'+CSS.escape(e.id));break}
@@ -440,11 +459,15 @@ var v=!!x&&(x.isContentEditable||x.tagName==='TEXTAREA'||x.tagName==='IFRAME'||(
 if(v!==was){was=v;post({t:'edit',v:v})}};
 if(window===window.top){['focusin','focusout'].forEach(function(k){document.addEventListener(k,function(){setTimeout(editor,0)},true)});
 addEventListener('blur',function(){setTimeout(editor,30)})}
-var secret=/pass|pwd|\bpin\b|otp|cvv|cvc|csc|card|carta|iban|secret|segret|token|codice|code|ssn|fiscal|one-time|cc-/i;
+var secret=/pass|pwd|\bpw\b|\bpin\b|otp|cvv|cvc|csc|card|carta|iban|secret|segret|token|codice|code|ssn|fiscal|one-time|cc-/i;
+var code=/pass|pwd|\bpw\b|\bpin\b|otp|cvv|cvc|csc|iban|secret|segret|one-time|cc-|card.?num|numero.?(di.?|della.?)?carta|(security|verif|auth)\w*.?code|codice.?(di.?)?(sicur|verif|acces)/i;
+var pay=/stripe|adyen|braintree|paypal|checkout|squareup|saferpay|datatrans|worldpay|worldline|nexi|klarna|payment|pagament|card.?num|cvv|cvc|3ds/i;
+var names=function(e){var lab=e.labels&&e.labels[0]?e.labels[0].textContent:'';
+return [e.name,e.id,e.getAttribute('autocomplete'),e.placeholder,e.getAttribute('aria-label'),lab].join(' ')};
+var shown=function(e){var r=e.getClientRects()[0];return !!r&&r.width>8&&r.height>8};
 var luhn=function(s){if(!/^\d{12,19}$/.test(s))return false;for(var i=s.length-1,k=0,t=0;i>=0;i--,k++){var d=+s[i];if(k%2){d*=2;if(d>9)d-=9}t+=d}return t%10===0};
 var hidden=function(e){var t=(e.type||'').toLowerCase();if(t==='password'||t==='hidden'||t==='file'||wasPw.has(e))return true;
-var lab=e.labels&&e.labels[0]?e.labels[0].textContent:'';
-return secret.test([e.name,e.id,e.getAttribute('autocomplete'),e.placeholder,e.getAttribute('aria-label'),lab].join(' '))||luhn(String(e.value).replace(/[\s-]/g,''))};
+return secret.test(names(e))||luhn(String(e.value).replace(/[\s-]/g,''))};
 document.addEventListener('submit',function(){dirty=false;post({t:'dirty',v:false})},true);
 var top=window===window.top;
 var cred=function(){if(!top)return;var p=document.querySelector('input[type=password]');if(!p||!p.value)return;
@@ -467,10 +490,11 @@ var d=0;for(var i=0;i<e.options.length;i++)if(e.options[i].defaultSelected)d=i;r
 window.__chrustState=function(){var f=[],lost=odd,sens=false,all=document.querySelectorAll('input,textarea,select');
 for(var i=0;i<all.length&&i<2000;i++){var e=all[i],t=(e.type||'').toLowerCase(),box=t==='checkbox'||t==='radio';
 if(/^(submit|button|reset|image)$/.test(t))continue;var ac=(e.getAttribute('autocomplete')||'');
-if((t==='password'||/cc-|one-time/.test(ac)||luhn(String(e.value).replace(/[\s-]/g,'')))&&e.offsetParent!==null)sens=true;
+if(!box&&t!=='hidden'&&e.tagName!=='SELECT'&&shown(e)&&(t==='password'||/cc-|one-time/.test(ac)||(e.value&&(wasPw.has(e)||code.test(names(e))||luhn(String(e.value).replace(/[\s-]/g,''))))))sens=true;
 var changed=box?e.checked!==e.defaultChecked:e.tagName==='SELECT'?picked(e):e.value!==e.defaultValue;
 if(!changed||t==='hidden')continue;if(hidden(e)||f.length>=60||String(e.value).length>4000||e.multiple){lost=true;continue}
 f.push([path(e),box?'check':'value',box?(e.checked?'1':'0'):e.value])}
+var fr=document.querySelectorAll('iframe');for(var j=0;j<fr.length&&j<100;j++)if(shown(fr[j])&&pay.test([fr[j].src,fr[j].name,fr[j].title].join(' ')))sens=true;
 var n=inner&&inner.isConnected&&inner.scrollTop>0?[path(inner),inner.scrollTop,inner.scrollLeft]:null;
 return {x:scrollX,y:scrollY,dirty:dirty,href:location.href,inner:n,fields:f,lossless:!lost,sensitive:sens}};
 var gh=/(^|\.)(google\.[a-z.]+|youtube\.com)$/.test(location.hostname);
@@ -599,6 +623,8 @@ pub struct Engine {
     https: Rc<HttpsGuard>,
     /// Protezione dal tracciamento di WebView2: 1 base, 2 bilanciata, 3 rigorosa.
     tracking_level: std::cell::Cell<i32>,
+    /// Supporto alle estensioni: si decide prima di creare l'ambiente WebView2, che e' uno solo.
+    extensions: bool,
     /// One WebContext per data directory is unnecessary: profiles share the environment.
     _marker: (),
 }
@@ -835,6 +861,7 @@ impl Engine {
             filter_stats: Rc::new(std::cell::Cell::new(FilterStats::default())),
             pending_menu: Rc::new(RefCell::new(None)),
             download_reasons: Rc::new(RefCell::new(HashMap::new())),
+            extensions: false,
             _marker: (),
             download_dir,
         }
@@ -919,7 +946,9 @@ impl Engine {
                 .clone()
                 .unwrap_or_else(|| browser_args(self.ram));
             self.args_used = Some(args.clone());
-            builder = builder.with_additional_browser_args(args);
+            builder = builder
+                .with_additional_browser_args(args)
+                .with_browser_extensions_enabled(self.extensions);
         }
         // "Solo HTTPS" sull'indirizzo iniziale: la scheda nasce gia' in https (fermare una
         // navigazione mentre WebView2 crea la scheda la lascerebbe appesa)
@@ -2491,6 +2520,72 @@ impl Engine {
                 tab.mem_low = want;
             }
         }
+    }
+
+    /// Vale solo prima della prima scheda; tutte le finestre devono usare lo stesso valore.
+    pub fn set_extensions(&mut self, on: bool) {
+        self.extensions = on;
+    }
+
+    pub fn extensions_on(&self) -> bool {
+        self.extensions
+    }
+
+    pub(crate) fn core_for_profile(
+        &self,
+        profile: &str,
+    ) -> Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2> {
+        self.tabs
+            .values()
+            .find(|t| t.profile == profile)
+            .map(|t| t.view.webview())
+    }
+
+    /// Chiama un metodo del DevTools Protocol sulla scheda: arriva `DevTools` con lo stesso `tag`.
+    pub fn devtools(
+        &self,
+        id: TabId,
+        method: &str,
+        params: &str,
+        tag: u64,
+    ) -> Result<(), EngineError> {
+        use windows::core::HSTRING;
+        let core = self.tab(id)?.view.webview();
+        let sink = self.sink();
+        let handler = webview2_com::CallDevToolsProtocolMethodCompletedHandler::create(Box::new(
+            move |code, json| {
+                sink(EngineEvent::DevTools {
+                    tab: id,
+                    tag,
+                    result: code.map(|()| json).map_err(|e| e.message()),
+                });
+                Ok(())
+            },
+        ));
+        // SAFETY: interfaccia e stringhe valide per la chiamata; il gestore vive finche' serve.
+        unsafe {
+            core.CallDevToolsProtocolMethod(
+                &HSTRING::from(method),
+                &HSTRING::from(params),
+                &handler,
+            )
+        }
+        .map_err(|e| EngineError::Com(e.to_string()))
+    }
+
+    /// Processo principale di WebView2 (uno per profilo di Chrust), se c'e' almeno una scheda.
+    pub fn browser_pid(&self) -> Option<u32> {
+        let core = self.tabs.values().next()?.view.webview();
+        let mut pid = 0u32;
+        // SAFETY: interfaccia COM valida; `pid` e' un puntatore di uscita valido.
+        unsafe { core.BrowserProcessId(&mut pid) }.ok()?;
+        (pid != 0).then_some(pid)
+    }
+
+    /// Consegna eventi dai gestori asincroni di WebView2.
+    pub(crate) fn sink(&self) -> impl Fn(EngineEvent) + 'static {
+        let (events, waker) = (self.events.clone(), self.waker.clone());
+        move |e| Self::push(&events, &waker, e)
     }
 
     pub fn ram_policy(&self) -> RamPolicy {

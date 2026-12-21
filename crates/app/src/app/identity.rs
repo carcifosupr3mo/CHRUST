@@ -66,6 +66,10 @@ impl BrowserApp {
             if let Some(t) = self.model.tab_mut(tab) {
                 self.snapshots.forget(&t.uid);
                 t.uid = common::new_uid();
+                if t.is_temporary() {
+                    t.nav_history = vec![t.url.clone()];
+                    t.nav_idx = 0;
+                }
                 t.identity = identity;
                 t.title.clear();
                 t.dirty = false;

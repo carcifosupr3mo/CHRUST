@@ -133,7 +133,7 @@ pub const WORKSPACE_KEYS: [&str; 15] = [
 
 /// Voci che riguardano questo PC e non si sincronizzano: percorsi, limiti di memoria, schermo,
 /// stato interno, memoria personale. Quelle dei workspace viaggiano con il loro workspace.
-pub const LOCAL_KEYS: [&str; 27] = [
+pub const LOCAL_KEYS: [&str; 28] = [
     "workspaces",
     "active_workspace",
     "identities",
@@ -151,6 +151,7 @@ pub const LOCAL_KEYS: [&str; 27] = [
     "ultra_ram",
     "hw_accel",
     "ui_scale",
+    "extensions",
     "assistant",
     "assistant_url",
     "assistant_model",
@@ -279,6 +280,8 @@ pub struct Settings {
     pub hibernate_previews: bool,
     /// Macchina del tempo: istantanee di finestre, workspace e schede quando cambiano.
     pub timeline: bool,
+    /// Estensioni Chromium scompattate (vale dal prossimo avvio).
+    pub extensions: bool,
     /// Assistente locale: modello su questo PC (Ollama, LM Studio o compatibili).
     pub assistant: bool,
     /// Indirizzo del server (vuoto = cerca sulle porte note).
@@ -421,6 +424,7 @@ impl Default for Settings {
             safe_mode_auto: true,
             hibernate_previews: true,
             timeline: true,
+            extensions: true,
             assistant: true,
             assistant_url: String::new(),
             assistant_model: String::new(),

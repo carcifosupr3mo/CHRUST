@@ -9,6 +9,8 @@ mod features;
 mod fixtures;
 mod install;
 mod library;
+mod network;
+mod reaper;
 mod resources;
 mod selftest;
 mod setup_ui;
@@ -178,15 +180,40 @@ fn offer_install(paths: &AppPaths, cli: &Cli) -> anyhow::Result<bool> {
 
 /// True nel processo di una finestra aggiuntiva (scheda trascinata fuori).
 static SECONDARY: AtomicBool = AtomicBool::new(false);
+/// Le finestre aggiuntive usano lo stesso ambiente WebView2: stesso supporto alle estensioni.
+pub static EXTENSIONS: AtomicBool = AtomicBool::new(false);
+
+fn extensions_flag() -> &'static str {
+    if EXTENSIONS.load(Ordering::Relaxed) {
+        "1"
+    } else {
+        "0"
+    }
+}
 
 pub fn is_secondary_window() -> bool {
     SECONDARY.load(Ordering::Relaxed)
+}
+
+fn selftest_dir() -> Option<std::path::PathBuf> {
+    // solo una cartella di prova: mai il profilo vero
+    std::env::var_os("CHRUST_SELFTEST_DIR")
+        .map(std::path::PathBuf::from)
+        .filter(|d| {
+            d.is_absolute()
+                && d.file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with("Chrust-selftest-"))
+        })
 }
 
 /// Cartella dei dati: quella abituale, quella indicata da `CHRUST_DATA_DIR` (misure e prove
 /// senza toccare il profilo vero) o una temporanea per il selftest.
 fn data_paths(selftest: bool) -> anyhow::Result<AppPaths> {
     if selftest {
+        // stessa cartella in due avvii: prove di cio' che deve restare dopo il riavvio
+        if let Some(dir) = selftest_dir() {
+            return Ok(AppPaths::with_root(dir));
+        }
         let dir = std::env::temp_dir().join(format!("Chrust-selftest-{}", std::process::id()));
         return Ok(AppPaths::with_root(dir));
     }
@@ -206,6 +233,7 @@ pub fn spawn_restored_window(
     let mut cmd = std::process::Command::new(std::env::current_exe()?);
     cmd.env("CHRUST_DATA_DIR", root)
         .env("CHRUST_ENGINE_ARGS", engine_args)
+        .env("CHRUST_ENGINE_EXTENSIONS", extensions_flag())
         .args(["--new-window", "--restore-window", uid]);
     if !workspace.is_empty() {
         cmd.args(["--workspace", workspace]);
@@ -238,6 +266,7 @@ pub fn spawn_window(
     let mut cmd = std::process::Command::new(exe);
     cmd.env("CHRUST_DATA_DIR", root)
         .env("CHRUST_ENGINE_ARGS", engine_args)
+        .env("CHRUST_ENGINE_EXTENSIONS", extensions_flag())
         .arg("--new-window");
     if let Some((x, y)) = pos {
         cmd.arg("--window-pos").arg(format!("{x:.0},{y:.0}"));
@@ -366,6 +395,7 @@ fn main() -> anyhow::Result<()> {
         return Err(anyhow::anyhow!("WebView2 Runtime assente: {e}"));
     }
 
+    reaper::start(&paths);
     mark_startup("WebView2 Runtime");
     let test_cfg = if cli.selftest {
         let dir = fixtures::find_fixture_dir()
@@ -447,11 +477,16 @@ fn main() -> anyhow::Result<()> {
         }),
     )
     .map_err(|e| anyhow::anyhow!("{e}"))?;
+    if !cli.new_window {
+        // da qui un nuovo avvio e' un'istanza sua, non passa l'indirizzo a questa che finisce
+        single_instance::stop(&paths);
+    }
     // chiusa normalmente dall'utente: la nuova versione ha funzionato
     update_guard::confirm(&paths);
     if !cli.selftest && !cli.new_window {
         startup::succeeded(&paths);
     }
+    reaper::finish(&paths);
 
     if cli.selftest {
         let code = selftest::EXIT_CODE.load(Ordering::SeqCst);
@@ -465,7 +500,9 @@ fn main() -> anyhow::Result<()> {
                 }
             }
         }
-        let _ = std::fs::remove_dir_all(paths.root());
+        if selftest_dir().is_none() {
+            let _ = std::fs::remove_dir_all(paths.root());
+        }
         std::process::exit(code);
     }
     Ok(())

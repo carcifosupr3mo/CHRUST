@@ -1611,6 +1611,34 @@ impl Shell {
         let pos = self.pop_pos(ui, width, true);
         popup(ui, "ext_pop", pos, width, c, |ui| {
             ui.label(
+                RichText::new("Estensioni")
+                    .size(13.5)
+                    .strong()
+                    .color(c.text),
+            );
+            ui.add_space(4.0);
+            let mut open = None;
+            for (name, page) in &self.extensions {
+                let hint = if page.is_some() { "Apri" } else { "" };
+                if menu_row(ui, Some(Glyph::Puzzle), name, hint, false, c)
+                    && let Some(url) = page
+                {
+                    open = Some(Action::Navigate {
+                        input: url.clone(),
+                        new_tab: true,
+                        split: false,
+                    });
+                }
+            }
+            if menu_row(ui, Some(Glyph::Gear), "Gestisci estensioni", "", false, c) {
+                open = Some(Action::OpenPage(crate::model::Tool::Extensions.page()));
+            }
+            if let Some(a) = open {
+                out.actions.push(a);
+                self.pop = Pop::None;
+            }
+            separator(ui, c);
+            ui.label(
                 RichText::new("Userscript e filtri")
                     .size(13.5)
                     .strong()
