@@ -608,6 +608,16 @@ impl SettingsState {
             ) {
                 actions.push(set("update_guard", x.to_string()));
             }
+            if let Some(x) = widgets::toggle_row(
+                ui,
+                c,
+                "safe_mode_auto",
+                "Modalita' sicura dopo tre avvii falliti",
+                Some("Chrust riparte senza userscript, stili personali, regole ed estensioni"),
+                st.safe_mode_auto,
+            ) {
+                actions.push(set("safe_mode_auto", x.to_string()));
+            }
             widgets::row(
                 ui,
                 c,

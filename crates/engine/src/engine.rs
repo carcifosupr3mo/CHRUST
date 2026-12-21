@@ -137,6 +137,14 @@ pub enum EngineEvent {
         tab: TabId,
         kind: i32,
     },
+    /// Il processo di un riquadro (iframe) e' terminato: il resto della pagina e' vivo.
+    FrameCrashed {
+        tab: TabId,
+    },
+    /// La pagina non risponde ai comandi da alcuni secondi (si ripete finche' resta bloccata).
+    Unresponsive {
+        tab: TabId,
+    },
     /// An element (video) entered/left HTML fullscreen (§3.14).
     FullScreen {
         tab: TabId,
@@ -397,6 +405,26 @@ while((m=re.exec(x))&&es.length<5){var t=(m[1].match(/<title>([\s\S]*?)<\/title>
 post({t:'gmail',unread:parseInt(c,10)||0,items:es})}).catch(function(){})};
 addEventListener('load',function(){setTimeout(feed,2500)});setInterval(feed,120000)}
 })();"#;
+
+/// Cosa comporta la fine di un processo WebView2 per la scheda `tab`. I processi di servizio
+/// (GPU, rete, utilita') vengono riavviati da WebView2 e non toccano la pagina.
+fn failure_event(
+    tab: TabId,
+    kind: webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_PROCESS_FAILED_KIND,
+) -> Option<EngineEvent> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED as BROWSER,
+        COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED as FRAME,
+        COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED as RENDERER,
+        COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE as HUNG,
+    };
+    match kind {
+        k if k == BROWSER || k == RENDERER => Some(EngineEvent::Crashed { tab, kind: k.0 }),
+        k if k == FRAME => Some(EngineEvent::FrameCrashed { tab }),
+        k if k == HUNG => Some(EngineEvent::Unresponsive { tab }),
+        _ => None,
+    }
+}
 
 struct Tab {
     view: WebView,
@@ -933,12 +961,7 @@ impl Engine {
 
     /// ProcessFailed and ContainsFullScreenElementChanged events (§3.12, §3.14).
     fn install_com_hooks(&self, id: TabId, view: &WebView) {
-        use webview2_com::Microsoft::Web::WebView2::Win32::{
-            COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
-            COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED,
-            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
-            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE,
-        };
+        use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED;
         use webview2_com::{
             ContainsFullScreenElementChangedEventHandler, ProcessFailedEventHandler,
         };
@@ -950,22 +973,8 @@ impl Engine {
             let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED;
             // SAFETY: `args` is a live COM object for the duration of the callback.
             unsafe { args.ProcessFailedKind(&mut kind)? };
-            let fatal = [
-                COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
-                COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
-                COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED,
-                COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE,
-            ]
-            .contains(&kind);
-            if fatal {
-                Self::push(
-                    &ev,
-                    &wk,
-                    EngineEvent::Crashed {
-                        tab: id,
-                        kind: kind.0,
-                    },
-                );
+            if let Some(event) = failure_event(id, kind) {
+                Self::push(&ev, &wk, event);
             }
             Ok(())
         }));
@@ -1986,6 +1995,28 @@ impl Engine {
         Ok(())
     }
 
+    /// Selftest: termina il renderer che ospita soltanto riquadri di `host`, come un crash.
+    pub fn debug_kill_renderer(&self, id: TabId, host: &str) -> Result<(), EngineError> {
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
+        let host = host.to_string();
+        visit_processes(
+            &self.tab(id)?.view.environment(),
+            move |renderer, pid, hosts| {
+                if renderer && !hosts.is_empty() && hosts.iter().all(|h| *h == host) {
+                    // SAFETY: handle aperto con il solo diritto di terminare e chiuso subito dopo.
+                    unsafe {
+                        if let Ok(h) = OpenProcess(PROCESS_TERMINATE, false, pid) {
+                            let _ = TerminateProcess(h, 1);
+                            let _ = CloseHandle(h);
+                        }
+                    }
+                }
+            },
+        );
+        Ok(())
+    }
+
     pub fn open_devtools(&self, id: TabId) -> Result<(), EngineError> {
         self.tab(id)?.view.open_devtools();
         Ok(())
@@ -2396,24 +2427,16 @@ fn set_memory_target(view: &WebView, low: bool) -> bool {
     unsafe { core.SetMemoryUsageTargetLevel(level) }.is_ok()
 }
 
-/// Riduce il working set dei renderer i cui frame appartengono solo a siti di schede nascoste
-/// (`hidden = None`: tutti i renderer, finestra ridotta a icona).
-fn trim_renderers(
+/// Visita i processi WebView2: `(renderer?, pid, siti dei riquadri ospitati)`. Asincrono.
+fn visit_processes(
     env: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment,
-    hidden: Option<Vec<String>>,
-    visible: Vec<String>,
-    counter: Rc<std::cell::Cell<u32>>,
+    visit: impl Fn(bool, u32, &[String]) + 'static,
 ) {
     use webview2_com::GetProcessExtendedInfosCompletedHandler;
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         COREWEBVIEW2_PROCESS_KIND, COREWEBVIEW2_PROCESS_KIND_RENDERER, ICoreWebView2Environment13,
     };
-    use windows::Win32::Foundation::CloseHandle;
-    use windows::Win32::System::ProcessStatus::EmptyWorkingSet;
-    use windows::Win32::System::Threading::{
-        OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_SET_QUOTA,
-    };
-    use windows::core::{Interface, PWSTR};
+    use windows::core::{BOOL, Interface, PWSTR};
     let Ok(env13) = env.cast::<ICoreWebView2Environment13>() else {
         return;
     };
@@ -2426,57 +2449,33 @@ fn trim_renderers(
         unsafe { list.Count(&mut n)? };
         for i in 0..n {
             // SAFETY: index < Count; every COM object below is live during the callback.
-            let target = unsafe {
+            let (renderer, pid, hosts) = unsafe {
                 let info = list.GetValueAtIndex(i)?;
                 let process = info.ProcessInfo()?;
                 let mut kind = COREWEBVIEW2_PROCESS_KIND(0);
                 process.Kind(&mut kind)?;
                 let mut pid = 0i32;
                 process.ProcessId(&mut pid)?;
-                if hidden.is_none() {
-                    // finestra a icona: ogni processo WebView2 (browser, GPU, utility, renderer)
-                    (pid, Vec::new())
-                } else if kind != COREWEBVIEW2_PROCESS_KIND_RENDERER {
-                    continue;
-                } else {
+                let renderer = kind == COREWEBVIEW2_PROCESS_KIND_RENDERER;
+                let mut hosts = Vec::new();
+                if renderer {
                     let it = info.AssociatedFrameInfos()?.GetIterator()?;
-                    let mut hosts = Vec::new();
-                    let mut has = windows::core::BOOL(0);
+                    let mut has = BOOL(0);
                     it.HasCurrent(&mut has)?;
                     while has.as_bool() && hosts.len() < 64 {
                         let frame = it.GetCurrent()?;
                         let mut src = PWSTR::null();
                         frame.Source(&mut src)?;
                         hosts.push(host_of(&webview2_com::take_pwstr(src)));
-                        let mut more = windows::core::BOOL(0);
+                        let mut more = BOOL(0);
                         it.MoveNext(&mut more)?;
                         has = more;
                     }
-                    (pid, hosts)
                 }
+                (renderer, pid, hosts)
             };
-            let (pid, hosts) = target;
-            let only_hidden = hidden.as_ref().is_none_or(|hidden| {
-                !hosts.is_empty()
-                    && hosts
-                        .iter()
-                        .all(|h| hidden.contains(h) && !visible.contains(h))
-            });
-            if !only_hidden || pid <= 0 {
-                continue;
-            }
-            // SAFETY: handle opened with the minimum rights and closed right after.
-            unsafe {
-                if let Ok(h) = OpenProcess(
-                    PROCESS_QUERY_INFORMATION | PROCESS_SET_QUOTA,
-                    false,
-                    pid as u32,
-                ) {
-                    if EmptyWorkingSet(h).is_ok() {
-                        counter.set(counter.get() + 1);
-                    }
-                    let _ = CloseHandle(h);
-                }
+            if let Ok(pid) = u32::try_from(pid) {
+                visit(renderer, pid, &hosts);
             }
         }
         Ok(())
@@ -2487,9 +2486,59 @@ fn trim_renderers(
     }
 }
 
+/// Riduce il working set dei renderer che ospitano solo siti in `hidden` (nessuno visibile), o
+/// di ogni processo WebView2 se `hidden` e' `None` (finestra a icona).
+fn trim_renderers(
+    env: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment,
+    hidden: Option<Vec<String>>,
+    visible: Vec<String>,
+    counter: Rc<std::cell::Cell<u32>>,
+) {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::ProcessStatus::EmptyWorkingSet;
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_SET_QUOTA,
+    };
+    visit_processes(env, move |renderer, pid, hosts| {
+        let trim = hidden.as_ref().is_none_or(|hidden| {
+            renderer
+                && !hosts.is_empty()
+                && hosts
+                    .iter()
+                    .all(|h| hidden.contains(h) && !visible.contains(h))
+        });
+        if !trim {
+            return;
+        }
+        // SAFETY: handle opened with the minimum rights and closed right after.
+        unsafe {
+            if let Ok(h) = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_SET_QUOTA, false, pid) {
+                if EmptyWorkingSet(h).is_ok() {
+                    counter.set(counter.get() + 1);
+                }
+                let _ = CloseHandle(h);
+            }
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::{browser_args, chrust_identity, unique_download_path};
+
+    #[test]
+    fn only_a_dead_page_process_closes_the_tab() {
+        use super::{EngineEvent, failure_event};
+        use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_PROCESS_FAILED_KIND as K;
+        let ev = |k: i32| failure_event(7, K(k));
+        assert!(matches!(ev(0), Some(EngineEvent::Crashed { tab: 7, .. })));
+        assert!(matches!(ev(1), Some(EngineEvent::Crashed { tab: 7, .. })));
+        assert!(matches!(ev(2), Some(EngineEvent::Unresponsive { tab: 7 })));
+        assert!(matches!(ev(3), Some(EngineEvent::FrameCrashed { tab: 7 })));
+        for service in 4..=9 {
+            assert!(ev(service).is_none());
+        }
+    }
 
     #[test]
     fn download_never_overwrites() {

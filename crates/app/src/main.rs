@@ -13,6 +13,7 @@ mod resources;
 mod selftest;
 mod setup_ui;
 mod single_instance;
+mod startup;
 mod tray;
 mod update_guard;
 mod updater;
@@ -65,6 +66,10 @@ pub struct Cli {
     pub update_failed: Option<String>,
     /// Processo (vecchia versione) da attendere prima di partire.
     pub wait_pid: Option<u32>,
+    /// Solo selftest: gruppo di prove da eseguire da solo (es. "crash").
+    pub group: Option<String>,
+    /// Avvio senza userscript, CSS personali, regole ed estensioni.
+    pub safe_mode: bool,
     /// Finestra aggiuntiva (scheda trascinata fuori): stesso profilo, nessuna sessione propria.
     pub new_window: bool,
     /// Posizione della finestra aggiuntiva (punti logici).
@@ -95,6 +100,7 @@ impl Cli {
                 }
                 "--wait-pid" => cli.wait_pid = it.next().and_then(|v| v.parse().ok()),
                 "--new-window" => cli.new_window = true,
+                "--safe-mode" => cli.safe_mode = true,
                 "--window-pos" => {
                     cli.window_pos = it.next().and_then(|v| {
                         let (x, y) = v.split_once(',')?;
@@ -106,6 +112,7 @@ impl Cli {
                 "--url" => cli.url = it.next(),
                 "--phase" => cli.phase = it.next().and_then(|v| v.parse().ok()).unwrap_or(0),
                 "--report" => cli.report = it.next().map(Into::into),
+                "--group" => cli.group = it.next(),
                 other if !other.starts_with("--") => cli.url = Some(other.to_string()),
                 _ => {}
             }
@@ -177,6 +184,19 @@ fn data_paths(selftest: bool) -> anyhow::Result<AppPaths> {
         Some(dir) => Ok(AppPaths::with_root(std::path::PathBuf::from(dir))),
         None => Ok(AppPaths::standard()?),
     }
+}
+
+/// Riavvia Chrust con `args` appena questo processo si chiude (il chiamante deve uscire).
+pub fn restart(root: &std::path::Path, args: &[&str]) -> std::io::Result<()> {
+    let mut cmd = std::process::Command::new(std::env::current_exe()?);
+    if !install::is_running_installed() {
+        cmd.arg("--portable");
+    }
+    cmd.env("CHRUST_DATA_DIR", root)
+        .args(args)
+        .args(["--wait-pid", &std::process::id().to_string()])
+        .spawn()
+        .map(|_| ())
 }
 
 /// Apre `url` in una nuova finestra Chrust (nuovo processo sullo stesso profilo `root`).
@@ -277,6 +297,15 @@ fn main() -> anyhow::Result<()> {
     #[cfg(feature = "update-test")]
     updater::simulate_fault("avvio", &paths);
 
+    if !cli.selftest && !cli.new_window {
+        // durante la prova di un aggiornamento decide il sorvegliante, non la modalita' sicura
+        let automatic = !update_guard::on_trial()
+            && common::settings::Settings::load(&paths.settings())
+                .0
+                .safe_mode_auto;
+        startup::begin(&paths, cli.safe_mode, automatic);
+    }
+
     let replaced = cli.after_update || cli.update_failed.is_some();
     if replaced && install::is_running_installed() {
         install::refresh_registration();
@@ -336,6 +365,7 @@ fn main() -> anyhow::Result<()> {
     let paths_for_app = paths.clone();
     let phase = cli.phase;
     let report = cli.report.clone();
+    let group = cli.group.clone();
     let initial = cli.url.clone();
     let selftest_mode = cli.selftest;
     let background = cli.background && !cli.selftest;
@@ -355,7 +385,8 @@ fn main() -> anyhow::Result<()> {
                     tracing::warn!("single-instance listener failed: {e}");
                 }
             }
-            let test = test_cfg.map(|fx| selftest::SelfTest::new(phase, fx, report, started));
+            let test =
+                test_cfg.map(|fx| selftest::SelfTest::new(phase, group, fx, report, started));
             let mut app = app::BrowserApp::new(&cc.egui_ctx, paths_for_app, url_rx, test, initial);
             mark_startup("stato del browser");
             if after_update {
@@ -371,6 +402,9 @@ fn main() -> anyhow::Result<()> {
     .map_err(|e| anyhow::anyhow!("{e}"))?;
     // chiusa normalmente dall'utente: la nuova versione ha funzionato
     update_guard::confirm(&paths);
+    if !cli.selftest && !cli.new_window {
+        startup::succeeded(&paths);
+    }
 
     if cli.selftest {
         let code = selftest::EXIT_CODE.load(Ordering::SeqCst);

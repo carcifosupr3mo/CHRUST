@@ -1,5 +1,7 @@
 //! E2E self-test (`--selftest --phase N`): drives the real browser window frame by frame.
 
+mod next;
+
 use crate::app::BrowserApp;
 use crate::fixtures::FixtureServer;
 use engine::TabId;
@@ -22,6 +24,9 @@ struct Check {
 
 pub struct SelfTest {
     pub phase: u32,
+    /// Gruppo eseguito da solo (`--group`), in un processo proprio.
+    group: Option<String>,
+    memo: next::Memo,
     pub finished: bool,
     step: usize,
     step_started: Instant,
@@ -52,6 +57,7 @@ pub struct SelfTest {
 impl SelfTest {
     pub fn new(
         phase: u32,
+        group: Option<String>,
         fixtures: FixtureServer,
         report: Option<PathBuf>,
         process_start: Instant,
@@ -63,6 +69,8 @@ impl SelfTest {
         let _ = std::fs::create_dir_all(&shots);
         Self {
             phase,
+            group,
+            memo: Default::default(),
             finished: false,
             step: 0,
             step_started: Instant::now(),
@@ -218,6 +226,10 @@ pub fn drive(t: &mut SelfTest, app: &mut BrowserApp, ctx: &egui::Context, _frame
         return;
     }
     ctx.request_repaint_after(Duration::from_millis(40));
+    if let Some(g) = t.group.clone() {
+        next::drive_group(t, app, &g);
+        return;
+    }
     let idx = t.fixtures.url("/index.html");
     let p1 = t.fixtures.url("/page1.html");
     let p2 = t.fixtures.url("/page2.html");

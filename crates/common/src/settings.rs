@@ -184,6 +184,8 @@ pub struct Settings {
     /// Dopo un aggiornamento la versione precedente resta di guardia: se la nuova non si avvia
     /// bene, torna lei con i dati di prima.
     pub update_guard: bool,
+    /// Dopo tre avvii interrotti Chrust parte senza aggiunte (userscript, regole, estensioni).
+    pub safe_mode_auto: bool,
     /// Con una foto come sfondo della Home, tutta l'interfaccia ne prende i colori.
     pub theme_from_wallpaper: bool,
     /// Suggerimenti live Google Autocomplete nella barra indirizzi: opt-in (GDPR/LPD), perche'
@@ -301,6 +303,7 @@ impl Default for Settings {
             ask_download_path: true,
             auto_update: true,
             update_guard: true,
+            safe_mode_auto: true,
             theme_from_wallpaper: true,
             suggest_google: false,
             https_only: true,

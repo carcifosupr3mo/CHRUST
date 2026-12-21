@@ -391,6 +391,22 @@ impl BrowserApp {
     pub fn cmd(&mut self, name: &str, arg: &str) {
         let hwnd = self.hwnd.unwrap_or(0);
         match name {
+            "page_wait" | "page_kill" | "page_reload" => {
+                if let Ok(tab) = arg.parse() {
+                    self.page_command(name, tab);
+                }
+            }
+            "restart_normal" => {
+                crate::startup::succeeded(&self.paths);
+                self.save_session();
+                match crate::restart(self.paths.root(), &[]) {
+                    Ok(()) => {
+                        let ctx = self.ctx.clone();
+                        self.quit(&ctx);
+                    }
+                    Err(e) => self.shell.notice = Some(format!("Riavvio non riuscito: {e}")),
+                }
+            }
             "pick_download_dir" => {
                 if let Some(dir) =
                     crate::dialogs::pick_folder(hwnd, "Scegli la cartella dei download")
@@ -935,6 +951,7 @@ impl BrowserApp {
                 }
             }
             "update_guard" => st.update_guard = flag,
+            "safe_mode_auto" => st.safe_mode_auto = flag,
             "start_with_windows" => self.set_start_with_windows(flag),
             "onboarded" => st.onboarded = flag,
             "autoplay_media" => {

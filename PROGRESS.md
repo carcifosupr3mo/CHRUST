@@ -101,3 +101,4 @@
 
 ## Funzioni 2026 (branch `funzioni-2026`, versione non alzata)
 - [x] 1. Aggiornamenti indistruttibili: firma Ed25519, sorvegliante, ripristino di programma e dati, copia prima delle migrazioni; strumento `chrust-firma`; revisione di sicurezza (3 rilievi alti, 2 medi: corretti); 7 scenari reali in installazione temporanea (`scripts/prova_aggiornamento.py`)
+- [x] 20 (prima parte). Modalita' sicura automatica, crash di un riquadro senza perdere la scheda, "Attendi/Termina" per le pagine bloccate; selftest gruppo `crash`

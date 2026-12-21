@@ -65,6 +65,28 @@ pub fn fmt_bytes(b: u64) -> String {
     s.replace('.', ",")
 }
 
+/// Avviso con pulsanti sotto la barra degli strumenti: la pagina scende, non viene coperta.
+/// Un avviso con lo stesso `id` prende il posto del precedente.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InfoBar {
+    pub id: String,
+    pub text: String,
+    pub buttons: Vec<(String, Action)>,
+}
+
+impl InfoBar {
+    pub fn new(id: &str, text: &str, buttons: &[(&str, Action)]) -> Self {
+        Self {
+            id: id.into(),
+            text: text.into(),
+            buttons: buttons
+                .iter()
+                .map(|(l, a)| ((*l).to_string(), a.clone()))
+                .collect(),
+        }
+    }
+}
+
 /// What the shell reports back each frame.
 #[derive(Debug, Default)]
 pub struct ShellOutput {
@@ -151,6 +173,7 @@ pub struct Shell {
     pub permission_prompt: Option<(crate::model::TabId, String)>,
     /// Download di file eseguibili in attesa di conferma: (id download, nome file), in ordine.
     pub download_prompts: Vec<(u64, String)>,
+    info_bars: Vec<InfoBar>,
     /// (id, utente) delle credenziali compilabili nella pagina attiva.
     pub fill_options: Vec<(String, String)>,
     fill_picker_open: bool,
@@ -233,6 +256,7 @@ impl Shell {
             login_prompt: None,
             permission_prompt: None,
             download_prompts: Vec::new(),
+            info_bars: Vec::new(),
             fill_options: Vec::new(),
             fill_picker_open: false,
             pages: crate::pages::PagesState::default(),
@@ -247,6 +271,21 @@ impl Shell {
             debug_menu: None,
             onboarding: Default::default(),
         }
+    }
+
+    pub fn info_bar(&mut self, bar: InfoBar) {
+        match self.info_bars.iter_mut().find(|b| b.id == bar.id) {
+            Some(b) => *b = bar,
+            None => self.info_bars.push(bar),
+        }
+    }
+
+    pub fn close_info_bar(&mut self, id: &str) {
+        self.info_bars.retain(|b| b.id != id);
+    }
+
+    pub fn has_info_bar(&self, id: &str) -> bool {
+        self.info_bars.iter().any(|b| b.id == id)
     }
 
     pub fn request_url_focus(&mut self) {
@@ -513,7 +552,18 @@ impl Shell {
                             .stroke(Stroke::new(1.0, colors.border))
                             .inner_margin(egui::Margin::symmetric(10, 3)),
                     )
-                    .show(ui, |ui| self.info_bar(ui, &colors, &mut out));
+                    .show(ui, |ui| self.prompt_bar(ui, &colors, &mut out));
+            }
+            if let Some(bar) = self.info_bars.first().cloned() {
+                egui::Panel::top("notice_bar")
+                    .show_separator_line(false)
+                    .frame(
+                        egui::Frame::new()
+                            .fill(colors.surface_hover)
+                            .stroke(Stroke::new(1.0, colors.border))
+                            .inner_margin(egui::Margin::symmetric(12, 5)),
+                    )
+                    .show(ui, |ui| self.notice_bar(ui, &bar, &colors, &mut out));
             }
 
             // 3. sidebar sinistra solo se l'utente attiva le schede verticali (in orizzontale sono già nella top bar)
@@ -783,7 +833,34 @@ impl Shell {
         }
     }
 
-    fn info_bar(&mut self, ui: &mut egui::Ui, c: &Colors, out: &mut ShellOutput) {
+    fn notice_bar(&mut self, ui: &mut egui::Ui, bar: &InfoBar, c: &Colors, out: &mut ShellOutput) {
+        let more = self.info_bars.len() - 1;
+        let mut close = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(egui::RichText::new(&bar.text).size(12.5).color(c.text));
+            for (label, action) in &bar.buttons {
+                if ui.button(label).clicked() {
+                    out.actions.push(action.clone());
+                    close = true;
+                }
+            }
+            if ui.button("Chiudi avviso").clicked() {
+                close = true;
+            }
+            if more > 0 {
+                ui.label(
+                    egui::RichText::new(format!("+{more}"))
+                        .size(11.5)
+                        .color(c.text_dim),
+                );
+            }
+        });
+        if close {
+            self.close_info_bar(&bar.id);
+        }
+    }
+
+    fn prompt_bar(&mut self, ui: &mut egui::Ui, c: &Colors, out: &mut ShellOutput) {
         ui.horizontal_centered(|ui| {
             // la conferma di un eseguibile ha la precedenza: il download resta sospeso finche'
             // l'utente non sceglie

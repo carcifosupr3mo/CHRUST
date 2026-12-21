@@ -66,6 +66,7 @@ Da "App installate" di Windows, oppure con `Chrust.exe --uninstall`. Ti viene ch
 | `--install` | installa senza domande |
 | `--uninstall --silent` | rimuove senza domande, conservando i dati |
 | `--new-window --url <indirizzo>` | apre una finestra aggiuntiva |
+| `--safe-mode` | parte senza script, stili personali, regole ed estensioni |
 
 ### Dove stanno i dati
 In `%LOCALAPPDATA%\Chrust`: impostazioni (`settings.toml`), tema (`theme.toml`), sessione, cronologia, segnalibri, archivio password, sfondi e log.
@@ -277,6 +278,8 @@ Alcune si possono cambiare in Impostazioni, ma la modifica non vale quando il cu
 | Problema | Cosa fare |
 |---|---|
 | Avviso di Windows al primo avvio | Ulteriori informazioni → Esegui comunque |
+| Chrust si chiude subito, più volte | al quarto avvio parte in **modalità sicura**, senza script e aggiunte: da lì sistema ciò che non va e premi "Riavvia normalmente" |
+| Una pagina non risponde | nella barra che compare scegli "Attendi" o "Termina": le altre schede non ne risentono |
 | Un sito di lavoro non apre la finestra di accesso | serve la 1.5.0 o successiva |
 | Un sito interno non si apre | se è `http://`, usa "Apri comunque" o spegni Solo HTTPS |
 | Un sito si vede male o non funziona | spegni il blocco annunci per quel sito dallo scudo |

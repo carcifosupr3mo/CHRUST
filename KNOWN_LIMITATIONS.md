@@ -97,3 +97,4 @@
 - Se il PC si spegne nell'istante tra le due rinomine dell'eseguibile, `Chrust.exe` puo' mancare: basta rinominare `Chrust.exe.old`.
 - La copia dei dati comprende database, impostazioni, tema, sessione, archivio password e filtri personali, non i profili WebView2 (cookie e cache), che nessuna versione di Chrust modifica.
 - Una versione che si avvia bene e si guasta dopo i primi 8 secondi non viene annullata.
+- Modalita' sicura: tre chiusure forzate entro 8 secondi dall'avvio contano come avvii falliti. L'avviso "non risponde" arriva solo quando provi a usare la pagina bloccata (e' WebView2 ad accorgersene).

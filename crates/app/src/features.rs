@@ -158,7 +158,12 @@ impl Features {
     }
 
     /// Userscripts + user CSS + forced dark script, as "document created" scripts.
+    /// In modalita' sicura nessuno script dell'utente viene caricato.
     pub fn extra_scripts(&mut self, paths: &AppPaths) -> Vec<String> {
+        if crate::startup::safe_mode() {
+            (self.script_count, self.css_count) = (0, 0);
+            return Vec::new();
+        }
         let disabled = &self.settings.disabled_userscripts;
         let scripts = userscript::load_scripts(&paths.userscripts(), disabled);
         let css = userscript::load_css(&paths.usercss(), disabled);

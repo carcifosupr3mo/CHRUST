@@ -161,6 +161,8 @@ pub struct BrowserApp {
     /// Primo frame disegnato: da qui si contano i secondi di funzionamento regolare.
     first_frame: Option<std::time::Instant>,
     healthy: bool,
+    /// Pagine bloccate che l'utente ha scelto di aspettare.
+    waiting_pages: HashMap<TabId, std::time::Instant>,
 }
 
 /// Funzionamento regolare dopo il quale un avvio e' considerato riuscito.
@@ -342,6 +344,7 @@ impl BrowserApp {
             test_hover: None,
             first_frame: None,
             healthy: false,
+            waiting_pages: HashMap::new(),
         };
         app.init_background();
         app.shell.onboarding.open =
@@ -367,7 +370,9 @@ impl BrowserApp {
             let restore_active = app.feat.settings.startup == "restore";
             app.restore_session(restore_active, true);
         }
-        if let Some(u) = initial_url {
+        if crate::startup::safe_mode() {
+            app.enter_safe_mode();
+        } else if let Some(u) = initial_url {
             app.open_url(&u, false);
         } else if app.test.is_none() && !secondary && app.feat.settings.startup == "url" {
             let u = app.feat.settings.startup_url.clone();
@@ -625,8 +630,65 @@ impl BrowserApp {
         if left.is_zero() && page_ready {
             self.healthy = true;
             crate::update_guard::confirm(&self.paths);
+            crate::startup::succeeded(&self.paths);
         } else {
             ctx.request_repaint_after(left.max(std::time::Duration::from_millis(500)));
+        }
+    }
+
+    /// Modalita' sicura: le schede restano tutte, ma ferme; si parte da una pagina vuota.
+    fn enter_safe_mode(&mut self) {
+        self.model.split = None;
+        self.model.open(NEWTAB_URL, false);
+        self.shell.info_bar(ui::shell::InfoBar::new(
+            "safe_mode",
+            "Modalita' sicura: Chrust non si era avviato correttamente. Userscript, stili personali, regole ed estensioni sono in pausa; schede e dati ci sono tutti.",
+            &[
+                ("Riavvia normalmente", Action::cmd("restart_normal", "")),
+                ("Apri i log", Action::OpenFolder("logs".into())),
+            ],
+        ));
+    }
+
+    /// La pagina non risponde: si aspetta o si chiude, decide l'utente.
+    fn page_not_responding(&mut self, tab: TabId) {
+        const QUIET: std::time::Duration = std::time::Duration::from_secs(30);
+        if self
+            .waiting_pages
+            .get(&tab)
+            .is_some_and(|t| t.elapsed() < QUIET)
+        {
+            return;
+        }
+        let Some(t) = self.model.tab(tab) else { return };
+        let title: String = t.display_title().chars().take(50).collect();
+        tracing::warn!("scheda {tab}: la pagina non risponde");
+        self.shell.info_bar(ui::shell::InfoBar::new(
+            &format!("hang{tab}"),
+            &format!("\u{201C}{title}\u{201D} non risponde."),
+            &[
+                ("Attendi", Action::cmd("page_wait", tab.to_string())),
+                ("Termina", Action::cmd("page_kill", tab.to_string())),
+            ],
+        ));
+    }
+
+    pub(crate) fn page_command(&mut self, name: &str, tab: TabId) {
+        match name {
+            "page_wait" => {
+                self.waiting_pages.insert(tab, std::time::Instant::now());
+            }
+            "page_kill" => {
+                self.waiting_pages.remove(&tab);
+                self.engine.close_tab(tab);
+                if let Some(t) = self.model.tab_mut(tab) {
+                    t.crashed = true;
+                    t.loading = false;
+                }
+            }
+            _ => {
+                let _ = self.engine.reload(tab);
+            }
         }
     }
 
@@ -767,6 +829,20 @@ impl BrowserApp {
                         t.loading = false;
                     }
                 }
+                EngineEvent::FrameCrashed { tab } => {
+                    // un riquadro (pubblicita', video incorporato...) non trascina la scheda
+                    tracing::warn!("scheda {tab}: un riquadro della pagina si e' arrestato");
+                    let id = format!("frame{tab}");
+                    self.shell.info_bar(ui::shell::InfoBar::new(
+                        &id,
+                        "Una parte della pagina si e' arrestata. Il resto continua a funzionare.",
+                        &[(
+                            "Ricarica la pagina",
+                            Action::cmd("page_reload", tab.to_string()),
+                        )],
+                    ));
+                }
+                EngineEvent::Unresponsive { tab } => self.page_not_responding(tab),
                 EngineEvent::FullScreen { on, .. } => self.shell.fullscreen = on,
                 EngineEvent::GoogleSession { profile, signed_in } => {
                     self.on_google_session(&profile, signed_in);
@@ -2287,6 +2363,9 @@ impl BrowserApp {
         self.model.close(id);
         self.engine.close_tab(id);
         self.res.pending_hibernate.remove(&id);
+        self.waiting_pages.remove(&id);
+        self.shell.close_info_bar(&format!("hang{id}"));
+        self.shell.close_info_bar(&format!("frame{id}"));
         if self.model.tabs.is_empty() {
             self.model.open(NEWTAB_URL, false);
         }
