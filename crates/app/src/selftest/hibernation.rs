@@ -257,8 +257,55 @@ pub(super) fn drive(t: &mut SelfTest, app: &mut BrowserApp) {
         15 => {
             let url = app.engine.url(id).unwrap_or_default();
             if until(t, url == long, "indietro_dopo_riavvio", url) {
+                // pagina intatta (con un menu a tendina): dopo il risveglio non risulta compilata
+                let u = t.fixtures.url_on("intatta", "/lungo.html");
+                t.memo.other = app.open_url(&u, false);
+                t.goto(30);
+            }
+        }
+        30 => {
+            let id = t.memo.other;
+            let ok = loaded(app, id, "Fixture Pagina lunga");
+            if ok && !t.settled(8) {
+                return;
+            }
+            if until(t, ok, "pagina_intatta_aperta", String::new()) {
+                app.open_url(ui::model::NEWTAB_URL, false);
+            }
+        }
+        31 => {
+            if t.settled(20) {
+                app.hibernate_tab(t.memo.other);
+                t.next();
+            }
+        }
+        32 => {
+            let id = t.memo.other;
+            if until(
+                t,
+                !app.engine.has_tab(id),
+                "pagina_intatta_ibernata",
+                String::new(),
+            ) {
+                app.apply(Action::Activate(id));
+            }
+        }
+        33 => {
+            let id = t.memo.other;
+            let ready = loaded(app, id, "Fixture Pagina lunga") && !app.wake.is_waking(id);
+            if ready && !t.settled(25) {
+                return;
+            }
+            let dirty = app.model.tab(id).is_some_and(|m| m.dirty);
+            if until(
+                t,
+                ready && !dirty,
+                "il_risveglio_non_la_rende_compilata",
+                format!("compilata={dirty}"),
+            ) {
                 let u = t.fixtures.url("/modulo.html");
                 t.memo.tab = app.open_url(&u, false);
+                t.goto(16);
             }
         }
         16 => {

@@ -60,6 +60,12 @@ pub enum Part {
         on: bool,
     },
     Buttons(Vec<Button>),
+    /// Parti visibili solo se il campo `id` della pagina ha uno di questi valori.
+    If {
+        id: String,
+        is: Vec<String>,
+        parts: Vec<Part>,
+    },
     /// Immagine registrata dall'app in `Shell::sheet_images`.
     Image {
         key: String,
@@ -162,6 +168,15 @@ impl Card {
             value: value.into(),
             ..Default::default()
         }))
+    }
+
+    /// Raccoglie le parti di `card` e le mostra solo se il campo `id` vale uno di `is`.
+    pub fn only_if(self, id: &str, is: &[&str], card: Card) -> Self {
+        self.with(Part::If {
+            id: id.into(),
+            is: is.iter().map(|s| (*s).to_string()).collect(),
+            parts: card.parts,
+        })
     }
 
     pub fn toggle(self, cmd: &str, label: &str, hint: &str, on: bool) -> Self {
@@ -478,6 +493,14 @@ impl SheetState {
                     .changed()
                 {
                     *current = v.to_string();
+                }
+            }
+            Part::If { id, is, parts } => {
+                let now = self.values.get(&(tool, id.clone()));
+                if now.is_some_and(|v| is.contains(v)) {
+                    for p in parts {
+                        self.part(ui, tool, p, images, c, actions);
+                    }
                 }
             }
             Part::Buttons(list) => {

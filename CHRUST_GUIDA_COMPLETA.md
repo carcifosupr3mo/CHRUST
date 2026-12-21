@@ -240,7 +240,8 @@ Chrust alleggerisce le schede che non usi.
 - **Ibernazione invisibile:** prima di chiudere una pagina Chrust ne conserva l'immagine, il punto in cui eri, i campi compilati e la cronologia indietro/avanti. Mai password, carte, codici o campi nascosti. I file sono cifrati, restano sul PC, occupano al massimo 64 MB e si cancellano da soli dopo 14 giorni. Si spegne in Schede e Prestazioni.
 - **Ultra-Risparmio RAM:** automatico sui PC con 8 GB o meno.
 - **Passaggio del mouse:** una scheda ibernata si prepara prima del clic (non in Ultra).
-- **Monitor risorse:** **Maiusc+Esc**.
+- **Motore predittivo:** impara quali schede apri in sequenza e prepara la prossima, ibernandone una improbabile: la RAM non cresce. Resta fermo a batteria e con poca memoria. Si spegne in Schede e Prestazioni.
+- **Monitor risorse:** **Maiusc+Esc**. Mostra anche cosa ha deciso il motore predittivo, perché, e quanto tempo fa risparmiare.
 
 ## 10. Personalizzazione
 

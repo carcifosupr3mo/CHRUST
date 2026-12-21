@@ -108,3 +108,4 @@
 - [x] 5. Memoria personale del web: indice locale con estratto e data, esclusioni, limiti, cancellazione con la cronologia; selftest gruppo `memoria` (10 controlli) e test con 10.000 pagine
 - [x] 6. Centro di comando unico: ricerca su schede di tutti i workspace, segnalibri, cronologia, memoria, download, impostazioni e azioni; frasi concatenate con anteprima e "Annulla"; scorciatoie unificate; selftest gruppo `comando` (16 controlli con tasti veri dentro la pagina)
 - [x] 7. Regole automatiche: 5 eventi, condizioni, 10 azioni, editor, prova senza agire, modalita' di prova, registro del perche', protezione dai cicli; selftest gruppo `regole` (13 controlli)
+- [x] 8. Motore risorse predittivo: impara le sequenze, prepara la prossima scheda a parita' di RAM, spiega ogni decisione e il confronto nel Monitor risorse; selftest gruppo `predittivo` (attese 287 -> 0 ms, RAM invariata)

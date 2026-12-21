@@ -235,6 +235,8 @@ pub struct Settings {
     pub hibernate_previews: bool,
     /// Macchina del tempo: istantanee di finestre, workspace e schede quando cambiano.
     pub timeline: bool,
+    /// Motore risorse predittivo: prepara la scheda che probabilmente verra' aperta.
+    pub predictor: bool,
     /// Regole automatiche (`rules.json`).
     pub rules: bool,
     /// Memoria personale: indice locale del testo delle pagine lette. Spenta finche' l'utente
@@ -366,6 +368,7 @@ impl Default for Settings {
             safe_mode_auto: true,
             hibernate_previews: true,
             timeline: true,
+            predictor: true,
             rules: true,
             memory: false,
             memory_mb: 200,

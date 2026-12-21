@@ -115,11 +115,13 @@ pub fn plan_idle(tabs: &[TabSnapshot], now_ms: u64, cfg: &Config) -> Vec<(TabId,
 
 /// RAM cap: hibernate eligible tabs, least recently used first, until the estimated
 /// total drops under 90 % of the cap. `per_tab_mb` is the estimated cost of a live tab.
+/// Le schede probabili (`likely` >= 0,35) sono le ultime a essere ibernate.
 pub fn plan_ram_cap(
     tabs: &[TabSnapshot],
     total_mb: f64,
     per_tab_mb: f64,
     cfg: &Config,
+    likely: &std::collections::HashMap<TabId, f32>,
 ) -> Vec<TabId> {
     let cap = cfg.thresholds.ram_cap_mb as f64;
     if total_mb <= cap {
@@ -127,7 +129,12 @@ pub fn plan_ram_cap(
     }
     let target = cap * 0.9;
     let mut candidates: Vec<&TabSnapshot> = tabs.iter().filter(|t| can_hibernate(t, cfg)).collect();
-    candidates.sort_by_key(|t| t.last_used_ms);
+    let probable = |t: &TabSnapshot| {
+        likely
+            .get(&t.id)
+            .is_some_and(|c| *c >= crate::habits::MIN_CHANCE)
+    };
+    candidates.sort_by_key(|t| (probable(t), t.last_used_ms));
     let mut remaining = total_mb;
     let mut out = Vec::new();
     for t in candidates {
@@ -251,9 +258,16 @@ mod tests {
     fn ram_cap_hibernates_lru_until_under_90_percent() {
         let c = cfg(); // cap 2048 MB, target 1843.2
         let tabs = vec![tab(1, 300), tab(2, 100), tab(3, 200), tab(4, 400)];
-        assert!(plan_ram_cap(&tabs, 2000.0, 200.0, &c).is_empty());
+        let none = std::collections::HashMap::new();
+        assert!(plan_ram_cap(&tabs, 2000.0, 200.0, &c, &none).is_empty());
         // 2400 MB total: need to free > 556.8 MB -> 3 tabs at 200 MB, LRU order 2,3,1.
-        assert_eq!(plan_ram_cap(&tabs, 2400.0, 200.0, &c), vec![2, 3, 1]);
+        assert_eq!(plan_ram_cap(&tabs, 2400.0, 200.0, &c, &none), vec![2, 3, 1]);
+        // la scheda che probabilmente si aprira' tra poco e' l'ultima: qui si salva
+        let likely = std::collections::HashMap::from([(2, 0.8), (3, 0.1)]);
+        assert_eq!(
+            plan_ram_cap(&tabs, 2400.0, 200.0, &c, &likely),
+            vec![3, 1, 4]
+        );
     }
 
     #[test]
@@ -261,7 +275,7 @@ mod tests {
         let c = cfg();
         let mut v = tab(1, 0);
         v.visible = true;
-        assert!(plan_ram_cap(&[v], 9000.0, 500.0, &c).is_empty());
+        assert!(plan_ram_cap(&[v], 9000.0, 500.0, &c, &Default::default()).is_empty());
     }
 
     #[test]

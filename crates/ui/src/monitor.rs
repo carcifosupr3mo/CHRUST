@@ -24,6 +24,8 @@ pub struct ResourceInfo {
     pub free_pct: f64,
     pub shell_cpu: f32,
     pub webview_procs: usize,
+    /// Motore predittivo: stato, confronto con le regole normali, ultime decisioni.
+    pub predictor: Vec<String>,
     pub rows: Vec<ResRow>,
 }
 
@@ -125,7 +127,7 @@ pub fn show(ctx: &egui::Context, info: &ResourceInfo, c: &Colors, out: &mut Vec<
 
             ui.add_space(12.0);
 
-            let max_h = (ctx.content_rect().height() - 250.0).clamp(160.0, 320.0);
+            let max_h = (ctx.content_rect().height() - 370.0).clamp(120.0, 260.0);
             egui::ScrollArea::vertical()
                 .max_height(max_h)
                 .min_scrolled_height(max_h)
@@ -200,6 +202,16 @@ pub fn show(ctx: &egui::Context, info: &ResourceInfo, c: &Colors, out: &mut Vec<
                         });
                 });
 
+            if let Some((head, more)) = info.predictor.split_first() {
+                ui.add_space(10.0);
+                ui.label(egui::RichText::new(head).size(12.5).strong().color(c.text));
+                for line in more {
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(line).size(11.5).color(c.text_dim))
+                            .wrap(),
+                    );
+                }
+            }
             ui.add_space(12.0);
             ui.horizontal(|ui| {
                 let btn = egui::Button::new(

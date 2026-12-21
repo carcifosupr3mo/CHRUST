@@ -1,6 +1,9 @@
 //! Gruppi di prove indipendenti (`--selftest --group <nome>`): ognuno parte da un profilo vuoto,
 //! in un processo suo, quindi si possono eseguire insieme.
 
+#[path = "predictor.rs"]
+mod predictor;
+
 #[path = "rules.rs"]
 mod rules;
 
@@ -28,12 +31,16 @@ pub(super) struct Memo {
     other: TabId,
     temp: TabId,
     text: String,
+    numbers: Vec<f64>,
+    cold: (u32, u64),
+    before: resource_mgr::habits::Score,
 }
 
 pub(super) fn drive_group(t: &mut SelfTest, app: &mut BrowserApp, group: &str) {
     match group {
         "crash" => crashes(t, app),
         "identita" => identity::drive(t, app),
+        "predittivo" => predictor::drive(t, app),
         "regole" => rules::drive(t, app),
         "comando" => center::drive(t, app),
         "memoria" => recall::drive(t, app),

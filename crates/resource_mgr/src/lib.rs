@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 pub mod clock;
+pub mod habits;
 pub mod metrics;
 pub mod policy;
 pub mod profile;

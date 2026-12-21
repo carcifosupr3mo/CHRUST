@@ -462,11 +462,13 @@ var track=function(st){try{var ts=st.getTracks();live+=ts.length;if(!mediaOn&&li
 ts.forEach(function(t){t.addEventListener('ended',function(){live--;if(live<=0&&mediaOn){mediaOn=false;live=0;post({t:'media',v:false})}})})}catch(e){}return st};
 if(navigator.mediaDevices){['getUserMedia','getDisplayMedia'].forEach(function(k){var f=navigator.mediaDevices[k];
 if(f){navigator.mediaDevices[k]=function(){return f.apply(this,arguments).then(track)}}})}
+var picked=function(e){if(e.multiple)return Array.prototype.some.call(e.options,function(o){return o.selected!==o.defaultSelected});
+var d=0;for(var i=0;i<e.options.length;i++)if(e.options[i].defaultSelected)d=i;return e.selectedIndex>=0&&e.selectedIndex!==d};
 window.__chrustState=function(){var f=[],lost=odd,sens=false,all=document.querySelectorAll('input,textarea,select');
 for(var i=0;i<all.length&&i<2000;i++){var e=all[i],t=(e.type||'').toLowerCase(),box=t==='checkbox'||t==='radio';
 if(/^(submit|button|reset|image)$/.test(t))continue;var ac=(e.getAttribute('autocomplete')||'');
 if((t==='password'||/cc-|one-time/.test(ac)||luhn(String(e.value).replace(/[\s-]/g,'')))&&e.offsetParent!==null)sens=true;
-var changed=box?e.checked!==e.defaultChecked:e.tagName==='SELECT'?Array.prototype.some.call(e.options,function(o){return o.selected!==o.defaultSelected}):e.value!==e.defaultValue;
+var changed=box?e.checked!==e.defaultChecked:e.tagName==='SELECT'?picked(e):e.value!==e.defaultValue;
 if(!changed||t==='hidden')continue;if(hidden(e)||f.length>=60||String(e.value).length>4000||e.multiple){lost=true;continue}
 f.push([path(e),box?'check':'value',box?(e.checked?'1':'0'):e.value])}
 var n=inner&&inner.isConnected&&inner.scrollTop>0?[path(inner),inner.scrollTop,inner.scrollLeft]:null;

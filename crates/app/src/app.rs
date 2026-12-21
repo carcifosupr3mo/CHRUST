@@ -21,6 +21,7 @@ mod center;
 mod ext;
 mod gweb;
 mod identity;
+mod predictor;
 mod recall;
 mod timeline;
 mod tools;
@@ -180,6 +181,7 @@ pub struct BrowserApp {
     pub(crate) recall: recall::Recall,
     center: center::CenterState,
     pub(crate) auto: automation::Automation,
+    pub(crate) predict: predictor::Predictor,
 }
 
 /// Funzionamento regolare dopo il quale un avvio e' considerato riuscito.
@@ -377,6 +379,7 @@ impl BrowserApp {
             recall: Default::default(),
             center: Default::default(),
             auto: Default::default(),
+            predict: Default::default(),
         };
         app.init_background();
         app.shell.onboarding.open =
@@ -395,6 +398,7 @@ impl BrowserApp {
         }
         app.apply_shortcuts();
         app.load_rules();
+        app.load_habits();
         app.apply_resource_settings();
         crate::library::set_auto_lock_minutes(app.feat.settings.vault_lock_minutes);
         if app.test.is_none() && !secondary {
@@ -1429,7 +1433,8 @@ impl BrowserApp {
         let mut plan: Vec<(TabId, Transition)> = policy::plan_idle(&snaps, now, cfg);
         let per_tab = self.est_tab_mb();
         let mut freed = 0usize;
-        for id in policy::plan_ram_cap(&snaps, self.res.latest.tree_mb, per_tab, cfg) {
+        let likely = self.likely_tabs();
+        for id in policy::plan_ram_cap(&snaps, self.res.latest.tree_mb, per_tab, cfg, &likely) {
             plan.push((id, Transition::Hibernate));
             freed += 1;
         }
@@ -1585,6 +1590,7 @@ impl BrowserApp {
             free_pct: self.res.latest.free_pct,
             shell_cpu: self.res.latest.shell_cpu_pct,
             webview_procs: self.res.latest.webview_procs,
+            predictor: self.predictor_report(),
             rows,
         }
     }
@@ -1993,7 +1999,10 @@ impl BrowserApp {
             other => {
                 // la memoria personale segue le cancellazioni della cronologia
                 match &other {
-                    Action::HistoryClear => self.memory_clear(),
+                    Action::HistoryClear => {
+                        self.memory_clear();
+                        self.forget_habits();
+                    }
                     Action::HistoryDelete(id) => {
                         let url = self.lib.data.history.iter().find(|h| h.id == *id);
                         if let Some(url) = url.map(|h| h.url.clone()) {
@@ -2811,6 +2820,7 @@ impl eframe::App for BrowserApp {
             self.timeline_tick();
             self.memory_tick();
             self.rules_tick();
+            self.predictor_housekeeping();
         }
         if polled && self.test.is_none() {
             self.run_policy();
@@ -2889,6 +2899,7 @@ impl eframe::App for BrowserApp {
             }
         }
         self.track_hover(&ctx, out.hover_tab.or(self.test_hover));
+        self.predictor_tick(&ctx);
         let actions = out.actions.clone();
         self.last_output = out;
         for a in actions {

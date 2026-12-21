@@ -82,7 +82,7 @@ fn move_file(from: &Path, folder: &Path) -> std::io::Result<PathBuf> {
 }
 
 /// (minuto del giorno, giorno della settimana 1 = lunedi') dell'ora locale.
-fn local_clock(ms: i64, tz_min: i32) -> (u16, u8) {
+pub(super) fn local_clock(ms: i64, tz_min: i32) -> (u16, u8) {
     let min = ms.div_euclid(60_000) + i64::from(tz_min);
     let day = min.div_euclid(1440);
     // il primo gennaio 1970 era giovedi'
@@ -881,7 +881,7 @@ impl BrowserApp {
             } else {
                 "Nuova regola"
             },
-            "Compila solo cio' che serve: i campi degli altri eventi vengono ignorati.",
+            "",
         )
         .field(
             "name",
@@ -891,25 +891,35 @@ impl BrowserApp {
         )
         .with(Part::Separator)
         .with(choice("event", "QUANDO", events, kind.into()))
-        .field(
-            "domains",
-            "Siti (per \"Si apre un sito\")",
-            "github.com, azienda.it",
-            &domains,
+        .only_if(
+            "event",
+            &["site"],
+            Card::default().field("domains", "Siti", "github.com, azienda.it", &domains),
         )
-        .field("at", "Ora (per \"A una certa ora\")", "18:30", &at)
-        .with(choice(
-            "enter",
-            "Workspace in cui si entra",
-            pick(ws.clone(), "Qualunque"),
-            enter,
-        ))
-        .field("ram", "RAM libera sotto il (%)", "15", &ram)
-        .field(
-            "ext",
-            "Tipi di file scaricati",
-            "pdf, zip (vuoto = tutti)",
-            &ext,
+        .only_if(
+            "event",
+            &["clock"],
+            Card::default().field("at", "Ora", "18:30", &at),
+        )
+        .only_if(
+            "event",
+            &["workspace"],
+            Card::default().with(choice(
+                "enter",
+                "Workspace in cui si entra",
+                pick(ws.clone(), "Qualunque"),
+                enter,
+            )),
+        )
+        .only_if(
+            "event",
+            &["ram"],
+            Card::default().field("ram", "RAM libera sotto il (%)", "15", &ram),
+        )
+        .only_if(
+            "event",
+            &["download"],
+            Card::default().field("ext", "Tipi di file", "pdf, zip (vuoto = tutti)", &ext),
         )
         .with(Part::Separator)
         .with(choice(
@@ -929,18 +939,42 @@ impl BrowserApp {
         }
         card.with(Part::Separator)
             .with(Part::Text("ALLORA".into()))
-            .with(choice(
-                "do_identity",
-                "Aprilo con l'identita'",
-                pick(identities, "Non cambiare"),
-                identity,
-            ))
-            .with(choice(
-                "do_ws",
-                "Passa al workspace",
-                pick(ws, "Non cambiare"),
-                to_ws,
-            ))
+            .only_if(
+                "event",
+                &["site"],
+                Card::default()
+                    .with(choice(
+                        "do_identity",
+                        "Aprilo con l'identita'",
+                        pick(identities, "Non cambiare"),
+                        identity,
+                    ))
+                    .with(check(
+                        "do_dark_site",
+                        "Scurisci il sito",
+                        has(&Act::DarkSite),
+                    ))
+                    .with(check(
+                        "do_split",
+                        "Attiva la vista divisa",
+                        has(&Act::Split),
+                    ))
+                    .with(check(
+                        "do_awake",
+                        "Non ibernare il sito",
+                        has(&Act::KeepAwake),
+                    )),
+            )
+            .only_if(
+                "event",
+                &["site", "clock"],
+                Card::default().with(choice(
+                    "do_ws",
+                    "Passa al workspace",
+                    pick(ws, "Non cambiare"),
+                    to_ws,
+                )),
+            )
             .with(choice(
                 "do_theme",
                 "Tema del browser",
@@ -951,30 +985,19 @@ impl BrowserApp {
             ))
             .with(check("do_mute", "Silenzia", has(&Act::Mute)))
             .with(check(
-                "do_dark_site",
-                "Scurisci il sito",
-                has(&Act::DarkSite),
-            ))
-            .with(check(
-                "do_split",
-                "Attiva la vista divisa",
-                has(&Act::Split),
-            ))
-            .with(check(
-                "do_awake",
-                "Non ibernare il sito",
-                has(&Act::KeepAwake),
-            ))
-            .with(check(
                 "do_hibernate",
                 "Iberna le schede inattive",
                 has(&Act::HibernateInactive),
             ))
-            .field(
-                "do_folder",
-                "Sposta il download in",
-                "D:\\Documenti\\Fatture",
-                &folder,
+            .only_if(
+                "event",
+                &["download"],
+                Card::default().field(
+                    "do_folder",
+                    "Sposta il download in",
+                    "D:\\Documenti\\Fatture",
+                    &folder,
+                ),
             )
             .with(Part::Separator)
             .with(check(

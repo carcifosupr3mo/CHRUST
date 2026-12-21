@@ -121,3 +121,6 @@
 - Se un sito con identita' propria viene raggiunto con l'invio di un modulo (POST) da un'altra identita', si riapre senza i dati inviati.
 - Tema scuro del sito e "non ibernare" decisi da una regola valgono fino alla chiusura di Chrust e non modificano le tue impostazioni.
 - Il registro resta in memoria: si svuota alla chiusura. Le regole a orario scattano solo con Chrust aperto.
+## Motore predittivo
+- La misura riguarda una sequenza ripetuta su pagine di prova locali: con un uso irregolare prepara poco o nulla, e si mette in pausa se sbaglia spesso.
+- Impara per sito, non per singola pagina: con due schede dello stesso sito ne prepara una sola. Le abitudini si cancellano con la cronologia.

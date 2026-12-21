@@ -72,6 +72,7 @@ pub const SWITCHES: &[(&str, &str)] = &[
     ("vault_save_prompt", "Proponi di salvare le password"),
     ("timeline", "Registra le istantanee"),
     ("rules", "Regole automatiche attive"),
+    ("predictor", "Prepara le schede probabili"),
 ];
 
 /// Titolo e parole chiave di ogni sezione.
@@ -870,6 +871,18 @@ impl SettingsState {
                 st.hibernate_previews,
             ) {
                 actions.push(set("hibernate_previews", x.to_string()));
+            }
+            if let Some(x) = widgets::toggle_row(
+                ui,
+                c,
+                "predictor",
+                "Prepara le schede probabili",
+                Some(
+                    "Impara su questo PC quali schede apri in sequenza e in quali ore, prepara la prossima e iberna prima le improbabili, senza usare piu' RAM. Fermo a batteria e con poca memoria. Le spiegazioni sono nel Monitor risorse",
+                ),
+                st.predictor,
+            ) {
+                actions.push(set("predictor", x.to_string()));
             }
             if widgets::primary_button(ui, c, "Iberna subito le schede inattive").clicked() {
                 actions.push(Action::HibernateInactive);

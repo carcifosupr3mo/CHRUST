@@ -979,6 +979,7 @@ impl BrowserApp {
             "update_guard" => st.update_guard = flag,
             "safe_mode_auto" => st.safe_mode_auto = flag,
             "timeline" => st.timeline = flag,
+            "predictor" => st.predictor = flag,
             "rules" => self.rules_command("rule_enabled", value),
             "keep_sessions" => {
                 st.keep_sessions = flag;
