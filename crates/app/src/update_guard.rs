@@ -27,8 +27,9 @@ const WATCHED_STARTS: u32 = 2;
 /// Copie dei dati conservate dopo gli aggiornamenti riusciti.
 const KEEP_COPIES: usize = 2;
 
-/// File di dati copiati prima di un aggiornamento, oltre al database.
-const DATA_FILES: [&str; 9] = [
+/// File di dati copiati prima di un aggiornamento, oltre al database. Un test controlla che
+/// ogni file usato dal programma stia qui o tra quelli esclusi di proposito.
+const DATA_FILES: [&str; 13] = [
     "settings.toml",
     "theme.toml",
     "session.json",
@@ -37,7 +38,28 @@ const DATA_FILES: [&str; 9] = [
     "vault.bin.bak",
     "vault.key",
     "sync.key",
+    "sync.place",
+    // insieme a impostazioni e regole: da solo farebbe sembrare nuove le voci vecchie, che la
+    // sincronizzazione manderebbe agli altri PC
+    "sync_state.json",
+    "rules.json",
+    "extensions.json",
     "filters/user.txt",
+];
+
+/// Non si copiano: (file, motivo).
+#[cfg(test)]
+const NOT_COPIED: [(&str, &str); 7] = [
+    ("Chrust.db", "copiato a parte, con l'API di SQLite"),
+    (
+        "memoria.db",
+        "indice locale fino a centinaia di MB, senza migrazioni",
+    ),
+    ("instance.lock", "vale solo per il processo in corso"),
+    ("profilo.uso", "vale solo per il processo in corso"),
+    ("webview.pid", "vale solo per il processo in corso"),
+    ("avvio.txt", "conta gli avvii falliti, non e' un dato"),
+    ("no-install-prompt", "risposta a una domanda gia' fatta"),
 ];
 
 /// Vero mentre questa versione deve ancora dimostrare di funzionare.
@@ -578,6 +600,46 @@ mod tests {
             b"nuovo formato"
         );
         let _ = std::fs::remove_dir_all(paths.root());
+    }
+
+    /// Nomi dati a `root.join("...")` nel codice, esclusi i test.
+    fn files_in_use(dir: &Path, out: &mut std::collections::BTreeSet<String>) {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = e.path();
+            if path.is_dir() {
+                if e.file_name() != "selftest" {
+                    files_in_use(&path, out);
+                }
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            let code = text.split("#[cfg(test)]\nmod ").next().unwrap();
+            for part in ["root().join(\"", "root.join(\""] {
+                for after in code.split(part).skip(1) {
+                    out.insert(after.split('"').next().unwrap().to_string());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_data_file_is_copied_or_left_out_on_purpose() {
+        let base = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut used = std::collections::BTreeSet::new();
+        files_in_use(&base.join("src"), &mut used);
+        files_in_use(&base.join("../common/src"), &mut used);
+        // cartelle: contenuti ricreabili o dell'utente, che un aggiornamento non trasforma
+        used.retain(|n| n.contains('.') || NOT_COPIED.iter().any(|x| x.0 == n));
+        assert!(
+            used.contains("rules.json") && used.contains("settings.toml"),
+            "{used:?}"
+        );
+        for n in &used {
+            assert!(
+                DATA_FILES.contains(&n.as_str()) || NOT_COPIED.iter().any(|x| x.0 == n),
+                "{n}: aggiungilo a DATA_FILES o, con il motivo, a NOT_COPIED"
+            );
+        }
     }
 
     #[test]

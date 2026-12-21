@@ -41,6 +41,10 @@ SESSION = {
     ]}},
 }
 SETTINGS = 'onboarded = true\nlow_ram_checked = true\nclose_to_tray = false\nhome_greeting = "ciao"\n'
+RULES = json.dumps([{
+    "id": "r1", "name": "Prova", "enabled": False,
+    "when": {"tipo": "site", "domains": ["example.org"]}, "then": [{"tipo": "mute"}],
+}])
 
 
 def run(cmd, **kw):
@@ -128,6 +132,7 @@ def scenario(name, base, expect_version):
     shutil.copy2(BUILDS / "vecchia.exe", exe)
     (data / "settings.toml").write_text(SETTINGS)
     (data / "session.json").write_text(json.dumps(SESSION))
+    (data / "rules.json").write_text(RULES)
     old = sha(exe)
     env = os.environ | {
         "CHRUST_DATA_DIR": str(data),
@@ -165,11 +170,14 @@ def scenario(name, base, expect_version):
             check(wait(lambda: said(f"versione {expect_version} confermata"), 75), "nessuna conferma")
             check(sha(exe) == sha(BUILDS / "buona.exe"), "programma non aggiornato")
             check(not pending.exists(), "aggiornamento rimasto in sospeso")
-            check(any((data / "backup").glob("aggiornamento-*/settings.toml")), "manca la copia dei dati")
+            for f in ("settings.toml", "rules.json"):
+                check(any((data / "backup").glob(f"aggiornamento-*/{f}")), f"manca la copia di {f}")
             time.sleep(2)
             check(len(processes(app)) == 1, f"processi: {len(processes(app))}")
             if name == "link":
-                opened = (data / "session.json").read_text(encoding="utf-8").count("example.org/aperto")
+                session = json.loads((data / "session.json").read_text(encoding="utf-8"))
+                tabs = [t for ws in session["ws"].values() for t in ws["tabs"]]
+                opened = sum(t["url"] == "https://example.org/aperto" for t in tabs)
                 check(opened == 4, f"link aperti: {opened}")
         elif name in ("firma", "manomesso"):
             # la vecchia versione controlla dopo 4 s: si aspetta l'esito nel log del browser

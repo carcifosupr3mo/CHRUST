@@ -60,6 +60,11 @@ impl BrowserApp {
         self.exts
             .list
             .retain(|e| !e.uid.is_empty() && e.uid.bytes().all(|b| b.is_ascii_alphanumeric()));
+        // un elenco ripristinato puo' citare estensioni i cui file non ci sono piu'
+        let base = self.paths.root().join("extensions");
+        self.exts
+            .list
+            .retain(|e| base.join(&e.uid).join("manifest.json").is_file());
         self.extensions_changed();
         if crate::is_secondary_window() {
             return;
