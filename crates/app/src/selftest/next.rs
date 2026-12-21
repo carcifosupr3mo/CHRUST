@@ -4,6 +4,9 @@
 #[path = "hibernation.rs"]
 mod hibernation;
 
+#[path = "identity.rs"]
+mod identity;
+
 use super::{Action, BrowserApp, STEP_TIMEOUT, SelfTest, TabId, nav, shot, title_of};
 
 /// Valori da ricordare tra un passo e l'altro.
@@ -11,12 +14,14 @@ use super::{Action, BrowserApp, STEP_TIMEOUT, SelfTest, TabId, nav, shot, title_
 pub(super) struct Memo {
     tab: TabId,
     other: TabId,
+    temp: TabId,
     text: String,
 }
 
 pub(super) fn drive_group(t: &mut SelfTest, app: &mut BrowserApp, group: &str) {
     match group {
         "crash" => crashes(t, app),
+        "identita" => identity::drive(t, app),
         "ibernazione" => hibernation::drive(t, app),
         _ => {
             t.check("gruppo_esistente", false, group);

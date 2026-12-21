@@ -42,6 +42,15 @@ pub(super) fn menu_row(
     menu_row_ex(ui, glyph, label, shortcut, danger, true, c)
 }
 
+/// Riga di menu con un pallino colorato (identita').
+pub(super) fn menu_row_dot(ui: &mut egui::Ui, dot: Color32, label: &str, c: &Colors) -> bool {
+    let top = ui.cursor().min;
+    let hit = menu_row(ui, None, label, "", false, c);
+    ui.painter()
+        .circle_filled(top + Vec2::new(16.0, 14.0), 5.0, dot);
+    hit
+}
+
 /// Come `menu_row`, con possibilita' di disabilitare la riga (grigia, non cliccabile).
 pub(super) fn menu_row_ex(
     ui: &mut egui::Ui,

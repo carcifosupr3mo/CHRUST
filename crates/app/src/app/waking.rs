@@ -74,6 +74,7 @@ impl BrowserApp {
         };
         let ok = self.feat.settings.hibernate_previews
             && !t.is_native()
+            && !t.is_temporary()
             && !t.crashed
             && !t.loading
             && !self.wake.is_waking(id)
@@ -169,7 +170,7 @@ impl BrowserApp {
         if !self.feat.settings.hibernate_previews {
             return;
         }
-        if let Some(t) = self.model.tab(id) {
+        if let Some(t) = self.model.tab(id).filter(|t| !t.is_temporary()) {
             self.snapshots
                 .save(&t.uid, PageState::from_page(&t.url, state), None);
         }

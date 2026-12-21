@@ -18,6 +18,7 @@ use ui::{Shell, ShellOutput};
 mod background;
 mod ext;
 mod gweb;
+mod identity;
 mod update;
 mod waking;
 
@@ -167,6 +168,8 @@ pub struct BrowserApp {
     /// Immagini e stato delle schede ibernate.
     pub(crate) snapshots: crate::snapshot::Snapshots,
     pub(crate) wake: waking::WakeState,
+    /// Pagine tenute vive (ferme e mute) per non perdere gli accessi del loro profilo.
+    pub(crate) keepers: Vec<TabId>,
 }
 
 /// Funzionamento regolare dopo il quale un avvio e' considerato riuscito.
@@ -263,6 +266,7 @@ impl BrowserApp {
         let mut model = Model::new();
         model.workspaces = feat.settings.workspaces.clone();
         model.active_ws = feat.settings.active_workspace.clone();
+        model.identities = feat.settings.identities.clone();
         model.theme = match feat.settings.theme.as_str() {
             "light" => ui::ThemeMode::Light,
             "dark" => ui::ThemeMode::Dark,
@@ -352,6 +356,7 @@ impl BrowserApp {
             waiting_pages: HashMap::new(),
             snapshots,
             wake: Default::default(),
+            keepers: Vec::new(),
         };
         app.init_background();
         app.shell.onboarding.open =
@@ -516,6 +521,12 @@ impl BrowserApp {
                     m.custom_title = t["custom_title"].as_str().unwrap_or("").to_string();
                     m.pinned = t["pinned"].as_bool().unwrap_or(false);
                     m.group = t["group"].as_str().unwrap_or("").to_string();
+                    // un'identita' eliminata non torna: la scheda usa quella del workspace
+                    m.identity = t["identity"]
+                        .as_str()
+                        .filter(|i| self.feat.settings.identities.iter().any(|d| d.id == *i))
+                        .unwrap_or("")
+                        .to_string();
                     m.scroll = (
                         t["scroll_x"].as_f64().unwrap_or(0.0),
                         t["scroll_y"].as_f64().unwrap_or(0.0),
@@ -578,7 +589,9 @@ impl BrowserApp {
         }
     }
 
+    /// Le schede delle identita' temporanee non finiscono mai su disco.
     fn tabs_json(tabs: &[ui::model::TabModel], active: TabId) -> serde_json::Value {
+        let tabs: Vec<_> = tabs.iter().filter(|t| !t.is_temporary()).collect();
         let list: Vec<_> = tabs
             .iter()
             .map(|t| {
@@ -586,7 +599,7 @@ impl BrowserApp {
                     "url": t.url, "title": t.title, "custom_title": t.custom_title,
                     "pinned": t.pinned, "group": t.group,
                     "scroll_x": t.scroll.0, "scroll_y": t.scroll.1,
-                    "uid": t.uid, "nav": t.nav_history, "nav_idx": t.nav_idx,
+                    "identity": t.identity, "uid": t.uid, "nav": t.nav_history, "nav_idx": t.nav_idx,
                 })
             })
             .collect();
@@ -605,7 +618,13 @@ impl BrowserApp {
         }
         let mut current = Self::tabs_json(&self.model.tabs, self.model.active);
         if let Some(s) = &self.model.split {
-            let idx = |id: TabId| self.model.tabs.iter().position(|t| t.id == id);
+            let idx = |id: TabId| {
+                self.model
+                    .tabs
+                    .iter()
+                    .filter(|t| !t.is_temporary())
+                    .position(|t| t.id == id)
+            };
             let others: Vec<usize> = s.others.iter().filter_map(|&o| idx(o)).collect();
             current["split"] = serde_json::json!({
                 "others": others,
@@ -740,7 +759,9 @@ impl BrowserApp {
                         && !url.is_empty()
                         && !url.starts_with("about:blank")
                     {
-                        self.lib.record_visit(&url, &t.title);
+                        if !t.is_temporary() {
+                            self.lib.record_visit(&url, &t.title);
+                        }
                         t.push_nav(&url);
                         if !crate::snapshot::same_page(&t.url, &url) {
                             t.scroll = (0.0, 0.0);
@@ -751,7 +772,9 @@ impl BrowserApp {
                 }
                 EngineEvent::Title { tab, title } => {
                     if let Some(t) = self.model.tab_mut(tab) {
-                        self.lib.record_title(&t.url, &title);
+                        if !t.is_temporary() {
+                            self.lib.record_title(&t.url, &title);
+                        }
                         t.title = title.clone();
                         self.session_dirty = true;
                     }
@@ -782,9 +805,16 @@ impl BrowserApp {
                         self.page_loaded(tab);
                     }
                 }
-                EngineEvent::NewTab { url, .. } => {
-                    if url.starts_with("http://") || url.starts_with("https://") {
-                        self.open_url(&url, false);
+                EngineEvent::NewTab { url, from } => {
+                    // il collegamento aperto da una scheda ne eredita l'identita'
+                    let identity = self.model.tab(from).map(|t| t.identity.clone());
+                    if let Some(identity) = identity
+                        && (url.starts_with("http://") || url.starts_with("https://"))
+                    {
+                        let id = self.open_url(&url, false);
+                        if let Some(t) = self.model.tab_mut(id) {
+                            t.identity = identity;
+                        }
                     }
                 }
                 EngineEvent::Ipc { tab, msg, source } => self.apply_ipc(tab, &msg, &source),
@@ -910,7 +940,9 @@ impl BrowserApp {
                     if let Some(t) = self.model.tab_mut(tab) {
                         t.downloads += 1;
                     }
-                    self.lib.download_started(&url, &path.display().to_string());
+                    if !self.model.tab(tab).is_some_and(|t| t.is_temporary()) {
+                        self.lib.download_started(&url, &path.display().to_string());
+                    }
                     self.dl_owner.entry(url.clone()).or_default().push(tab);
                     self.shell.dl_rows.push(ui::shell::DlRow {
                         url,
@@ -1222,10 +1254,11 @@ impl BrowserApp {
                 }
             }
             Some("login") => {
+                let temporary = t.is_temporary();
                 let Some(url) = self.trusted_top_url(tab, source) else {
                     return;
                 };
-                if !is_secure_context(&url) {
+                if !is_secure_context(&url) || temporary {
                     return;
                 }
                 let user: String = v["user"]
@@ -1328,6 +1361,7 @@ impl BrowserApp {
         if freed > 0 {
             self.shell.notice = Some(format!("Liberati {:.0} MB", per_tab * freed as f64));
         }
+        self.trim_keepers(free_pct);
         for (id, tr) in plan {
             match tr {
                 Transition::Freeze => self.freeze_tab(id),
@@ -1634,6 +1668,11 @@ impl BrowserApp {
             Action::DuplicateTab(id) => {
                 self.model.duplicate(id);
             }
+            Action::ReopenAs {
+                tab,
+                identity,
+                beside,
+            } => self.reopen_as(tab, &identity, beside),
             Action::TogglePin(id) => self.model.toggle_pin(id),
             Action::ToggleMute(id) => {
                 self.model.toggle_mute(id);
@@ -1646,11 +1685,13 @@ impl BrowserApp {
                 for gone in self.model.close_others(id) {
                     self.engine.close_tab(gone);
                 }
+                self.drop_unused_temp_identities();
             }
             Action::CloseRight(id) => {
                 for gone in self.model.close_right(id) {
                     self.engine.close_tab(gone);
                 }
+                self.drop_unused_temp_identities();
             }
             Action::MoveTab { from, to } => self.model.move_tab(from, to),
             Action::DevTools => {
@@ -2166,11 +2207,9 @@ impl BrowserApp {
             w.prefs = snapshot;
         }
         let first_visit = self.model.parked.get(id).is_none_or(|p| p.tabs.is_empty());
-        for tab in self.model.switch_workspace(id) {
-            self.engine.close_tab(tab);
-            self.res.pending_hibernate.remove(&tab);
-            self.cosmetic_done.remove(&tab);
-        }
+        let last_used = self.last_used();
+        let leaving_tabs = self.model.switch_workspace(id);
+        self.keep_or_close(&leaving_tabs, &last_used);
         let prefs = self
             .model
             .workspaces
@@ -2378,6 +2417,13 @@ impl BrowserApp {
         let Some(t) = self.model.tab(id) else {
             return;
         };
+        if t.is_temporary() {
+            // un altro processo non puo' condividere un profilo che esiste solo in memoria
+            self.shell.notice =
+                Some("Una scheda temporanea non si puo' spostare in un'altra finestra".into());
+            return;
+        }
+        let identity = t.identity.clone();
         // indirizzi enormi o legati a questa pagina non passano a un altro processo
         let lower = t.url.to_ascii_lowercase();
         let url = if t.url.len() > 4096
@@ -2396,7 +2442,7 @@ impl BrowserApp {
                 (y as f32 / scale - 18.0).max(0.0),
             )
         });
-        if self.open_new_window(&url, pos) {
+        if self.open_new_window_as(&url, pos, &identity) {
             tracing::info!("scheda {id} spostata in una nuova finestra");
             self.close_tab(id);
         }
@@ -2404,10 +2450,14 @@ impl BrowserApp {
 
     /// Nuova finestra Chrust (processo sullo stesso profilo e sullo stesso motore WebView2).
     pub(crate) fn open_new_window(&mut self, url: &str, pos: Option<(f32, f32)>) -> bool {
+        self.open_new_window_as(url, pos, "")
+    }
+
+    fn open_new_window_as(&mut self, url: &str, pos: Option<(f32, f32)>, identity: &str) -> bool {
         let args = self.engine.browser_args_in_use();
         self.detached
             .retain_mut(|c| matches!(c.try_wait(), Ok(None)));
-        match crate::spawn_window(self.paths.root(), &args, url, pos) {
+        match crate::spawn_window(self.paths.root(), &args, url, pos, identity) {
             Ok(child) => {
                 tracing::info!("nuova finestra (pid {})", child.id());
                 self.detached.push(child);
@@ -2425,6 +2475,7 @@ impl BrowserApp {
         self.model.close(id);
         self.engine.close_tab(id);
         self.res.pending_hibernate.remove(&id);
+        self.drop_unused_temp_identities();
         self.waiting_pages.remove(&id);
         self.wake.forget(id);
         self.shell.previews.remove(&id);
@@ -2482,7 +2533,8 @@ impl BrowserApp {
             _ => Some(true),
         };
         let opts = TabOptions {
-            profile: self.model.active_ws.clone(),
+            profile: self.profile_of(t),
+            private: t.is_temporary(),
             dark,
         };
         if let Err(e) = self.engine.create_tab(id, frame, &url, px, &opts) {

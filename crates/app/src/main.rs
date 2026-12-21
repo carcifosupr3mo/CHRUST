@@ -71,6 +71,8 @@ pub struct Cli {
     pub group: Option<String>,
     /// Avvio senza userscript, CSS personali, regole ed estensioni.
     pub safe_mode: bool,
+    /// Identita' con cui aprire `--url`.
+    pub identity: Option<String>,
     /// Finestra aggiuntiva (scheda trascinata fuori): stesso profilo, nessuna sessione propria.
     pub new_window: bool,
     /// Posizione della finestra aggiuntiva (punti logici).
@@ -102,6 +104,7 @@ impl Cli {
                 "--wait-pid" => cli.wait_pid = it.next().and_then(|v| v.parse().ok()),
                 "--new-window" => cli.new_window = true,
                 "--safe-mode" => cli.safe_mode = true,
+                "--identity" => cli.identity = it.next(),
                 "--window-pos" => {
                     cli.window_pos = it.next().and_then(|v| {
                         let (x, y) = v.split_once(',')?;
@@ -206,6 +209,7 @@ pub fn spawn_window(
     engine_args: &str,
     url: &str,
     pos: Option<(f32, f32)>,
+    identity: &str,
 ) -> std::io::Result<std::process::Child> {
     let exe = std::env::current_exe()?;
     let mut cmd = std::process::Command::new(exe);
@@ -214,6 +218,9 @@ pub fn spawn_window(
         .arg("--new-window");
     if let Some((x, y)) = pos {
         cmd.arg("--window-pos").arg(format!("{x:.0},{y:.0}"));
+    }
+    if !identity.is_empty() {
+        cmd.arg("--identity").arg(identity);
     }
     cmd.arg("--url").arg(url).spawn()
 }
@@ -368,6 +375,7 @@ fn main() -> anyhow::Result<()> {
     let report = cli.report.clone();
     let group = cli.group.clone();
     let initial = cli.url.clone();
+    let identity = cli.identity.clone().filter(|_| cli.new_window);
     let selftest_mode = cli.selftest;
     let background = cli.background && !cli.selftest;
     let after_update = cli.after_update && !cli.selftest && !cli.new_window;
@@ -389,6 +397,9 @@ fn main() -> anyhow::Result<()> {
             let test =
                 test_cfg.map(|fx| selftest::SelfTest::new(phase, group, fx, report, started));
             let mut app = app::BrowserApp::new(&cc.egui_ctx, paths_for_app, url_rx, test, initial);
+            if let Some(i) = &identity {
+                app.use_identity(i);
+            }
             mark_startup("stato del browser");
             if after_update {
                 app.after_update();

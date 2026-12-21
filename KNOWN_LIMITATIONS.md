@@ -15,7 +15,7 @@
 - Aggiornamento automatico delle liste filtro non ancora attivo (liste incluse nell'eseguibile).
 - Dark mode "Force" è un'inversione CSS: immagini/video sono ri-invertiti ma alcune pagine possono avere resa imperfetta.
 - Cosmetic filtering generico non applicato su host IP/localhost (limite della libreria `adblock`).
-- Cambiando workspace le WebView del precedente vengono chiuse: i cookie di sessione (senza scadenza) vanno persi, quelli persistenti restano.
+- Cambiando workspace le WebView del precedente vengono chiuse, tranne una per profilo che conserva i cookie di sessione (vedi "Identita' per scheda").
 - Userscript `@run-at document-start`: `document.documentElement` può non esistere ancora (come negli altri gestori di userscript).
 
 ## Fase 4
@@ -103,3 +103,7 @@
 - Campi in riquadri di altri siti (iframe), editor ricchi (`contenteditable`) e menu a scelta multipla non vengono salvati: quelle schede restano protette dall'ibernazione automatica.
 - L'esclusione dei campi sensibili si basa su tipo, nome, etichetta e contenuto: un campo sensibile con un nome qualunque ("campo1") e un valore qualunque verrebbe salvato, cifrato, su questo PC.
 - Se Chrust viene chiuso a forza, manca la fotografia delle pagine cambiate negli ultimi 5 secondi.
+## Identita' per scheda
+- Un'identita' si elimina con i suoi dati solo se ha una pagina aperta: e' WebView2 a cancellare il profilo. Chrust lo chiede invece di lasciare dati orfani.
+- I file scaricati e le autorizzazioni date a Windows da un'identita' temporanea restano.
+- Con poca RAM la pagina che conserva gli accessi di un workspace viene chiusa e i cookie di sessione si perdono, come prima.

@@ -103,3 +103,4 @@
 - [x] 1. Aggiornamenti indistruttibili: firma Ed25519, sorvegliante, ripristino di programma e dati, copia prima delle migrazioni; strumento `chrust-firma`; revisione di sicurezza (3 rilievi alti, 2 medi: corretti); 7 scenari reali in installazione temporanea (`scripts/prova_aggiornamento.py`)
 - [x] 20 (prima parte). Modalita' sicura automatica, crash di un riquadro senza perdere la scheda, "Attendi/Termina" per le pagine bloccate; selftest gruppo `crash`
 - [x] 2. Ibernazione invisibile: immagine subito (21-41 ms), scorrimento, riquadri interni, campi non sensibili, indietro/avanti anche dopo il riavvio; schede riaperte con gruppo, posizione e cronologia; selftest gruppo `ibernazione` (23 controlli)
+- [x] 3. Identita' per scheda: profili con nome e colore, "Riapri come..." e "Affianca come...", identita' temporanee, accessi di sessione conservati al cambio di workspace; selftest gruppo `identita` (19 controlli)

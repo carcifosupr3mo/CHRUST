@@ -1,0 +1,291 @@
+//! Identita' per scheda: profili WebView2 assegnati alle singole schede, identita' temporanee e
+//! pagine tenute vive per non perdere gli accessi di un profilo.
+
+use super::BrowserApp;
+use common::settings::{IdentityDef, WorkspaceDef};
+use engine::TabId;
+use std::collections::HashMap;
+use ui::model::{TabModel, TabState};
+
+impl BrowserApp {
+    /// Profilo WebView2 della scheda: la sua identita' o, senza, il workspace attivo.
+    pub(crate) fn profile_of(&self, t: &TabModel) -> String {
+        if t.identity.is_empty() {
+            self.model.active_ws.clone()
+        } else {
+            t.identity.clone()
+        }
+    }
+
+    fn new_temp_identity(&mut self) -> String {
+        let n = self
+            .model
+            .identities
+            .iter()
+            .filter(|i| IdentityDef::is_temp_id(&i.id))
+            .count();
+        let name = if n == 0 {
+            "Temporanea".to_string()
+        } else {
+            format!("Temporanea {}", n + 1)
+        };
+        let i = IdentityDef::temporary(&name);
+        let id = i.id.clone();
+        self.model.identities.push(i);
+        id
+    }
+
+    /// "Riapri come..." e "Affianca come...".
+    pub(crate) fn reopen_as(&mut self, tab: TabId, identity: &str, beside: bool) {
+        let identity = match identity {
+            "new" => self.new_temp_identity(),
+            "" => String::new(),
+            id if self.model.identity(id).is_some() => id.to_string(),
+            _ => return,
+        };
+        let Some((url, group)) = self
+            .model
+            .tab(tab)
+            .map(|t| (t.url.clone(), t.group.clone()))
+        else {
+            return;
+        };
+        if beside {
+            let new = self.model.open(&url, true);
+            if let Some(t) = self.model.tab_mut(new) {
+                t.identity = identity;
+                t.group = group;
+            }
+            self.model.activate(tab);
+            self.model.open_in_split(new);
+        } else {
+            // l'immagine salvata mostrerebbe l'account di prima
+            self.reveal(tab);
+            self.engine.close_tab(tab);
+            self.wake.forget(tab);
+            if let Some(t) = self.model.tab_mut(tab) {
+                self.snapshots.forget(&t.uid);
+                t.uid = common::new_uid();
+                t.identity = identity;
+                t.title.clear();
+                t.dirty = false;
+                t.crashed = false;
+                t.state = TabState::Active;
+            }
+            self.password_tabs.remove(&tab);
+            self.cosmetic_done.remove(&tab);
+            self.drop_unused_temp_identities();
+        }
+        self.session_dirty = true;
+    }
+
+    /// Finestra aggiuntiva aperta da una scheda con identita': la stessa anche qui.
+    pub fn use_identity(&mut self, id: &str) {
+        if self.model.identity(id).is_some() {
+            let active = self.model.active;
+            if let Some(t) = self.model.tab_mut(active) {
+                t.identity = id.to_string();
+            }
+        }
+    }
+
+    /// Le identita' temporanee senza piu' schede spariscono (e con loro i dati, in memoria).
+    pub(super) fn drop_unused_temp_identities(&mut self) {
+        let used: Vec<String> = self
+            .model
+            .all_tabs()
+            .filter(|t| t.is_temporary())
+            .map(|t| t.identity.clone())
+            .collect();
+        self.model
+            .identities
+            .retain(|i| !IdentityDef::is_temp_id(&i.id) || used.contains(&i.id));
+    }
+
+    pub(super) fn identity_command(&mut self, name: &str, arg: &str) {
+        let mut parts = arg.split('\t');
+        let first = parts.next().unwrap_or("");
+        match name {
+            "identity_create" => {
+                let n = self.feat.settings.identities.len();
+                let color = WorkspaceDef::COLORS[(n + 1) % WorkspaceDef::COLORS.len()];
+                let i = IdentityDef::new(first, color);
+                self.feat.settings.identities.push(i);
+            }
+            "identity_edit" => {
+                let (Some(new_name), Some(color)) = (parts.next(), parts.next()) else {
+                    return;
+                };
+                if let Some(i) = self
+                    .feat
+                    .settings
+                    .identities
+                    .iter_mut()
+                    .find(|i| i.id == first)
+                {
+                    if !new_name.trim().is_empty() {
+                        i.name = new_name.trim().chars().take(40).collect();
+                    }
+                    i.color = super::ext::parse_hex_color(color);
+                }
+            }
+            _ => {
+                if !self.delete_identity(first) {
+                    return;
+                }
+            }
+        }
+        self.feat.save();
+        self.sync_identities();
+        self.refresh_settings_view();
+    }
+
+    /// Le identita' salvate cambiano, quelle temporanee aperte restano.
+    pub(super) fn sync_identities(&mut self) {
+        let temp: Vec<IdentityDef> = self
+            .model
+            .identities
+            .drain(..)
+            .filter(|i| IdentityDef::is_temp_id(&i.id))
+            .collect();
+        self.model
+            .identities
+            .clone_from(&self.feat.settings.identities);
+        self.model.identities.extend(temp);
+    }
+
+    /// Elimina l'identita' con i suoi cookie e dati. Serve una sua scheda viva per chiederlo a
+    /// WebView2: senza, si avvisa invece di lasciare dati orfani sul disco.
+    fn delete_identity(&mut self, id: &str) -> bool {
+        if !self.feat.settings.identities.iter().any(|i| i.id == id) {
+            return false;
+        }
+        let used_once = self
+            .paths
+            .profile_dir("Personale")
+            .join("EBWebView")
+            .join(id)
+            .exists();
+        if let Err(e) = self.engine.delete_profile(id)
+            && used_once
+        {
+            tracing::info!("profilo {id} non eliminato: {e}");
+            self.shell.notice = Some(
+                "Apri una pagina con questa identita', poi eliminala: cosi' si cancellano anche i suoi accessi"
+                    .into(),
+            );
+            return false;
+        }
+        let tabs: Vec<TabId> = self
+            .model
+            .tabs
+            .iter()
+            .filter(|t| t.identity == id)
+            .map(|t| t.id)
+            .collect();
+        for t in tabs {
+            self.close_tab(t);
+        }
+        for p in self.model.parked.values_mut() {
+            for t in p.tabs.iter_mut().filter(|t| t.identity == id) {
+                self.engine.close_tab(t.id);
+                self.snapshots.forget(&t.uid);
+                t.identity.clear();
+                t.uid = common::new_uid();
+            }
+        }
+        self.keepers.retain(|k| self.engine.has_tab(*k));
+        self.feat.settings.identities.retain(|i| i.id != id);
+        true
+    }
+
+    // ---- accessi conservati al cambio di workspace ----------------------------------------
+
+    pub(super) fn last_used(&self) -> HashMap<TabId, u64> {
+        self.model
+            .tabs
+            .iter()
+            .map(|t| (t.id, t.last_used_ms))
+            .collect()
+    }
+
+    /// Memoria sufficiente per tenere pagine ferme in piu'.
+    fn room_for_keepers(&self, free_pct: f64) -> bool {
+        let cap = self.res.cfg.thresholds.ram_cap_mb as f64;
+        self.feat.settings.keep_sessions
+            && !self.engine.ram_policy().ultra
+            && free_pct > 15.0
+            && (!self.res.got_snapshot || self.res.latest.tree_mb < cap * 0.9)
+    }
+
+    /// Schede del workspace che si lascia: di ogni profilo resta viva la piu' recente, ferma e
+    /// muta; le altre si chiudono come sempre.
+    pub(super) fn keep_or_close(&mut self, ids: &[TabId], last_used: &HashMap<TabId, u64>) {
+        let free = if self.res.got_snapshot {
+            self.res.latest.free_pct
+        } else {
+            100.0
+        };
+        let mut keep: HashMap<String, TabId> = HashMap::new();
+        if self.room_for_keepers(free) {
+            for id in ids {
+                let Some(profile) = self.engine.profile_of(*id) else {
+                    continue;
+                };
+                let used = |id: &TabId| last_used.get(id).copied().unwrap_or(0);
+                let best = keep.entry(profile.to_string()).or_insert(*id);
+                if used(id) > used(best) {
+                    *best = *id;
+                }
+            }
+        }
+        self.engine.hide_all();
+        for id in ids {
+            self.res.pending_hibernate.remove(id);
+            self.wake.forget(*id);
+            self.shell.previews.remove(id);
+            if keep.values().any(|k| k == id) {
+                let _ = self.engine.set_muted(*id, true);
+                if let Err(e) = self.engine.freeze(*id) {
+                    tracing::debug!("pagina conservata non sospesa: {e}");
+                }
+                if !self.keepers.contains(id) {
+                    self.keepers.push(*id);
+                }
+            } else {
+                self.engine.close_tab(*id);
+                self.cosmetic_done.remove(id);
+            }
+        }
+        // tornando in un workspace le sue pagine conservate riprendono come schede normali
+        let back: Vec<TabId> = self
+            .keepers
+            .iter()
+            .copied()
+            .filter(|k| self.model.tab(*k).is_some())
+            .collect();
+        for id in back {
+            self.keepers.retain(|k| *k != id);
+            if let Some(t) = self.model.tab_mut(id) {
+                t.state = TabState::Frozen;
+                let muted = t.muted;
+                let _ = self.engine.set_muted(id, muted);
+            }
+        }
+    }
+
+    pub(super) fn close_keepers(&mut self) {
+        for id in std::mem::take(&mut self.keepers) {
+            self.engine.close_tab(id);
+        }
+    }
+
+    /// Le pagine conservate sono le prime a lasciare il posto quando la memoria non basta.
+    pub(super) fn trim_keepers(&mut self, free_pct: f64) {
+        self.keepers.retain(|k| self.engine.has_tab(*k));
+        if !self.keepers.is_empty() && !self.room_for_keepers(free_pct) {
+            tracing::info!("pagine conservate chiuse per liberare memoria");
+            self.close_keepers();
+        }
+    }
+}

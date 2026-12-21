@@ -50,6 +50,13 @@ pub enum Action {
     /// Mostra la scheda nel secondo riquadro della vista divisa.
     OpenInSplit(TabId),
     DuplicateTab(TabId),
+    /// Riapre la pagina con un'altra identita' ("" = quella del workspace, "new" = temporanea);
+    /// `beside`: in una nuova scheda affiancata, lasciando questa com'e'.
+    ReopenAs {
+        tab: TabId,
+        identity: String,
+        beside: bool,
+    },
     TogglePin(TabId),
     ToggleMute(TabId),
     CloseOthers(TabId),

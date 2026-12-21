@@ -210,6 +210,11 @@ pub struct SettingsState {
     sc_key: String,
     sc_url: String,
     ws_new_name: String,
+    identity_new: String,
+    /// Nomi in modifica, per id.
+    identity_names: std::collections::HashMap<String, String>,
+    /// Identita' di cui si sta confermando l'eliminazione.
+    identity_delete: Option<String>,
     ws_new_color: Color32,
     ws_edit: Option<(String, String, Color32)>,
     client_id: String,
@@ -223,6 +228,16 @@ pub struct SettingsState {
     clear_confirm: bool,
     scroll_to: Option<f32>,
     pub appearance: Appearance,
+}
+
+impl SettingsState {
+    /// Apre la sezione con questo titolo.
+    pub fn go_to(&mut self, title: &str) {
+        if let Some(c) = CATS.iter().find(|c| c.1 == title) {
+            self.cat = c.0;
+            self.search.clear();
+        }
+    }
 }
 
 impl Default for SettingsState {
@@ -241,6 +256,9 @@ impl Default for SettingsState {
             ws_new_name: String::new(),
             ws_new_color: Color32::from_rgb(0x16, 0xA3, 0x4A),
             ws_edit: None,
+            identity_new: String::new(),
+            identity_names: Default::default(),
+            identity_delete: None,
             client_id: String::new(),
             client_secret: String::new(),
             sync_pass: String::new(),
@@ -1304,6 +1322,91 @@ impl SettingsState {
                     self.ws_new_name.clear();
                 }
             });
+        });
+        self.identities(ui, st, c, actions);
+    }
+
+    /// Identita' per scheda: elenco, nome, colore, eliminazione.
+    fn identities(
+        &mut self,
+        ui: &mut egui::Ui,
+        st: &Settings,
+        c: &Colors,
+        actions: &mut Vec<Action>,
+    ) {
+        widgets::card(ui, c, |ui| {
+            widgets::card_title(
+                ui,
+                c,
+                "Identita'",
+                Some(
+                    "Piu' account dello stesso sito insieme: ogni identita' ha cookie e accessi suoi. Clic destro su una scheda, poi \"Riapri come...\" o \"Affianca come...\"",
+                ),
+            );
+            for i in &st.identities {
+                let mut color = Color32::from_rgb(i.color[0], i.color[1], i.color[2]);
+                let asked = self.identity_delete.as_deref() == Some(i.id.as_str());
+                ui.horizontal(|ui| {
+                    let before = color;
+                    widgets::swatch(ui, c, ("identity", &i.id), &mut color);
+                    let name = self
+                        .identity_names
+                        .entry(i.id.clone())
+                        .or_insert_with(|| i.name.clone());
+                    let r = widgets::text_field(ui, c, name, "Nome", 200.0, false);
+                    let renamed = r.lost_focus() && name.trim() != i.name;
+                    if renamed || color != before {
+                        actions.push(Action::cmd(
+                            "identity_edit",
+                            format!("{}\t{}\t{}", i.id, name.trim(), hex_of(color)),
+                        ));
+                    }
+                    if asked {
+                        ui.label(
+                            RichText::new("Elimina anche accessi e dati dei siti?").color(c.text),
+                        );
+                        if widgets::primary_button(ui, c, "Elimina").clicked() {
+                            actions.push(Action::cmd("identity_delete", i.id.clone()));
+                            self.identity_delete = None;
+                        }
+                        if widgets::secondary_button(ui, c, "Annulla").clicked() {
+                            self.identity_delete = None;
+                        }
+                    } else if widgets::secondary_button(ui, c, "Elimina...").clicked() {
+                        self.identity_delete = Some(i.id.clone());
+                    }
+                });
+            }
+            ui.horizontal(|ui| {
+                let r = widgets::text_field(
+                    ui,
+                    c,
+                    &mut self.identity_new,
+                    "Nome, per esempio Lavoro",
+                    220.0,
+                    false,
+                );
+                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                if (widgets::primary_button(ui, c, "Aggiungi identita'").clicked() || enter)
+                    && !self.identity_new.trim().is_empty()
+                {
+                    actions.push(Action::cmd("identity_create", self.identity_new.trim()));
+                    self.identity_new.clear();
+                }
+            });
+            widgets::separator(ui, c);
+            if let Some(x) = widgets::toggle_row(
+                ui,
+                c,
+                "keep_sessions",
+                "Conserva gli accessi cambiando Workspace",
+                Some(
+                    "Una pagina per profilo resta ferma in memoria, entro il limite RAM: gli accessi che valgono solo fino alla chiusura non si perdono",
+                ),
+                st.keep_sessions,
+            ) {
+                actions.push(set("keep_sessions", x.to_string()));
+            }
         });
     }
 

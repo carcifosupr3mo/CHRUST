@@ -287,6 +287,11 @@ impl Shell {
         self.info_bars.retain(|b| b.id != id);
     }
 
+    /// La prossima apertura delle Impostazioni mostra la sezione `title`.
+    pub fn show_settings_section(&mut self, title: &str) {
+        self.settings_state.go_to(title);
+    }
+
     pub fn has_info_bar(&self, id: &str) -> bool {
         self.info_bars.iter().any(|b| b.id == id)
     }

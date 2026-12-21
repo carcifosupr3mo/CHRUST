@@ -68,6 +68,47 @@ impl WorkspaceDef {
     }
 }
 
+/// Identita': profilo WebView2 (cookie e accessi propri) assegnabile a singole schede.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct IdentityDef {
+    /// Id stabile e nome del profilo WebView2: `id-` seguito da lettere e cifre.
+    pub id: String,
+    pub name: String,
+    pub color: [u8; 3],
+}
+
+impl IdentityDef {
+    /// Prefisso delle identita' temporanee, che non finiscono mai su disco.
+    pub const TEMP: &'static str = "tmp-";
+
+    pub fn new(name: &str, color: [u8; 3]) -> Self {
+        Self {
+            id: format!("id-{}", &crate::new_uid()[..12]),
+            name: name.trim().chars().take(40).collect(),
+            color,
+        }
+    }
+
+    pub fn temporary(name: &str) -> Self {
+        Self {
+            id: format!("{}{}", Self::TEMP, &crate::new_uid()[..12]),
+            name: name.into(),
+            color: [0x6B, 0x72, 0x80],
+        }
+    }
+
+    pub fn is_temp_id(id: &str) -> bool {
+        id.starts_with(Self::TEMP)
+    }
+
+    pub fn has_safe_id(&self) -> bool {
+        self.id.strip_prefix("id-").is_some_and(|r| {
+            (1..=48).contains(&r.len()) && r.bytes().all(|b| b.is_ascii_alphanumeric())
+        })
+    }
+}
+
 /// Impostazioni separate per ogni workspace: cambiarle in uno non tocca gli altri.
 pub const WORKSPACE_KEYS: [&str; 15] = [
     "startup",
@@ -168,6 +209,10 @@ pub struct Settings {
     pub hibernate_whitelist: Vec<String>,
     pub workspaces: Vec<WorkspaceDef>,
     pub active_workspace: String,
+    pub identities: Vec<IdentityDef>,
+    /// Cambiando workspace una pagina per profilo resta viva (ferma e muta), cosi' non si perdono
+    /// gli accessi che durano solo fino alla chiusura.
+    pub keep_sessions: bool,
     /// "restore" | "newtab" | "url"
     pub startup: String,
     pub startup_url: String,
@@ -297,6 +342,8 @@ impl Default for Settings {
             hibernate_whitelist: vec!["meet.google.com".into()],
             workspaces: vec![WorkspaceDef::personal()],
             active_workspace: "personale".into(),
+            identities: vec![],
+            keep_sessions: true,
             startup: "restore".into(),
             startup_url: String::new(),
             search_engine: "google".into(),
@@ -408,6 +455,7 @@ impl Settings {
                     s.home_dim = s.home_dim.min(80);
                     s.corner_radius = s.corner_radius.min(16);
                     s.ui_scale = (s.ui_scale.clamp(85, 125) / 5) * 5;
+                    s.identities.retain(IdentityDef::has_safe_id);
                     if s.workspaces.is_empty() {
                         s.workspaces.push(WorkspaceDef::personal());
                     }
@@ -542,6 +590,22 @@ mod tests {
             (100, "Assistente")
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn identity_ids_are_safe_profile_names() {
+        let a = IdentityDef::new("  Lavoro  ", [1, 2, 3]);
+        assert!(a.has_safe_id() && a.name == "Lavoro");
+        assert_ne!(a.id, IdentityDef::new("Lavoro", [1, 2, 3]).id);
+        let t = IdentityDef::temporary("Temporanea");
+        assert!(IdentityDef::is_temp_id(&t.id) && !t.has_safe_id());
+        for bad in ["", "id-", "id-..\\x", "personale", "id-a b"] {
+            let d = IdentityDef {
+                id: bad.into(),
+                ..Default::default()
+            };
+            assert!(!d.has_safe_id(), "{bad}");
+        }
     }
 
     #[test]

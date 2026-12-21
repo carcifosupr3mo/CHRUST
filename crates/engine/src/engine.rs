@@ -25,6 +25,8 @@ pub trait RequestFilter: Send + Sync {
 pub struct TabOptions {
     /// WebView2 profile (Workspace): isolated cookies and storage inside the shared environment.
     pub profile: String,
+    /// Profilo in memoria: cookie e dati spariscono con l'ultima scheda che lo usa.
+    pub private: bool,
     /// `Some(true)` asks sites for their dark theme, `Some(false)` light, `None` follows the OS.
     pub dark: Option<bool>,
 }
@@ -831,6 +833,9 @@ impl Engine {
         }
         if !opts.profile.is_empty() {
             builder = builder.with_profile_name(opts.profile.clone());
+        }
+        if opts.private {
+            builder = builder.with_incognito(true);
         }
         if let Some(dark) = opts.dark {
             builder = builder.with_theme(if dark {
@@ -2484,6 +2489,34 @@ impl Engine {
         }));
         // SAFETY: valid manager, static URI and handler.
         unsafe { manager.GetCookies(w!("https://accounts.google.com"), &handler) }.is_ok()
+    }
+
+    pub fn profile_of(&self, id: TabId) -> Option<&str> {
+        self.tabs.get(&id).map(|t| t.profile.as_str())
+    }
+
+    /// Elimina dal disco il profilo WebView2 `profile` (cookie, accessi, dati dei siti). Serve
+    /// una scheda viva che lo usa; le sue schede vengono chiuse da WebView2.
+    pub fn delete_profile(&self, profile: &str) -> Result<(), EngineError> {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            ICoreWebView2_13, ICoreWebView2Profile8,
+        };
+        use windows::core::Interface;
+        let tab = self
+            .tabs
+            .values()
+            .find(|t| t.profile == profile)
+            .ok_or_else(|| EngineError::Com("nessuna scheda aperta con questo profilo".into()))?;
+        // SAFETY: interfacce COM valide possedute dalla WebView, usate sul thread che le ha create.
+        unsafe {
+            tab.view
+                .webview()
+                .cast::<ICoreWebView2_13>()
+                .and_then(|c| c.Profile())
+                .and_then(|p| p.cast::<ICoreWebView2Profile8>())
+                .and_then(|p| p.Delete())
+        }
+        .map_err(|e| EngineError::Com(e.to_string()))
     }
 
     /// Destroys the WebView of a tab (drop closes the controller).

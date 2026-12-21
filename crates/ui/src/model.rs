@@ -1,6 +1,6 @@
 //! Browser model: tabs, layout, split view. Pure logic, no windowing.
 
-use common::settings::WorkspaceDef;
+use common::settings::{IdentityDef, WorkspaceDef};
 use std::collections::{HashMap, VecDeque};
 
 pub type TabId = u64;
@@ -248,6 +248,8 @@ pub struct TabModel {
     pub blocked: u32,
     /// Ad blocker disabled for this tab's site.
     pub shield_off: bool,
+    /// Identita' della scheda (vuota = quella del workspace).
+    pub identity: String,
     /// Nome del gruppo nella sidebar (vuoto = gruppo predefinito).
     pub group: String,
     /// Cronologia di navigazione per questa scheda (include pagine chrust:// e URL web).
@@ -286,6 +288,7 @@ impl TabModel {
             state: TabState::Active,
             blocked: 0,
             shield_off: false,
+            identity: String::new(),
             group: String::new(),
             nav_history: vec![url.to_string()],
             nav_idx: 0,
@@ -428,6 +431,11 @@ impl TabModel {
         NativePage::from_url(&self.url)
     }
 
+    /// Scheda di un'identita' temporanea: niente cronologia, sessione, immagini o password.
+    pub fn is_temporary(&self) -> bool {
+        common::settings::IdentityDef::is_temp_id(&self.identity)
+    }
+
     /// Pagina disegnata da egui: nessuna WebView.
     pub fn is_native(&self) -> bool {
         self.native_page().is_some()
@@ -463,6 +471,8 @@ pub struct ParkedWs {
 pub struct Model {
     pub workspaces: Vec<WorkspaceDef>,
     pub active_ws: String,
+    /// Identita' salvate, seguite da quelle temporanee ancora aperte.
+    pub identities: Vec<IdentityDef>,
     pub parked: HashMap<String, ParkedWs>,
     pub tabs: Vec<TabModel>,
     pub active: TabId,
@@ -506,6 +516,19 @@ impl Model {
             bookmarks_bar: false,
             ..Default::default()
         }
+    }
+
+    pub fn identity(&self, id: &str) -> Option<&IdentityDef> {
+        self.identities
+            .iter()
+            .find(|i| !id.is_empty() && i.id == id)
+    }
+
+    /// Tutte le schede, anche quelle dei workspace non attivi.
+    pub fn all_tabs(&self) -> impl Iterator<Item = &TabModel> {
+        self.tabs
+            .iter()
+            .chain(self.parked.values().flat_map(|p| p.tabs.iter()))
     }
 
     pub fn active_workspace(&self) -> Option<&WorkspaceDef> {
@@ -678,7 +701,7 @@ impl Model {
     pub fn close(&mut self, id: TabId) -> Option<TabId> {
         let idx = self.index_of(id)?;
         let t = self.tabs.remove(idx);
-        if !t.is_native() {
+        if !t.is_native() && !t.is_temporary() {
             self.closed.push_back(ClosedTab { tab: t, index: idx });
             while self.closed.len() > CLOSED_STACK {
                 if let Some(old) = self.closed.pop_front() {
@@ -736,14 +759,15 @@ impl Model {
     }
 
     pub fn duplicate(&mut self, id: TabId) -> Option<TabId> {
-        let (url, title, zoom) = {
+        let (url, title, zoom, identity) = {
             let t = self.tab(id)?;
-            (t.url.clone(), t.title.clone(), t.zoom)
+            (t.url.clone(), t.title.clone(), t.zoom, t.identity.clone())
         };
         let new = self.open(&url, false);
         if let Some(t) = self.tab_mut(new) {
             t.title = title;
             t.zoom = zoom;
+            t.identity = identity;
         }
         Some(new)
     }

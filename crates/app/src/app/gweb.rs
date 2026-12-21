@@ -142,7 +142,9 @@ impl BrowserApp {
             .ok()
             .is_some_and(|u| super::host_of(&u) == super::host_of(source));
         let host = super::host_of(source);
-        top_ok
+        // l'account mostrato e' quello del workspace: le schede con un'altra identita' non contano
+        let own = self.model.tab(tab).is_some_and(|t| t.identity.is_empty());
+        own && top_ok
             && source.starts_with("https://")
             && if mail_only {
                 host == "mail.google.com"
@@ -271,7 +273,7 @@ impl BrowserApp {
         let is_gmail = self
             .model
             .tab(tab)
-            .is_some_and(|t| super::host_of(&t.url) == "mail.google.com");
+            .is_some_and(|t| t.identity.is_empty() && super::host_of(&t.url) == "mail.google.com");
         if !is_gmail {
             return;
         }

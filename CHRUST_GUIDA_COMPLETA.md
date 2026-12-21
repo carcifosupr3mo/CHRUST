@@ -97,6 +97,14 @@ Sono ambienti separati, per esempio "Personale" e "Lavoro". Ognuno ha:
 
 Puoi rinominarli, cambiare icona e colore, riordinarli, ibernarli o cancellarne i cookie.
 
+### Identità: più account dello stesso sito
+Un'identità è un insieme di accessi separato, con un nome e un colore, che dai alla singola scheda. Per esempio due Gmail aperte fianco a fianco nella stessa finestra.
+
+- **Creale** in Impostazioni → Workspace → Identità.
+- **Usale** dal clic destro sulla scheda: "Riapri come..." cambia account a quella scheda, "Affianca come..." apre la stessa pagina accanto con un altro account.
+- La scheda porta la linea del colore dell'identità; i collegamenti che apri da lì restano nella stessa identità.
+- **Identità temporanea:** non lascia cronologia, sessione né accessi, e sparisce chiudendo la sua ultima scheda. I file che scarichi restano.
+
 ### Più finestre
 Con **Ctrl+N**, con "Nuova finestra" nel menu, cliccando di nuovo l'icona di Chrust o trascinando una scheda fuori dalla finestra.
 
@@ -407,7 +415,7 @@ Compila versioni buone e difettose e aggiorna davvero copie temporanee di Chrust
 - I popup veri non hanno barra di Chrust, blocco pubblicità né scorciatoie.
 - Una scheda spostata in una nuova finestra viene ricaricata.
 - Le schede delle finestre aggiuntive non vengono ripristinate, ed "Esci" chiude solo quella finestra.
-- Cambiando workspace si perdono i cookie di sessione.
+- Cambiando workspace i cookie di sessione si conservano solo finché c'è RAM a sufficienza.
 - Le pagine a scorrimento infinito possono non tornare esattamente nello stesso punto dopo l'ibernazione.
 - "Solo HTTPS" non conserva i dati di un modulo inviato a un sito `http`, e non tocca le porte non standard (es. `:8080`).
 - Il blocco pubblicità è escluso su alcune app Google, per non romperle.

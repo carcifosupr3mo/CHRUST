@@ -1,6 +1,6 @@
 //! Striscia workspace, barra di navigazione unificata, sidebar a gruppi e cornici dei pannelli.
 
-use super::popups::{Pop, menu_row};
+use super::popups::{Pop, menu_row, menu_row_dot};
 use super::{Shell, ShellOutput, host_letter, pane_rects, split_span};
 use crate::actions::Action;
 use crate::glyphs::{self, Glyph};
@@ -439,7 +439,7 @@ impl Shell {
                 prev_group = t.group.clone();
                 let tw = w.min(max_tabs_right - x);
                 let r = Rect::from_min_max(pos2(x, rect.top() + 6.0), pos2(x + tw, rect.bottom()));
-                self.tab_row(ui, r, &t, idx, true, model, c, out);
+                self.tab_row(ui, r, &t, true, model, c, out);
                 if !t.group.is_empty() {
                     // linea colorata sotto le schede del gruppo, come in Chrome
                     let col = group_fg(model.group_color(&t.group), c.dark);
@@ -1542,7 +1542,7 @@ impl Shell {
                             Vec2::new(ui.available_width(), 32.0),
                             Sense::hover(),
                         );
-                        self.tab_row(ui, r, &t, idx, false, model, c, out);
+                        self.tab_row(ui, r, &t, false, model, c, out);
                         self.tab_rects.push((id, r));
                     }
                     ui.add_space(6.0);
@@ -1919,7 +1919,6 @@ impl Shell {
         ui: &mut egui::Ui,
         rect: Rect,
         t: &TabModel,
-        idx: usize,
         horizontal: bool,
         model: &mut Model,
         c: &Colors,
@@ -1987,6 +1986,23 @@ impl Shell {
         let badge =
             Rect::from_center_size(pos2(rect.left() + 17.0, rect.center().y), Vec2::splat(18.0));
         favicon(p, badge, t, c, dim);
+        let identity = model.identity(&t.identity).cloned();
+        if let Some(i) = &identity {
+            // linea del colore dell'identita': in alto nella barra, a sinistra nella laterale
+            let col = Color32::from_rgb(i.color[0], i.color[1], i.color[2]);
+            let mark = if horizontal {
+                Rect::from_min_size(
+                    rect.min + Vec2::new(10.0, 1.0),
+                    Vec2::new((rect.width() - 20.0).max(4.0), 3.0),
+                )
+            } else {
+                Rect::from_min_size(
+                    rect.min + Vec2::new(1.0, 5.0),
+                    Vec2::new(3.0, (rect.height() - 10.0).max(4.0)),
+                )
+            };
+            p.rect_filled(mark, CornerRadius::same(2), col);
+        }
         if t.loading {
             p.circle_stroke(badge.center(), 11.0, Stroke::new(1.5, c.accent));
         }
@@ -2081,16 +2097,17 @@ impl Shell {
             TabState::Frozen => " · Congelata (0% CPU)",
             TabState::Hibernated => " · Ibernata (0 MB RAM)",
         };
+        let who = identity.map_or(String::new(), |i| format!("\nIdentita': {}", i.name));
         resp.clone().on_hover_text(if t.is_native() {
-            format!("{}{state_tip}", t.display_title())
+            format!("{}{state_tip}{who}", t.display_title())
         } else {
-            format!("{}\n{}{state_tip}", t.display_title(), t.url)
+            format!("{}\n{}{state_tip}{who}", t.display_title(), t.url)
         });
         self.tab_context_menu(&resp, t, model, c, out);
 
         // trascinamento: riordino e cambio gruppo; fuori dalla finestra = nuova finestra
         if resp.drag_started() {
-            self.drag_from = Some(idx);
+            self.drag_from = model.index_of(t.id);
         }
         if resp.dragged()
             && let Some(p) = ui.ctx().input(|i| i.pointer.latest_pos())
@@ -2118,7 +2135,10 @@ impl Shell {
                     pt.y < r.center().y
                 }
             });
-            let to = target.unwrap_or(model.tabs.len().saturating_sub(1));
+            let to = target
+                .and_then(|i| self.tab_rects.get(i))
+                .and_then(|(id, _)| model.index_of(*id))
+                .unwrap_or(model.tabs.len().saturating_sub(1));
             if to != from && to < model.tabs.len() {
                 if !horizontal {
                     let g = model.tabs[to].group.clone();
@@ -2226,6 +2246,57 @@ impl Shell {
                     ui.close();
                 }
             });
+            if !t.is_native() {
+                for (title, beside) in [("Riapri come...", false), ("Affianca come...", true)] {
+                    super::popups::submenu_row(ui, Glyph::Globe, title, c, |ui| {
+                        ui.set_min_width(210.0);
+                        let ws = model
+                            .active_workspace()
+                            .map_or("Workspace".to_string(), |w| w.name.clone());
+                        let mut rows = vec![(String::new(), ws, None)];
+                        rows.extend(model.identities.iter().map(|i| {
+                            let col = Color32::from_rgb(i.color[0], i.color[1], i.color[2]);
+                            (i.id.clone(), i.name.clone(), Some(col))
+                        }));
+                        for (identity, name, col) in rows {
+                            // la stessa identita' si puo' affiancare, non riaprire
+                            if identity == t.identity && !beside {
+                                continue;
+                            }
+                            let r = menu_row_dot(ui, col.unwrap_or(c.text_dim), &name, c);
+                            if r {
+                                out.actions.push(Action::ReopenAs {
+                                    tab: id,
+                                    identity,
+                                    beside,
+                                });
+                                ui.close();
+                            }
+                        }
+                        ui.separator();
+                        if menu_row(
+                            ui,
+                            Some(Glyph::Plus),
+                            "Nuova identita' temporanea",
+                            "",
+                            false,
+                            c,
+                        ) {
+                            out.actions.push(Action::ReopenAs {
+                                tab: id,
+                                identity: "new".into(),
+                                beside,
+                            });
+                            ui.close();
+                        }
+                        if menu_row(ui, Some(Glyph::Edit), "Gestisci identita'...", "", false, c) {
+                            out.actions
+                                .push(Action::cmd("settings_section", "Workspace"));
+                            ui.close();
+                        }
+                    });
+                }
+            }
             if menu_row(ui, Some(Glyph::Edit), "Rinomina scheda...", "", false, c) {
                 let cur = t.custom_title.clone();
                 self.open_tab_rename(id, &cur, anchor);
@@ -2508,6 +2579,18 @@ impl Shell {
         let fav =
             Rect::from_center_size(pos2(chip.left() + 14.0, chip.center().y), Vec2::splat(15.0));
         favicon(p, fav, t, c, 1.0);
+        if let Some(i) = model.identity(&t.identity) {
+            // affiancando due account si deve capire subito di chi e' ogni riquadro
+            let col = Color32::from_rgb(i.color[0], i.color[1], i.color[2]);
+            p.rect_filled(
+                Rect::from_min_max(
+                    pos2(header.left() + 1.0, header.top()),
+                    pos2(header.right() - 1.0, header.top() + 3.0),
+                ),
+                CornerRadius::same(2),
+                col,
+            );
+        }
         let tr = Rect::from_min_max(
             pos2(chip.left() + 27.0, chip.top()),
             pos2(

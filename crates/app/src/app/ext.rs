@@ -39,7 +39,7 @@ impl ExtState {
     }
 }
 
-fn parse_hex_color(s: &str) -> [u8; 3] {
+pub(super) fn parse_hex_color(s: &str) -> [u8; 3] {
     ui::theme::parse_hex(s).map_or([0x1D, 0x4E, 0xD8], |c| [c.r(), c.g(), c.b()])
 }
 
@@ -395,6 +395,13 @@ impl BrowserApp {
                 if let Ok(tab) = arg.parse() {
                     self.page_command(name, tab);
                 }
+            }
+            "identity_create" | "identity_edit" | "identity_delete" => {
+                self.identity_command(name, arg);
+            }
+            "settings_section" => {
+                self.shell.show_settings_section(arg);
+                self.apply(Action::OpenPage(ui::model::NativePage::Settings));
             }
             "restart_normal" => {
                 crate::startup::succeeded(&self.paths);
@@ -954,6 +961,12 @@ impl BrowserApp {
             }
             "update_guard" => st.update_guard = flag,
             "safe_mode_auto" => st.safe_mode_auto = flag,
+            "keep_sessions" => {
+                st.keep_sessions = flag;
+                if !flag {
+                    self.close_keepers();
+                }
+            }
             "hibernate_previews" => {
                 st.hibernate_previews = flag;
                 if !flag {
