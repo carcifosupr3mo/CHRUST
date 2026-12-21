@@ -250,25 +250,29 @@ impl BrowserApp {
     }
 
     fn show_preview(&mut self, id: TabId, jpeg: &[u8]) -> bool {
-        if jpeg.is_empty() {
-            return false;
+        let tex = self.decode_image(&format!("anteprima{id}"), jpeg);
+        let shown = tex.is_some();
+        if let Some(t) = tex {
+            self.shell.previews.insert(id, t);
         }
-        let Ok(img) = image::load_from_memory_with_format(jpeg, image::ImageFormat::Jpeg) else {
-            return false;
-        };
-        let rgba = img.to_rgba8();
+        shown
+    }
+
+    /// JPEG -> texture; `None` se vuoto, non valido o troppo grande per la scheda grafica.
+    pub(super) fn decode_image(&self, name: &str, jpeg: &[u8]) -> Option<egui::TextureHandle> {
+        let rgba = image::load_from_memory_with_format(jpeg, image::ImageFormat::Jpeg)
+            .ok()?
+            .to_rgba8();
         let size = [rgba.width() as usize, rgba.height() as usize];
         let max = self.ctx.input(|i| i.max_texture_side);
         if size.contains(&0) || size.iter().any(|s| *s > max) {
-            return false;
+            return None;
         }
-        let tex = self.ctx.load_texture(
-            format!("anteprima{id}"),
+        Some(self.ctx.load_texture(
+            name,
             egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()),
             egui::TextureOptions::LINEAR,
-        );
-        self.shell.previews.insert(id, tex);
-        true
+        ))
     }
 
     /// WebView appena creata in primo piano: resta coperta dall'immagine finche' e' pronta.

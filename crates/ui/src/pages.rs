@@ -278,7 +278,10 @@ impl PagesState {
             NativePage::Bookmarks => self.bookmarks(&mut ui, data, c, actions),
             NativePage::Downloads => downloads(&mut ui, data, c, actions),
             NativePage::Passwords => self.passwords(&mut ui, data, c, actions),
-            NativePage::NewTab | NativePage::Google | NativePage::Settings => {}
+            NativePage::NewTab
+            | NativePage::Google
+            | NativePage::Settings
+            | NativePage::Tool(_) => {}
         }
     }
 

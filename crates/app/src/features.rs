@@ -125,6 +125,17 @@ impl Features {
             .ok();
     }
 
+    /// Usa `ws` come workspace attivo solo in questa finestra (non conta come modifica).
+    pub fn start_in_workspace(&mut self, ws: &str) {
+        let Some(w) = self.settings.workspaces.iter().find(|w| w.id == ws) else {
+            return;
+        };
+        let prefs = w.prefs.clone();
+        self.settings.active_workspace = ws.to_string();
+        self.settings.apply_workspace(&prefs);
+        *self.saved.borrow_mut() = self.settings.clone();
+    }
+
     /// Salva le impostazioni cambiate da questa finestra (non quelle di un'altra finestra).
     pub fn save(&self) {
         let base = self.saved.borrow().clone();

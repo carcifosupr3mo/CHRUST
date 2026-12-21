@@ -1,0 +1,105 @@
+//! Lavori in secondo piano con risposta sul thread della finestra, e pagine degli strumenti.
+
+use super::BrowserApp;
+use crossbeam_channel::{Receiver, Sender, unbounded};
+use std::collections::HashSet;
+use storage::Db;
+use ui::model::{NativePage, Tool};
+use ui::sheet::Sheet;
+
+type Finish = Box<dyn FnOnce(&mut BrowserApp) + Send>;
+
+pub(crate) struct Tasks {
+    tx: Sender<Finish>,
+    rx: Receiver<Finish>,
+    /// Pagine da ridisegnare con dati nuovi.
+    stale: HashSet<Tool>,
+}
+
+impl Default for Tasks {
+    fn default() -> Self {
+        let (tx, rx) = unbounded();
+        Self {
+            tx,
+            rx,
+            stale: HashSet::new(),
+        }
+    }
+}
+
+impl BrowserApp {
+    /// Interroga il database sul suo thread; `done` riceve il risultato su quello della finestra.
+    pub(crate) fn query<T: Send + 'static>(
+        &self,
+        ask: impl FnOnce(&mut Db) -> storage::Result<T> + Send + 'static,
+        done: impl FnOnce(&mut Self, T) + Send + 'static,
+    ) {
+        let (tx, ctx) = (self.tasks.tx.clone(), self.ctx.clone());
+        self.lib.storage.exec(move |db| match ask(db) {
+            Ok(r) => {
+                let _ = tx.send(Box::new(move |app: &mut Self| done(app, r)));
+                ctx.request_repaint();
+            }
+            Err(e) => tracing::warn!("database: {e}"),
+        });
+    }
+
+    pub(super) fn run_finished_tasks(&mut self) {
+        while let Ok(f) = self.tasks.rx.try_recv() {
+            f(self);
+        }
+    }
+
+    /// I dati di `tool` sono cambiati: se la pagina e' aperta si aggiorna.
+    pub(crate) fn tool_changed(&mut self, tool: Tool) {
+        self.tasks.stale.insert(tool);
+        self.ctx.request_repaint();
+    }
+
+    /// Prepara le pagine degli strumenti visibili: la prima volta e quando i dati cambiano.
+    pub(super) fn refresh_tools(&mut self) {
+        let visible: Vec<Tool> = self
+            .model
+            .visible_tabs()
+            .iter()
+            .filter_map(|id| match self.model.tab(*id)?.native_page()? {
+                NativePage::Tool(t) => Some(t),
+                _ => None,
+            })
+            .collect();
+        for t in visible {
+            if self.tasks.stale.remove(&t) || !self.shell.sheets.contains_key(&t) {
+                let sheet = self.tool_sheet(t);
+                self.shell.sheets.insert(t, sheet);
+            }
+        }
+    }
+
+    fn tool_sheet(&mut self, tool: Tool) -> Sheet {
+        match tool {
+            Tool::Timeline => self.timeline_sheet(),
+        }
+    }
+
+    /// Una pagina strumento e' stata aperta: dati freschi.
+    pub(super) fn tool_opened(&mut self, tool: Tool) {
+        match tool {
+            Tool::Timeline => self.timeline_reload(),
+        }
+        self.tool_changed(tool);
+    }
+
+    /// Comandi delle pagine degli strumenti: false se il nome non e' di nessuno.
+    pub(super) fn tool_command(&mut self, name: &str, arg: &str) -> bool {
+        match name.split('_').next().unwrap_or("") {
+            "time" => self.timeline_command(name, arg),
+            _ => return false,
+        }
+        true
+    }
+}
+
+/// Ora locale leggibile di un istante in millisecondi.
+pub(crate) fn when(ms: i64) -> String {
+    ui::pages::format_time(ms, crate::library::tz_offset_minutes())
+}

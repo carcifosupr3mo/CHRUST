@@ -104,3 +104,4 @@
 - [x] 20 (prima parte). Modalita' sicura automatica, crash di un riquadro senza perdere la scheda, "Attendi/Termina" per le pagine bloccate; selftest gruppo `crash`
 - [x] 2. Ibernazione invisibile: immagine subito (21-41 ms), scorrimento, riquadri interni, campi non sensibili, indietro/avanti anche dopo il riavvio; schede riaperte con gruppo, posizione e cronologia; selftest gruppo `ibernazione` (23 controlli)
 - [x] 3. Identita' per scheda: profili con nome e colore, "Riapri come..." e "Affianca come...", identita' temporanee, accessi di sessione conservati al cambio di workspace; selftest gruppo `identita` (19 controlli)
+- [x] 4. Macchina del tempo: linea del tempo con dettaglio e immagini, ripristino di tutto, di un workspace, di una finestra o di una scheda, annullabile; avviso con "Riaprile tutte" dopo molte chiusure; selftest gruppo `tempo` (14 controlli: 20 schede e una finestra recuperate dal database)

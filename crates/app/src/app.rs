@@ -19,6 +19,8 @@ mod background;
 mod ext;
 mod gweb;
 mod identity;
+mod timeline;
+mod tools;
 mod update;
 mod waking;
 
@@ -170,6 +172,8 @@ pub struct BrowserApp {
     pub(crate) wake: waking::WakeState,
     /// Pagine tenute vive (ferme e mute) per non perdere gli accessi del loro profilo.
     pub(crate) keepers: Vec<TabId>,
+    pub(crate) tasks: tools::Tasks,
+    pub(crate) timeline: timeline::TimelineState,
 }
 
 /// Funzionamento regolare dopo il quale un avvio e' considerato riuscito.
@@ -188,11 +192,16 @@ impl BrowserApp {
         urls: Receiver<String>,
         test: Option<SelfTest>,
         initial_url: Option<String>,
+        workspace: Option<&str>,
     ) -> Self {
         crate::winstyle::install_fonts(ctx);
         crate::mark_startup("font");
         let wake_ctx = ctx.clone();
         let mut feat = Features::load(&paths);
+        if let Some(ws) = workspace {
+            // finestra aggiuntiva riaperta nel suo workspace, senza cambiare quello delle altre
+            feat.start_in_workspace(ws);
+        }
         // le impostazioni principali sono quelle del workspace attivo: si memorizzano nel suo
         // profilo (migrazione: il primo avvio le assegna al workspace in uso)
         let snapshot = feat.settings.workspace_snapshot();
@@ -357,6 +366,8 @@ impl BrowserApp {
             snapshots,
             wake: Default::default(),
             keepers: Vec::new(),
+            tasks: Default::default(),
+            timeline: Default::default(),
         };
         app.init_background();
         app.shell.onboarding.open =
@@ -394,6 +405,10 @@ impl BrowserApp {
         }
         if app.model.tabs.is_empty() {
             app.model.open(NEWTAB_URL, false);
+        }
+        if secondary {
+            app.timeline.window_uid = common::new_uid();
+            app.publish_window(false);
         }
         app
     }
@@ -468,6 +483,11 @@ impl BrowserApp {
         }) else {
             return;
         };
+        self.apply_session(&v, active, parked);
+    }
+
+    /// Aggiunge al modello le schede di un documento di sessione (anche da un'istantanea).
+    pub(crate) fn apply_session(&mut self, v: &serde_json::Value, active: bool, parked: bool) {
         if let Some(list) = v["collapsed_groups"].as_array() {
             self.shell.collapsed_groups = list
                 .iter()
@@ -610,8 +630,19 @@ impl BrowserApp {
     pub fn save_session(&self) {
         // la finestra aggiuntiva non sovrascrive mai la sessione della finestra principale
         if crate::is_secondary_window() {
+            self.publish_window(false);
             return;
         }
+        let doc = self.session_doc();
+        if let Err(e) =
+            common::fsutil::write_atomic(&self.session_path(), doc.to_string().as_bytes())
+        {
+            tracing::warn!("cannot save session: {e}");
+        }
+    }
+
+    /// Workspace, schede, gruppi e vista divisa di questa finestra.
+    fn session_doc(&self) -> serde_json::Value {
         let mut ws = serde_json::Map::new();
         for (id, p) in &self.model.parked {
             ws.insert(id.clone(), Self::tabs_json(&p.tabs, p.active));
@@ -641,15 +672,10 @@ impl BrowserApp {
             .iter()
             .map(|(g, i)| (g.clone(), serde_json::json!(i)))
             .collect();
-        let doc = serde_json::json!({
+        serde_json::json!({
             "version": 3, "active_ws": self.model.active_ws, "ws": ws, "group_colors": colors,
             "collapsed_groups": collapsed,
-        });
-        if let Err(e) =
-            common::fsutil::write_atomic(&self.session_path(), doc.to_string().as_bytes())
-        {
-            tracing::warn!("cannot save session: {e}");
-        }
+        })
     }
 
     /// Avvio riuscito: finestra disegnata, pagina attiva creata e alcuni secondi senza problemi.
@@ -1682,12 +1708,15 @@ impl BrowserApp {
                 }
             }
             Action::CloseOthers(id) => {
+                self.timeline_before_close(self.model.tabs.len().saturating_sub(1));
                 for gone in self.model.close_others(id) {
                     self.engine.close_tab(gone);
                 }
                 self.drop_unused_temp_identities();
             }
             Action::CloseRight(id) => {
+                let i = self.model.index_of(id).unwrap_or(0);
+                self.timeline_before_close(self.model.tabs.len().saturating_sub(i + 1));
                 for gone in self.model.close_right(id) {
                     self.engine.close_tab(gone);
                 }
@@ -1800,6 +1829,9 @@ impl BrowserApp {
             | Action::UpdateCheckNow) => self.update_action(&a),
             Action::OpenPage(page) => {
                 self.lib.page_opened(page);
+                if let ui::model::NativePage::Tool(t) = page {
+                    self.tool_opened(t);
+                }
                 let on_blank = self
                     .model
                     .tab(focused)
@@ -2472,6 +2504,13 @@ impl BrowserApp {
     }
 
     fn close_tab(&mut self, id: TabId) {
+        if self
+            .model
+            .tab(id)
+            .is_some_and(|t| !t.is_native() && !t.is_temporary())
+        {
+            self.timeline_before_close(1);
+        }
         self.model.close(id);
         self.engine.close_tab(id);
         self.res.pending_hibernate.remove(&id);
@@ -2693,6 +2732,9 @@ impl eframe::App for BrowserApp {
                 self.probe_google_web();
             }
         }
+        if polled {
+            self.timeline_tick();
+        }
         if polled && self.test.is_none() {
             self.run_policy();
         }
@@ -2730,6 +2772,8 @@ impl eframe::App for BrowserApp {
             self.lib.dirty = false;
         }
         self.tick_waking(&ctx);
+        self.run_finished_tasks();
+        self.refresh_tools();
         self.update_fill_options();
         let host = self
             .model

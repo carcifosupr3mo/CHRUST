@@ -66,6 +66,14 @@ pub enum Glyph {
     ChevronUp,
 }
 
+/// Icona della pagina di uno strumento.
+pub fn tool_glyph(t: crate::model::Tool) -> Glyph {
+    use crate::model::Tool;
+    match t {
+        Tool::Timeline => Glyph::History,
+    }
+}
+
 const W: f32 = 1.5;
 
 fn st(col: Color32) -> Stroke {

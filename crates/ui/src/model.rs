@@ -15,10 +15,51 @@ pub enum NativePage {
     Passwords,
     Google,
     Settings,
+    /// Pagine descritte dall'app come elenco di schede (`crate::sheet`).
+    Tool(Tool),
+}
+
+/// Strumenti con una pagina propria.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Tool {
+    Timeline,
+}
+
+/// (strumento, indirizzo, titolo, descrizione breve)
+pub const TOOLS: [(Tool, &str, &str, &str); 1] = [(
+    Tool::Timeline,
+    "chrust://timeline",
+    "Macchina del tempo",
+    "Torna a com'era il browser: schede, gruppi, finestre",
+)];
+
+impl Tool {
+    fn entry(self) -> &'static (Tool, &'static str, &'static str, &'static str) {
+        TOOLS.iter().find(|t| t.0 == self).unwrap_or(&TOOLS[0])
+    }
+
+    pub fn url(self) -> &'static str {
+        self.entry().1
+    }
+
+    pub fn title(self) -> &'static str {
+        self.entry().2
+    }
+
+    pub fn summary(self) -> &'static str {
+        self.entry().3
+    }
+
+    pub fn page(self) -> NativePage {
+        NativePage::Tool(self)
+    }
 }
 
 impl NativePage {
     pub fn from_url(url: &str) -> Option<Self> {
+        if let Some(t) = TOOLS.iter().find(|t| t.1 == url) {
+            return Some(Self::Tool(t.0));
+        }
         match url {
             "" | "chrust://newtab" => Some(Self::NewTab),
             "chrust://history" => Some(Self::History),
@@ -40,6 +81,7 @@ impl NativePage {
             Self::Passwords => "chrust://passwords",
             Self::Google => "chrust://google",
             Self::Settings => "chrust://settings",
+            Self::Tool(t) => t.url(),
         }
     }
 
@@ -52,6 +94,7 @@ impl NativePage {
             Self::Passwords => "Password",
             Self::Google => "Account Google",
             Self::Settings => "Impostazioni",
+            Self::Tool(t) => t.title(),
         }
     }
 }

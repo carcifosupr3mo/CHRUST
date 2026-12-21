@@ -398,7 +398,7 @@ impl Library {
             Bookmarks => self.refresh_bookmarks(),
             Downloads => self.refresh_downloads(),
             NewTab => self.refresh_top_sites(),
-            Passwords | Google | Settings => {}
+            Passwords | Google | Settings | Tool(_) => {}
         }
     }
 

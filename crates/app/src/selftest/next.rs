@@ -1,6 +1,9 @@
 //! Gruppi di prove indipendenti (`--selftest --group <nome>`): ognuno parte da un profilo vuoto,
 //! in un processo suo, quindi si possono eseguire insieme.
 
+#[path = "timeline.rs"]
+mod timeline;
+
 #[path = "hibernation.rs"]
 mod hibernation;
 
@@ -22,6 +25,7 @@ pub(super) fn drive_group(t: &mut SelfTest, app: &mut BrowserApp, group: &str) {
     match group {
         "crash" => crashes(t, app),
         "identita" => identity::drive(t, app),
+        "tempo" => timeline::drive(t, app),
         "ibernazione" => hibernation::drive(t, app),
         _ => {
             t.check("gruppo_esistente", false, group);

@@ -121,6 +121,7 @@ impl BrowserApp {
             if self.snapshots_done(limit) {
                 self.bg.quit_by = None;
                 self.save_session();
+                self.publish_window(true);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             } else {
                 ctx.request_repaint_after(std::time::Duration::from_millis(50));
@@ -163,8 +164,10 @@ impl BrowserApp {
         // risorse (ibernazione/trim delle schede) qui
         if self.window_hidden() && self.bg.boot_passes == 0 {
             self.apply_engine_events();
+            self.run_finished_tasks();
             self.poll_cloud();
             if self.res.poll() {
+                self.timeline_tick();
                 self.engine.housekeeping();
                 if self.test.is_none() {
                     self.run_policy();

@@ -111,6 +111,13 @@ Con **Ctrl+N**, con "Nuova finestra" nel menu, cliccando di nuovo l'icona di Chr
 ### Vista divisa
 Più pagine insieme, affiancate o una sopra l'altra, con divisori trascinabili. **Ctrl+Maiusc+S**.
 
+### Macchina del tempo
+Nel menu principale. Chrust ricorda com'erano finestre, workspace, schede e gruppi, e ti fa tornare a un momento passato: tutto, un workspace, una finestra o una sola scheda.
+
+- Se chiudi molte schede di fila compare una barra con **Riaprile tutte**.
+- Ogni ripristino si può annullare.
+- Funziona anche dopo un riavvio. Le schede temporanee non vengono mai registrate.
+
 ### Sessione
 Alla riapertura ritrovi le schede. Solo quella attiva viene caricata subito, le altre quando le apri.
 
@@ -414,7 +421,7 @@ Compila versioni buone e difettose e aggiorna davvero copie temporanee di Chrust
 - L'eseguibile non ha una firma Windows (SmartScreen può avvisare). Gli aggiornamenti hanno invece la firma dell'autore.
 - I popup veri non hanno barra di Chrust, blocco pubblicità né scorciatoie.
 - Una scheda spostata in una nuova finestra viene ricaricata.
-- Le schede delle finestre aggiuntive non vengono ripristinate, ed "Esci" chiude solo quella finestra.
+- Le finestre aggiuntive non si riaprono da sole all'avvio: si recuperano dalla Macchina del tempo. "Esci" chiude solo la finestra da cui lo scegli.
 - Cambiando workspace i cookie di sessione si conservano solo finché c'è RAM a sufficienza.
 - Le pagine a scorrimento infinito possono non tornare esattamente nello stesso punto dopo l'ibernazione.
 - "Solo HTTPS" non conserva i dati di un modulo inviato a un sito `http`, e non tocca le porte non standard (es. `:8080`).

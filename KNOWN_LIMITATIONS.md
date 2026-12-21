@@ -107,3 +107,7 @@
 - Un'identita' si elimina con i suoi dati solo se ha una pagina aperta: e' WebView2 a cancellare il profilo. Chrust lo chiede invece di lasciare dati orfani.
 - I file scaricati e le autorizzazioni date a Windows da un'identita' temporanea restano.
 - Con poca RAM la pagina che conserva gli accessi di un workspace viene chiusa e i cookie di sessione si perdono, come prima.
+## Macchina del tempo
+- Le istantanee contengono indirizzi e titoli in chiaro, come la cronologia nello stesso database.
+- Le pagine si ricaricano dal sito: se il contenuto e' cambiato, torna quello di oggi. Moduli compilati e accessi scaduti non tornano.
+- Le finestre aggiuntive si registrano solo mentre la finestra principale e' aperta (o al suo avvio successivo).

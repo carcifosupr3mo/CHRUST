@@ -71,6 +71,10 @@ pub struct Cli {
     pub group: Option<String>,
     /// Avvio senza userscript, CSS personali, regole ed estensioni.
     pub safe_mode: bool,
+    /// Finestra riaperta dalla macchina del tempo: uid del file con le sue schede.
+    pub restore_window: Option<String>,
+    /// Workspace della finestra aggiuntiva.
+    pub workspace: Option<String>,
     /// Identita' con cui aprire `--url`.
     pub identity: Option<String>,
     /// Finestra aggiuntiva (scheda trascinata fuori): stesso profilo, nessuna sessione propria.
@@ -105,6 +109,8 @@ impl Cli {
                 "--new-window" => cli.new_window = true,
                 "--safe-mode" => cli.safe_mode = true,
                 "--identity" => cli.identity = it.next(),
+                "--restore-window" => cli.restore_window = it.next(),
+                "--workspace" => cli.workspace = it.next(),
                 "--window-pos" => {
                     cli.window_pos = it.next().and_then(|v| {
                         let (x, y) = v.split_once(',')?;
@@ -188,6 +194,23 @@ fn data_paths(selftest: bool) -> anyhow::Result<AppPaths> {
         Some(dir) => Ok(AppPaths::with_root(std::path::PathBuf::from(dir))),
         None => Ok(AppPaths::standard()?),
     }
+}
+
+/// Riapre una finestra salvata dalla macchina del tempo (`windows\\apri-<uid>.json`).
+pub fn spawn_restored_window(
+    root: &std::path::Path,
+    engine_args: &str,
+    uid: &str,
+    workspace: &str,
+) -> std::io::Result<std::process::Child> {
+    let mut cmd = std::process::Command::new(std::env::current_exe()?);
+    cmd.env("CHRUST_DATA_DIR", root)
+        .env("CHRUST_ENGINE_ARGS", engine_args)
+        .args(["--new-window", "--restore-window", uid]);
+    if !workspace.is_empty() {
+        cmd.args(["--workspace", workspace]);
+    }
+    cmd.spawn()
 }
 
 /// Riavvia Chrust con `args` appena questo processo si chiude (il chiamante deve uscire).
@@ -376,6 +399,8 @@ fn main() -> anyhow::Result<()> {
     let group = cli.group.clone();
     let initial = cli.url.clone();
     let identity = cli.identity.clone().filter(|_| cli.new_window);
+    let restore_window = cli.restore_window.clone().filter(|_| cli.new_window);
+    let workspace = cli.workspace.clone().filter(|_| cli.new_window);
     let selftest_mode = cli.selftest;
     let background = cli.background && !cli.selftest;
     let after_update = cli.after_update && !cli.selftest && !cli.new_window;
@@ -396,7 +421,17 @@ fn main() -> anyhow::Result<()> {
             }
             let test =
                 test_cfg.map(|fx| selftest::SelfTest::new(phase, group, fx, report, started));
-            let mut app = app::BrowserApp::new(&cc.egui_ctx, paths_for_app, url_rx, test, initial);
+            let mut app = app::BrowserApp::new(
+                &cc.egui_ctx,
+                paths_for_app,
+                url_rx,
+                test,
+                initial,
+                workspace.as_deref(),
+            );
+            if let Some(uid) = &restore_window {
+                app.restore_window(uid);
+            }
             if let Some(i) = &identity {
                 app.use_identity(i);
             }

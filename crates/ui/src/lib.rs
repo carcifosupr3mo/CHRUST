@@ -16,6 +16,7 @@ pub mod onboarding;
 pub mod pages;
 pub mod palette;
 pub mod settings_page;
+pub mod sheet;
 pub mod shell;
 pub mod suggest;
 pub mod theme;

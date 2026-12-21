@@ -390,6 +390,9 @@ impl BrowserApp {
     // ------------------------------------------------------------------- comandi
     pub fn cmd(&mut self, name: &str, arg: &str) {
         let hwnd = self.hwnd.unwrap_or(0);
+        if self.tool_command(name, arg) {
+            return;
+        }
         match name {
             "page_wait" | "page_kill" | "page_reload" => {
                 if let Ok(tab) = arg.parse() {
@@ -618,6 +621,12 @@ impl BrowserApp {
                 if self.model.workspaces.len() <= 1 {
                     return;
                 }
+                let lost = self
+                    .model
+                    .parked
+                    .get(arg)
+                    .map_or_else(|| self.model.tabs.len(), |p| p.tabs.len());
+                self.timeline_before_close(lost);
                 if self.model.active_ws == arg
                     && let Some(other) = self.model.workspaces.iter().find(|w| w.id != arg)
                 {
@@ -715,6 +724,8 @@ impl BrowserApp {
         for p in parts.split(',') {
             match p {
                 "history" => {
+                    // le istantanee contengono gli stessi indirizzi della cronologia
+                    self.timeline_command("time_clear", "");
                     self.apply(Action::HistoryClear);
                     done.push("cronologia");
                 }

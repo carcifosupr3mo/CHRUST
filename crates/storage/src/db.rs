@@ -60,10 +60,10 @@ pub struct ImportedVisit {
 }
 
 pub struct Db {
-    conn: Connection,
+    pub(crate) conn: Connection,
 }
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 fn new_uuid() -> String {
     // 128 random bits from the OS-seeded hasher: unique enough for record ids.
@@ -150,6 +150,11 @@ impl Db {
                     "CREATE TABLE site_zoom(host TEXT PRIMARY KEY, zoom REAL NOT NULL, updated_at INTEGER NOT NULL);
                      CREATE TABLE permissions(origin TEXT NOT NULL, kind TEXT NOT NULL, state TEXT NOT NULL,
                         updated_at INTEGER NOT NULL, PRIMARY KEY(origin, kind));",
+                )?,
+                2 => tx.execute_batch(
+                    "CREATE TABLE timeline(id INTEGER PRIMARY KEY, at INTEGER NOT NULL, kind TEXT NOT NULL,
+                        tabs INTEGER NOT NULL, windows INTEGER NOT NULL, summary TEXT NOT NULL, body TEXT NOT NULL);
+                     CREATE INDEX timeline_at ON timeline(at DESC);",
                 )?,
                 _ => {}
             }

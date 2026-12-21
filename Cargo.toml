@@ -39,6 +39,9 @@ opt-level = 3
 opt-level = 3
 
 # Decodifica delle immagini delle schede: i tempi misurati nel selftest devono avere senso.
+[profile.dev.package.libsqlite3-sys]
+opt-level = 3
+
 [profile.dev.package.image]
 opt-level = 3
 

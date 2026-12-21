@@ -4442,6 +4442,7 @@ version = "0.1.0"
 dependencies = [
  "common",
  "egui",
+ "serde_json",
  "toml",
 ]
 

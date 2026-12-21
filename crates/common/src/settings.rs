@@ -233,6 +233,8 @@ pub struct Settings {
     pub safe_mode_auto: bool,
     /// Ibernazione invisibile: immagine della pagina subito al clic, campi e scorrimento salvati.
     pub hibernate_previews: bool,
+    /// Macchina del tempo: istantanee di finestre, workspace e schede quando cambiano.
+    pub timeline: bool,
     /// Con una foto come sfondo della Home, tutta l'interfaccia ne prende i colori.
     pub theme_from_wallpaper: bool,
     /// Suggerimenti live Google Autocomplete nella barra indirizzi: opt-in (GDPR/LPD), perche'
@@ -354,6 +356,7 @@ impl Default for Settings {
             update_guard: true,
             safe_mode_auto: true,
             hibernate_previews: true,
+            timeline: true,
             theme_from_wallpaper: true,
             suggest_google: false,
             https_only: true,

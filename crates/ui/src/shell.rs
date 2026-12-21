@@ -174,6 +174,10 @@ pub struct Shell {
     /// Download di file eseguibili in attesa di conferma: (id download, nome file), in ordine.
     pub download_prompts: Vec<(u64, String)>,
     info_bars: Vec<InfoBar>,
+    /// Contenuto delle pagine degli strumenti, preparato dall'app.
+    pub sheets: std::collections::HashMap<crate::model::Tool, crate::sheet::Sheet>,
+    pub sheet_images: std::collections::HashMap<String, egui::TextureHandle>,
+    pub sheet_state: crate::sheet::SheetState,
     /// Immagini delle pagine che si stanno risvegliando, disegnate finche' la pagina e' pronta.
     pub previews: std::collections::HashMap<TabId, egui::TextureHandle>,
     /// (id, utente) delle credenziali compilabili nella pagina attiva.
@@ -259,6 +263,9 @@ impl Shell {
             permission_prompt: None,
             download_prompts: Vec::new(),
             info_bars: Vec::new(),
+            sheets: Default::default(),
+            sheet_images: Default::default(),
+            sheet_state: Default::default(),
             previews: Default::default(),
             fill_options: Vec::new(),
             fill_picker_open: false,

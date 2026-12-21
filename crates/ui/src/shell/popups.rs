@@ -1933,6 +1933,15 @@ impl Shell {
                 Vec2::new(ui.available_width(), 28.0),
             );
             separator(ui, c);
+            for (tool, ..) in crate::model::TOOLS {
+                item!(
+                    glyphs::tool_glyph(tool),
+                    tool.title(),
+                    "",
+                    Action::OpenPage(tool.page())
+                );
+            }
+            separator(ui, c);
             item!(
                 Glyph::Gear,
                 "Impostazioni",

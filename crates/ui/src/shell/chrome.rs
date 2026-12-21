@@ -104,6 +104,7 @@ fn favicon(p: &egui::Painter, rect: Rect, t: &TabModel, c: &Colors, dim: f32) {
             Some(NativePage::Bookmarks) => Glyph::Bookmarks,
             Some(NativePage::Passwords) => Glyph::Key,
             Some(NativePage::Settings) => Glyph::Gear,
+            Some(NativePage::Tool(t)) => glyphs::tool_glyph(t),
             _ => Glyph::Sparkle,
         };
         glyphs::draw(p, rect.shrink(2.0), c.text_dim, g);
@@ -2488,6 +2489,18 @@ impl Shell {
                         self.google_state.account_page(
                             &mut child,
                             &self.google,
+                            c,
+                            &mut out.actions,
+                        );
+                    }
+                    NativePage::Tool(tool) => {
+                        let empty = crate::sheet::Sheet::default();
+                        self.sheet_state.show(
+                            ui,
+                            body,
+                            tool,
+                            self.sheets.get(&tool).unwrap_or(&empty),
+                            &self.sheet_images,
                             c,
                             &mut out.actions,
                         );
