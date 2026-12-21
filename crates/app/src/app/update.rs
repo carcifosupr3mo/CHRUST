@@ -149,7 +149,8 @@ impl BrowserApp {
             if blank_only && let Some(id) = self.model.tabs.first().map(|t| t.id) {
                 self.model.close(id);
             }
-            self.restore_session();
+            // dopo un aggiornamento si ritrova tutto: anche le schede del workspace in uso
+            self.restore_session(true, false);
             if self.model.tabs.is_empty() {
                 self.model.open(super::NEWTAB_URL, false);
             }

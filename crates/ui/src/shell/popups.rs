@@ -26,6 +26,7 @@ pub(super) enum Pop {
     WsStyle,
     TabRename,
     ImageMenu,
+    Downloads,
 }
 
 /// Riga di menu: icona a sinistra, etichetta, scorciatoia a destra.
@@ -384,6 +385,7 @@ impl Shell {
             Pop::WsStyle => self.ws_style_popover(ui, model, c, out),
             Pop::TabRename => self.tab_rename_popover(ui, c, out),
             Pop::ImageMenu => self.image_menu_popover(ui, c, out),
+            Pop::Downloads => self.downloads_popover(ui, c, out),
         };
         let mut open = self.pop != Pop::None;
         // Un menu contestuale aperto sopra il popover non deve chiuderlo.
@@ -394,6 +396,174 @@ impl Shell {
             self.close_popovers();
         }
         self.pop != Pop::None
+    }
+
+    /// Download di questa sessione con la barra di avanzamento (`popup-download.png`).
+    fn downloads_popover(&mut self, ui: &mut egui::Ui, c: &Colors, out: &mut ShellOutput) -> Rect {
+        use super::{DlState, fmt_bytes};
+        let width = 340.0;
+        let a = self.pop_anchor;
+        let screen = ui.ctx().content_rect();
+        let x = (a.right() - width).clamp(8.0, (screen.right() - width - 8.0).max(8.0));
+        let now = ui.input(|i| i.time);
+        let rows: Vec<_> = self.dl_rows.iter().rev().take(6).cloned().collect();
+        let mut picked: Option<Action> = None;
+        let rect = popup(ui, "downloads", pos2(x, a.bottom() + 6.0), width, c, |ui| {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.add_space(10.0);
+                ui.label(
+                    egui::RichText::new("Download")
+                        .size(15.0)
+                        .strong()
+                        .color(c.text),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_space(6.0);
+                    let (r, resp) = ui.allocate_exact_size(Vec2::splat(26.0), egui::Sense::click());
+                    if resp.hovered() {
+                        ui.painter().rect_filled(r, 6.0, c.surface_hover);
+                    }
+                    glyphs::draw(ui.painter(), r.shrink(5.0), c.text_dim, Glyph::Folder);
+                    if resp.on_hover_text("Mostra nella cartella").clicked()
+                        && let Some(last) = rows.first()
+                    {
+                        picked = Some(Action::DownloadReveal(last.path.clone()));
+                    }
+                });
+            });
+            ui.add_space(4.0);
+            for d in &rows {
+                let running = d.state == DlState::Running;
+                let h = if running { 62.0 } else { 50.0 };
+                let (r, resp) =
+                    ui.allocate_exact_size(Vec2::new(width - 16.0, h), egui::Sense::click());
+                if resp.hovered() {
+                    ui.painter().rect_filled(r, 8.0, c.surface_hover);
+                }
+                let p = ui.painter();
+                let icon = Rect::from_center_size(
+                    pos2(r.left() + 20.0, r.top() + 22.0),
+                    Vec2::splat(18.0),
+                );
+                let g = if running { Glyph::Download } else { Glyph::Doc };
+                glyphs::draw(p, icon, c.text, g);
+                let tx = r.left() + 42.0;
+                let max_w = r.right() - tx - 30.0;
+                let name = p.layout(d.name(), FontId::proportional(13.5), c.text, max_w);
+                let name_h = name.size().y.min(18.0);
+                p.with_clip_rect(Rect::from_min_size(
+                    pos2(tx, r.top() + 8.0),
+                    Vec2::new(max_w, name_h),
+                ))
+                .galley(pos2(tx, r.top() + 8.0), name, c.text);
+                let sub = match d.state {
+                    DlState::Running => {
+                        let got = fmt_bytes(d.received);
+                        match d.total {
+                            Some(t) => {
+                                let el = (now - d.started).max(0.1);
+                                let rate = d.received as f64 / el;
+                                let left = if rate > 1.0 && t > d.received {
+                                    let s = ((t - d.received) as f64 / rate).ceil() as u64;
+                                    if s >= 120 {
+                                        format!(" \u{b7} {} min rimanenti", s.div_ceil(60))
+                                    } else {
+                                        format!(" \u{b7} {s} s rimanenti")
+                                    }
+                                } else {
+                                    String::new()
+                                };
+                                format!("{got} di {}{left}", fmt_bytes(t))
+                            }
+                            None => format!("{got} \u{b7} In corso"),
+                        }
+                    }
+                    DlState::Done => format!("{} \u{b7} Completato", fmt_bytes(d.received)),
+                    DlState::Failed => "Non riuscito".to_string(),
+                    DlState::Cancelled => "Annullato".to_string(),
+                };
+                let sub_col = match d.state {
+                    DlState::Failed => c.danger(),
+                    _ => c.text_dim,
+                };
+                p.text(
+                    pos2(tx, r.top() + 29.0),
+                    egui::Align2::LEFT_TOP,
+                    sub,
+                    FontId::proportional(11.5),
+                    sub_col,
+                );
+                if running {
+                    // barra di avanzamento; dimensione ignota: segmento che scorre
+                    let bar = Rect::from_min_size(
+                        pos2(tx, r.top() + 48.0),
+                        Vec2::new(r.right() - tx - 12.0, 5.0),
+                    );
+                    p.rect_filled(bar, 3.0, c.surface_hover);
+                    let fill = match d.fraction() {
+                        Some(f) => {
+                            Rect::from_min_size(bar.min, Vec2::new(bar.width() * f, bar.height()))
+                        }
+                        None => {
+                            let w = bar.width() * 0.3;
+                            let t = (now * 0.8).fract() as f32;
+                            Rect::from_min_size(
+                                pos2(bar.left() + (bar.width() - w) * t, bar.top()),
+                                Vec2::new(w, bar.height()),
+                            )
+                        }
+                    };
+                    p.rect_filled(fill, 3.0, c.accent);
+                    // annulla
+                    let x_r = Rect::from_center_size(
+                        pos2(r.right() - 16.0, r.top() + 18.0),
+                        Vec2::splat(22.0),
+                    );
+                    let x_resp = ui
+                        .interact(
+                            x_r,
+                            ui.scope_id().with(("dl_cancel", &d.path)),
+                            egui::Sense::click(),
+                        )
+                        .on_hover_text("Annulla download");
+                    if x_resp.hovered() {
+                        ui.painter().rect_filled(x_r, 5.0, c.surface);
+                    }
+                    crate::icons::close_x(ui.painter(), x_r, c.text_dim, 4.0);
+                    if x_resp.clicked() {
+                        picked = Some(Action::DownloadCancel(d.path.clone()));
+                    }
+                } else if resp.on_hover_text("Mostra nella cartella").clicked()
+                    && d.state == DlState::Done
+                {
+                    picked = Some(Action::DownloadReveal(d.path.clone()));
+                }
+            }
+            separator(ui, c);
+            if menu_row_ex(
+                ui,
+                Some(Glyph::History),
+                "Mostra tutti i download",
+                "",
+                false,
+                true,
+                c,
+            ) {
+                picked = Some(Action::OpenPage(crate::model::NativePage::Downloads));
+            }
+        });
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.close_popovers();
+        }
+        if let Some(a) = picked {
+            let close = !matches!(a, Action::DownloadCancel(_));
+            out.actions.push(a);
+            if close {
+                self.close_popovers();
+            }
+        }
+        rect
     }
 
     /// Menu del clic destro su un'immagine della pagina (`menu-contestuale-immagine.png`).
@@ -1546,6 +1716,7 @@ impl Shell {
                 };
             }
             item!(Glyph::Plus, "Nuova scheda", "Ctrl+T", Action::NewTab);
+            item!(Glyph::Window, "Nuova finestra", "Ctrl+N", Action::NewWindow);
             item!(
                 Glyph::Reload,
                 "Riapri scheda chiusa",

@@ -6,6 +6,8 @@ use crate::model::{NativePage, TabId};
 pub enum Action {
     NewTab,
     CloseTab(TabId),
+    /// Apre una nuova finestra di Chrust (Ctrl+N, menu, nuovo avvio con Chrust gia' aperto).
+    NewWindow,
     /// Scelta nel menu immagine (clic destro su una foto nella pagina).
     ImageMenu {
         cmd: ImageCmd,
@@ -233,6 +235,7 @@ pub fn action_for_vk(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<KeyO
     let digit = (0x31..=0x39).contains(&vk);
     Some(match (ctrl, shift, alt) {
         (true, false, false) if letter('T') => Do(Action::NewTab),
+        (true, false, false) if letter('N') => Do(Action::NewWindow),
         (true, false, false) if letter('W') => Do(Action::CloseActive),
         (true, false, false) if letter('L') => Do(Action::FocusUrlBar),
         (true, false, false) if letter('K') => OpenPalette,

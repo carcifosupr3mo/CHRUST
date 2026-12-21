@@ -111,7 +111,6 @@ pub struct BrowserApp {
     cosmetic_done: HashMap<TabId, String>,
     theme_mtime: Option<std::time::SystemTime>,
     pub hwnd: Option<isize>,
-    pub home: String,
     pub last_output: ShellOutput,
     pub ppp: f32,
     pub window_px: (u32, u32),
@@ -149,6 +148,8 @@ pub struct BrowserApp {
     pub(crate) upd: update::UpdateState,
     /// Finestre aggiuntive aperte da questa (schede trascinate fuori).
     pub(crate) detached: Vec<std::process::Child>,
+    /// Ultima finestra aperta da un nuovo avvio (al massimo una al secondo).
+    last_relaunch_window: Option<std::time::Instant>,
 }
 
 fn download_dir() -> std::path::PathBuf {
@@ -275,7 +276,6 @@ impl BrowserApp {
             cosmetic_done: HashMap::new(),
             theme_mtime: None,
             hwnd: None,
-            home: NEWTAB_URL.to_string(),
             last_output: ShellOutput::default(),
             ppp: 1.0,
             window_px: (0, 0),
@@ -309,6 +309,7 @@ impl BrowserApp {
             updater,
             upd: update::UpdateState::default(),
             detached: Vec::new(),
+            last_relaunch_window: None,
         };
         app.init_background();
         app.shell.onboarding.open =
@@ -327,8 +328,12 @@ impl BrowserApp {
         }
         app.apply_resource_settings();
         crate::library::set_auto_lock_minutes(app.feat.settings.vault_lock_minutes);
-        if app.test.is_none() && !secondary && app.feat.settings.startup == "restore" {
-            app.restore_session();
+        if app.test.is_none() && !secondary {
+            app.backup_session();
+            // le schede degli altri workspace si tengono sempre; quelle del workspace in uso
+            // solo se l'avvio e' "Ripristina schede"
+            let restore_active = app.feat.settings.startup == "restore";
+            app.restore_session(restore_active, true);
         }
         if let Some(u) = initial_url {
             app.open_url(&u, false);
@@ -384,15 +389,42 @@ impl BrowserApp {
         self.paths.root().join("session.json")
     }
 
-    /// Restores tabs; only the active one gets a WebView (the others stay "hibernated": 0 MB).
-    fn restore_session(&mut self) {
+    fn session_backup_path(&self) -> std::path::PathBuf {
+        self.paths.root().join("session.bak.json")
+    }
+
+    /// All'avvio: copia di sicurezza della sessione prima che venga riscritta.
+    fn backup_session(&self) {
         let Ok(text) = std::fs::read_to_string(self.session_path()) else {
             return;
         };
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
-            tracing::warn!("session.json unreadable, ignoring");
+        if serde_json::from_str::<serde_json::Value>(&text).is_ok() {
+            let _ = common::fsutil::write_atomic(&self.session_backup_path(), text.as_bytes());
+        }
+    }
+
+    /// Ripristina le schede salvate (solo l'attiva riceve una WebView: le altre restano
+    /// ibernate, 0 MB). `active`: schede del workspace in uso; `parked`: quelle degli altri
+    /// workspace, che non vengono mai scartate (altrimenti il salvataggio successivo le
+    /// cancellerebbe per sempre).
+    pub(crate) fn restore_session(&mut self, active: bool, parked: bool) {
+        let read = |p: std::path::PathBuf| {
+            std::fs::read_to_string(p)
+                .ok()
+                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        };
+        let Some(v) = read(self.session_path()).or_else(|| {
+            tracing::warn!("session.json illeggibile: uso la copia di sicurezza");
+            read(self.session_backup_path())
+        }) else {
             return;
         };
+        if let Some(list) = v["collapsed_groups"].as_array() {
+            self.shell.collapsed_groups = list
+                .iter()
+                .filter_map(|g| g.as_str().map(str::to_string))
+                .collect();
+        }
         if let Some(cols) = v["group_colors"].as_object() {
             for (g, i) in cols {
                 if let Some(i) = i
@@ -410,16 +442,8 @@ impl BrowserApp {
             if !self.model.workspaces.iter().any(|w| &w.id == ws) {
                 continue;
             }
-            // workspace con un'altra pagina di avvio: le sue schede non vengono riaperte
-            let restores = self
-                .model
-                .workspaces
-                .iter()
-                .find(|w| &w.id == ws)
-                .and_then(|w| w.prefs.get("startup"))
-                .and_then(|v| v.as_str())
-                .is_none_or(|s| s == "restore");
-            if *ws != self.model.active_ws && !restores {
+            let is_active = *ws == self.model.active_ws;
+            if (is_active && !active) || (!is_active && !parked) {
                 continue;
             }
             let Some(tabs) = entry["tabs"].as_array() else {
@@ -465,6 +489,38 @@ impl BrowserApp {
                     p.active = id;
                 }
             }
+            // vista divisa del workspace in uso
+            if is_active_ws && let Some(sp) = entry["split"].as_object() {
+                let others: Vec<TabId> = sp
+                    .get("others")
+                    .and_then(|o| o.as_array())
+                    .map(|o| {
+                        o.iter()
+                            .filter_map(|i| i.as_u64().and_then(|i| ids.get(i as usize).copied()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if !others.is_empty() {
+                    let mut s = ui::model::Split::new(others[0]);
+                    s.others = others;
+                    s.equalize();
+                    if let Some(sizes) = sp.get("sizes").and_then(|v| v.as_array()) {
+                        let sizes: Vec<f32> = sizes
+                            .iter()
+                            .filter_map(|x| x.as_f64())
+                            .map(|x| x as f32)
+                            .collect();
+                        if sizes.len() == s.panes() && sizes.iter().all(|x| *x > 0.0) {
+                            s.sizes = sizes;
+                        }
+                    }
+                    if sp.get("dir").and_then(|d| d.as_str()) == Some("horizontal") {
+                        s.dir = ui::model::SplitDir::Horizontal;
+                    }
+                    self.model.split = Some(s);
+                    self.model.normalize_split();
+                }
+            }
         }
     }
 
@@ -492,10 +548,19 @@ impl BrowserApp {
         for (id, p) in &self.model.parked {
             ws.insert(id.clone(), Self::tabs_json(&p.tabs, p.active));
         }
-        ws.insert(
-            self.model.active_ws.clone(),
-            Self::tabs_json(&self.model.tabs, self.model.active),
-        );
+        let mut current = Self::tabs_json(&self.model.tabs, self.model.active);
+        if let Some(s) = &self.model.split {
+            let idx = |id: TabId| self.model.tabs.iter().position(|t| t.id == id);
+            let others: Vec<usize> = s.others.iter().filter_map(|&o| idx(o)).collect();
+            current["split"] = serde_json::json!({
+                "others": others,
+                "sizes": s.sizes,
+                "dir": if s.dir == ui::model::SplitDir::Horizontal { "horizontal" } else { "vertical" },
+            });
+        }
+        ws.insert(self.model.active_ws.clone(), current);
+        let mut collapsed: Vec<&String> = self.shell.collapsed_groups.iter().collect();
+        collapsed.sort();
         let colors: serde_json::Map<String, serde_json::Value> = self
             .model
             .group_colors
@@ -503,7 +568,8 @@ impl BrowserApp {
             .map(|(g, i)| (g.clone(), serde_json::json!(i)))
             .collect();
         let doc = serde_json::json!({
-            "version": 2, "active_ws": self.model.active_ws, "ws": ws, "group_colors": colors,
+            "version": 3, "active_ws": self.model.active_ws, "ws": ws, "group_colors": colors,
+            "collapsed_groups": collapsed,
         });
         if let Err(e) =
             common::fsutil::write_atomic(&self.session_path(), doc.to_string().as_bytes())
@@ -673,8 +739,19 @@ impl BrowserApp {
                         t.downloads += 1;
                     }
                     self.lib.download_started(&url, &path.display().to_string());
-                    self.dl_owner.entry(url).or_default().push(tab);
-                    self.shell.notice = Some(format!("Download: {}", path.display()));
+                    self.dl_owner.entry(url.clone()).or_default().push(tab);
+                    self.shell.dl_rows.push(ui::shell::DlRow {
+                        url,
+                        path: path.display().to_string(),
+                        received: 0,
+                        total: None,
+                        state: ui::shell::DlState::Running,
+                        started: self.ctx.input(|i| i.time),
+                    });
+                    if self.shell.dl_rows.len() > 30 {
+                        self.shell.dl_rows.remove(0);
+                    }
+                    self.shell.dl_autopen = true;
                 }
                 EngineEvent::DownloadConfirm {
                     id,
@@ -706,6 +783,28 @@ impl BrowserApp {
                         path.as_ref().map(|p| p.display().to_string()).as_deref(),
                     );
                     self.release_download_owner(&url);
+                    self.refresh_download_rows();
+                    if let Some(row) = self
+                        .shell
+                        .dl_rows
+                        .iter_mut()
+                        .rev()
+                        .find(|d| d.url == url && d.state == ui::shell::DlState::Running)
+                    {
+                        row.state = if success {
+                            ui::shell::DlState::Done
+                        } else {
+                            ui::shell::DlState::Failed
+                        };
+                        if let Some(p) = &path {
+                            row.path = p.display().to_string();
+                        }
+                        if success {
+                            let size = std::fs::metadata(&row.path).map_or(0, |m| m.len());
+                            row.received = row.received.max(size);
+                            row.total = Some(row.received);
+                        }
+                    }
                     self.engine.prune_downloads();
                     self.shell.notice = Some(if success {
                         format!(
@@ -716,6 +815,34 @@ impl BrowserApp {
                         download_failure_text(reason)
                     });
                 }
+            }
+        }
+    }
+
+    /// Aggiorna byte ricevuti/totali dei download in corso (solo mentre ce ne sono).
+    fn refresh_download_rows(&mut self) {
+        use ui::shell::DlState;
+        if !self
+            .shell
+            .dl_rows
+            .iter()
+            .any(|d| d.state == DlState::Running)
+        {
+            return;
+        }
+        for (path, url, got, total) in self.engine.download_progress() {
+            let path = path.display().to_string();
+            let row = self
+                .shell
+                .dl_rows
+                .iter_mut()
+                .rev()
+                .filter(|d| d.state == DlState::Running)
+                .find(|d| d.path == path || (!url.is_empty() && d.url == url));
+            if let Some(row) = row {
+                row.path = path;
+                row.received = got;
+                row.total = total;
             }
         }
     }
@@ -1158,6 +1285,9 @@ impl BrowserApp {
                 self.shell.request_url_focus();
             }
             Action::CloseTab(id) => self.close_tab(id),
+            Action::NewWindow => {
+                self.open_new_window(NEWTAB_URL, None);
+            }
             Action::ImageMenu { cmd, src } => self.image_command(cmd, src),
             Action::DetachTab(id) => self.detach_tab(id),
             Action::CloseActive => self.close_tab(focused),
@@ -1176,6 +1306,15 @@ impl BrowserApp {
             Action::DownloadCancel(path) => {
                 let p = std::path::PathBuf::from(&path);
                 if self.engine.cancel_download(&p) {
+                    if let Some(row) = self
+                        .shell
+                        .dl_rows
+                        .iter_mut()
+                        .rev()
+                        .find(|d| d.path == path && d.state == ui::shell::DlState::Running)
+                    {
+                        row.state = ui::shell::DlState::Cancelled;
+                    }
                     let url = self.lib.download_url_for(&path);
                     self.lib.download_cancelled_path(&path);
                     if let Some(url) = url {
@@ -1262,7 +1401,9 @@ impl BrowserApp {
                 let _ = self.engine.stop(focused);
             }
             Action::Home => {
-                let home = self.home.clone();
+                // la casetta porta alla pagina di avvio del workspace, altrimenti a Google
+                let home =
+                    home_target(&self.feat.settings.startup, &self.feat.settings.startup_url);
                 self.navigate_tab(focused, &home);
             }
             Action::ToggleTheme => {
@@ -2035,21 +2176,27 @@ impl BrowserApp {
                 (y as f32 / scale - 18.0).max(0.0),
             )
         });
+        if self.open_new_window(&url, pos) {
+            tracing::info!("scheda {id} spostata in una nuova finestra");
+            self.close_tab(id);
+        }
+    }
+
+    /// Nuova finestra Chrust (processo sullo stesso profilo e sullo stesso motore WebView2).
+    pub(crate) fn open_new_window(&mut self, url: &str, pos: Option<(f32, f32)>) -> bool {
+        let args = self.engine.browser_args_in_use();
         self.detached
             .retain_mut(|c| matches!(c.try_wait(), Ok(None)));
-        let args = self.engine.browser_args_in_use();
-        match crate::spawn_window(self.paths.root(), &args, &url, pos) {
+        match crate::spawn_window(self.paths.root(), &args, url, pos) {
             Ok(child) => {
-                tracing::info!(
-                    "scheda {id} spostata in una nuova finestra (pid {})",
-                    child.id()
-                );
+                tracing::info!("nuova finestra (pid {})", child.id());
                 self.detached.push(child);
-                self.close_tab(id);
+                true
             }
             Err(e) => {
                 tracing::warn!("nuova finestra non aperta: {e}");
                 self.shell.notice = Some(format!("Nuova finestra non aperta: {e}"));
+                false
             }
         }
     }
@@ -2167,11 +2314,32 @@ impl eframe::App for BrowserApp {
 
         while let Ok(url) = self.ext_urls.try_recv() {
             if !url.is_empty() {
+                // link aperto da un altro programma: scheda in questa finestra
                 self.open_url(&url, false);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            } else if self.window_hidden() {
+                // Chrust era nell'area di notifica o ridotto a icona: torna la finestra
+                self.show_window(&ctx);
+            } else if self
+                .last_relaunch_window
+                .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(1))
+            {
+                // Chrust gia' aperto e avviato di nuovo: un'altra finestra, come negli altri browser
+                self.last_relaunch_window = Some(std::time::Instant::now());
+                self.open_new_window(NEWTAB_URL, None);
             }
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
         self.apply_engine_events();
+        // barra di avanzamento dei download: ridisegno solo mentre un download e' in corso
+        if self
+            .shell
+            .dl_rows
+            .iter()
+            .any(|d| d.state == ui::shell::DlState::Running)
+        {
+            self.refresh_download_rows();
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
         let polled = self.res.poll();
         if polled {
             // schede in background: memoria al minimo e working set dei renderer ridotto
@@ -2395,6 +2563,16 @@ mod tests {
     }
 }
 
+/// Destinazione della casetta: l'URL di "All'avvio" se e' impostato, altrimenti Google.
+fn home_target(startup: &str, startup_url: &str) -> String {
+    let u = startup_url.trim();
+    if startup == "url" && !u.is_empty() {
+        ui::omnibox::resolve(u)
+    } else {
+        "https://www.google.com/".to_string()
+    }
+}
+
 /// Codifica un valore da mettere in un parametro di un indirizzo.
 fn percent_encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len() * 3);
@@ -2423,12 +2601,27 @@ fn strip_userinfo(url: &str) -> String {
 
 #[cfg(test)]
 mod detach_tests {
+    use super::home_target;
+
     #[test]
     fn credentials_never_reach_the_command_line() {
         use super::strip_userinfo as s;
         assert_eq!(s("https://u:p@host.test/a@b"), "https://host.test/a@b");
         assert_eq!(s("https://host.test/x?y=a@b"), "https://host.test/x?y=a@b");
         assert_eq!(s("chrust://newtab"), "chrust://newtab");
+    }
+
+    #[test]
+    fn home_button_goes_to_startup_url_or_google() {
+        assert_eq!(
+            home_target("url", " https://lavoro.test/portale "),
+            "https://lavoro.test/portale"
+        );
+        assert_eq!(home_target("url", "  "), "https://www.google.com/");
+        assert_eq!(
+            home_target("restore", "https://lavoro.test/"),
+            "https://www.google.com/"
+        );
     }
 
     #[test]

@@ -15,6 +15,56 @@ use egui::{Align2, CornerRadius, FontId, Key, Modifiers, Pos2, Rect, Sense, Stro
 const R: u8 = 3;
 const SPLIT_GAP: f32 = 6.0;
 
+/// Stato di un download mostrato nel popup della barra degli strumenti.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DlState {
+    Running,
+    Done,
+    Failed,
+    Cancelled,
+}
+
+/// Una riga del popup dei download (`popup-download.png`).
+#[derive(Debug, Clone)]
+pub struct DlRow {
+    pub url: String,
+    pub path: String,
+    pub received: u64,
+    pub total: Option<u64>,
+    pub state: DlState,
+    /// Secondi (orologio egui) all'avvio, per stimare il tempo rimanente.
+    pub started: f64,
+}
+
+impl DlRow {
+    pub fn name(&self) -> String {
+        std::path::Path::new(&self.path)
+            .file_name()
+            .map_or_else(|| self.path.clone(), |n| n.to_string_lossy().into_owned())
+    }
+
+    /// Frazione scaricata (0..=1), se la dimensione totale e' nota.
+    pub fn fraction(&self) -> Option<f32> {
+        self.total
+            .filter(|t| *t > 0)
+            .map(|t| (self.received as f64 / t as f64).clamp(0.0, 1.0) as f32)
+    }
+}
+
+/// Dimensione leggibile in italiano: "48 KB", "12,4 MB", "1,2 GB".
+pub fn fmt_bytes(b: u64) -> String {
+    const MB: f64 = 1024.0 * 1024.0;
+    let f = b as f64;
+    let s = if f < MB {
+        format!("{} KB", b.div_ceil(1024))
+    } else if f < MB * 1024.0 {
+        format!("{:.1} MB", f / MB)
+    } else {
+        format!("{:.1} GB", f / MB / 1024.0)
+    };
+    s.replace('.', ",")
+}
+
 /// What the shell reports back each frame.
 #[derive(Debug, Default)]
 pub struct ShellOutput {
@@ -53,9 +103,13 @@ pub struct Shell {
     pop_anchor: Rect,
     /// Menu immagine aperto: (indirizzo dell'immagine, comandi nativi disponibili).
     pub image_menu: Option<(String, Vec<String>)>,
+    /// Download di questa sessione (piu' recente per ultimo), per il pulsante e il popup.
+    pub dl_rows: Vec<DlRow>,
+    /// Un download e' appena partito: il popup dei download si apre da solo.
+    pub dl_autopen: bool,
     tools_open: bool,
     profile_ws_open: bool,
-    collapsed_groups: std::collections::HashSet<String>,
+    pub collapsed_groups: std::collections::HashSet<String>,
     group_edit: String,
     /// (gruppo, id massimo noto): la prossima scheda creata entra nel gruppo.
     new_tab_group: Option<(String, TabId)>,
@@ -138,6 +192,8 @@ impl Shell {
             pop: popups::Pop::None,
             pop_anchor: Rect::NOTHING,
             image_menu: None,
+            dl_rows: Vec::new(),
+            dl_autopen: false,
             tools_open: false,
             profile_ws_open: false,
             collapsed_groups: Default::default(),
@@ -226,7 +282,12 @@ impl Shell {
         }
     }
 
-    fn close_popovers(&mut self) {
+    /// Nome del popover aperto ("None" se nessuno), per il selftest.
+    pub fn popup_name(&self) -> String {
+        format!("{:?}", self.pop)
+    }
+
+    pub fn close_popovers(&mut self) {
         self.pop = popups::Pop::None;
         self.image_menu = None;
         self.tools_open = false;
@@ -314,6 +375,7 @@ impl Shell {
         for id in fired {
             match id {
                 "new_tab" => out.push(Action::NewTab),
+                "new_window" => out.push(Action::NewWindow),
                 "close_tab" => out.push(Action::CloseActive),
                 "reopen_tab" => out.push(Action::ReopenTab),
                 "reload" => out.push(Action::Reload { hard: false }),

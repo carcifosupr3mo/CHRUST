@@ -1150,6 +1150,34 @@ fn take_eval(app: &mut BrowserApp, tag: u64) -> Option<String> {
     Some(app.res.evals.remove(i).2)
 }
 
+/// Schede (URL, gruppo), colori e gruppi compressi, vista divisa: cio' che un aggiornamento
+/// deve conservare.
+fn session_fingerprint(app: &BrowserApp) -> String {
+    let tabs: Vec<_> = app
+        .model
+        .tabs
+        .iter()
+        .map(|t| format!("{} [{}]", t.url, t.group))
+        .collect();
+    let mut collapsed: Vec<_> = app.shell.collapsed_groups.iter().cloned().collect();
+    collapsed.sort();
+    let split = app.model.split.as_ref().map(|s| {
+        let idx = |id| app.model.tabs.iter().position(|t| t.id == id);
+        (
+            s.panes(),
+            s.others.iter().map(|&o| idx(o)).collect::<Vec<_>>(),
+        )
+    });
+    format!(
+        "{tabs:?} colori={:?} compressi={collapsed:?} divisa={split:?} attiva={:?}",
+        app.model
+            .group_colors
+            .iter()
+            .collect::<std::collections::BTreeMap<_, _>>(),
+        app.model.tabs.iter().position(|t| t.id == app.model.active)
+    )
+}
+
 fn shot(t: &mut SelfTest, app: &BrowserApp, name: &str) {
     let path = t.shots.join(name);
     let label = format!("screenshot_{name}");
@@ -2369,6 +2397,25 @@ fn drive_phase7(t: &mut SelfTest, app: &mut BrowserApp) {
                     done && size > 0,
                     format!("{} ({size} byte)", file.display()),
                 );
+                // il download compare nel popup con la sua dimensione e il popup si apre da solo
+                let row = app
+                    .shell
+                    .dl_rows
+                    .iter()
+                    .rev()
+                    .find(|d| d.name() == "tone.wav")
+                    .cloned();
+                t.check(
+                    "download_shown_with_progress",
+                    row.as_ref().is_some_and(|d| {
+                        d.state == ui::shell::DlState::Done
+                            && d.received == size
+                            && d.fraction() == Some(1.0)
+                    }) && app.shell.popup_name() == "Downloads",
+                    format!("{row:?} popup={}", app.shell.popup_name()),
+                );
+                shot(t, app, "downloads_popup.png");
+                app.shell.close_popovers();
                 // "Chiedi dove salvare": la finestra di Windows compare e viene confermata
                 app.engine.set_ask_download_path(true);
                 answer_save_dialog(true);
@@ -2612,10 +2659,46 @@ fn drive_phase7(t: &mut SelfTest, app: &mut BrowserApp) {
             let has = crate::winstyle::clipboard_has_image();
             let pending = app.engine.has_context_menu();
             let detail = format!("appunti con immagine={has} menu in attesa={pending}");
-            if t.wait(has && !pending, "image_copied_to_clipboard", &detail) {
-                t.check("no_crash", true, "");
-                t.finish();
+            // `wait` passa da solo al passo successivo
+            t.wait(has && !pending, "image_copied_to_clipboard", &detail);
+        }
+        166 => {
+            // aggiornamento: le schede, i gruppi (anche compressi) e la vista divisa tornano uguali
+            let ids: Vec<_> = app.model.tabs.iter().map(|t| t.id).collect();
+            if ids.len() >= 3 {
+                app.model.set_group(ids[0], "Lavoro");
+                app.model.set_group(ids[1], "Lavoro");
+                app.model.group_colors.insert("Lavoro".into(), 3);
+                app.shell.collapsed_groups.insert("Lavoro".into());
+                app.model.activate(ids[2]);
+                app.model.open_in_split(ids[0]);
             }
+            let before = session_fingerprint(app);
+            app.save_session();
+            let blank = app.model.open(ui::model::NEWTAB_URL, true);
+            let old: Vec<_> = app
+                .model
+                .tabs
+                .iter()
+                .map(|t| t.id)
+                .filter(|&i| i != blank)
+                .collect();
+            for id in old {
+                app.model.close(id);
+            }
+            app.model.split = None;
+            app.model.group_colors.clear();
+            app.shell.collapsed_groups.clear();
+            app.feat.settings.startup = "newtab".into();
+            app.after_update();
+            let after = session_fingerprint(app);
+            t.check(
+                "update_keeps_tabs_groups_and_split",
+                before == after,
+                format!("prima={before:?}\ndopo={after:?}"),
+            );
+            t.check("no_crash", true, "");
+            t.finish();
         }
         _ => {}
     }

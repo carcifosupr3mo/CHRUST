@@ -558,6 +558,8 @@ impl Shell {
             } else {
                 self.collapsed_groups.insert(group.to_string());
             }
+            // gruppi compressi: fanno parte della sessione salvata
+            out.actions.push(Action::SaveSession);
         }
         if resp.secondary_clicked() {
             self.group_edit = group.to_string();
@@ -711,6 +713,16 @@ impl Shell {
             out.actions.push(Action::ToggleLayout);
             out.actions.push(Action::SaveUiPrefs);
         }
+        if next(
+            ui,
+            "newtab_tb",
+            "Nuova scheda (Ctrl+T)",
+            &|p, r, col| glyphs::draw(p, r, col, Glyph::Plus),
+            false,
+            true,
+        ) {
+            out.actions.push(Action::NewTab);
+        }
         let left_end = left_end + 8.0;
 
         // -- destra: split, userscript, impostazioni, avatar, pillola pannello, menu -------
@@ -751,6 +763,12 @@ impl Shell {
             rx -= 32.0;
             r
         });
+        // download di questa sessione: pulsante con la barra di avanzamento
+        let dl_b = (!self.dl_rows.is_empty()).then(|| {
+            let r = btn(rx - 15.0);
+            rx -= 32.0;
+            r
+        });
         let ram_badge = model.ui_cfg.show_ram_badge.then(|| {
             let txt = if self.res.total_mb > 1.0 {
                 format!("{:.0} MB", self.res.total_mb)
@@ -767,6 +785,64 @@ impl Shell {
         });
         let right_start = rx - 30.0;
 
+        if let Some(dl_b) = dl_b {
+            use super::DlState;
+            let running: Vec<(u64, Option<u64>)> = self
+                .dl_rows
+                .iter()
+                .filter(|d| d.state == DlState::Running)
+                .map(|d| (d.received, d.total))
+                .collect();
+            let failed = self
+                .dl_rows
+                .last()
+                .is_some_and(|d| d.state == DlState::Failed);
+            let tint = if !running.is_empty() {
+                c.accent
+            } else if failed {
+                c.danger()
+            } else {
+                fg
+            };
+            if glyphs::button(
+                ui,
+                dl_b,
+                "downloads",
+                Glyph::Download,
+                tint,
+                hv,
+                (self.pop == Pop::Downloads).then_some(c.surface_hover),
+                "Download",
+            ) {
+                self.toggle_pop(Pop::Downloads, dl_b);
+            }
+            if !running.is_empty() {
+                let (got, total) = running.iter().fold((0u64, 0u64), |(g, t), (r, tot)| {
+                    (g + r, t + tot.unwrap_or(0))
+                });
+                let bar = Rect::from_center_size(
+                    pos2(dl_b.center().x, dl_b.bottom() - 2.0),
+                    Vec2::new(20.0, 3.0),
+                );
+                let p = ui.painter();
+                p.rect_filled(bar, 1.5, c.surface_hover);
+                let fill = if total > 0 {
+                    let f = (got as f64 / total as f64).clamp(0.0, 1.0) as f32;
+                    Rect::from_min_size(bar.min, Vec2::new(bar.width() * f, bar.height()))
+                } else {
+                    let t = (ui.input(|i| i.time) * 0.8).fract() as f32;
+                    Rect::from_min_size(
+                        pos2(bar.left() + bar.width() * 0.6 * t, bar.top()),
+                        Vec2::new(bar.width() * 0.4, bar.height()),
+                    )
+                };
+                p.rect_filled(fill, 1.5, c.accent);
+            }
+            if std::mem::take(&mut self.dl_autopen) && self.pop == Pop::None {
+                self.pop = Pop::Downloads;
+                self.pop_anchor = dl_b;
+            }
+        }
         if let Some(split_b) = split_b
             && glyphs::button(
                 ui,
@@ -1706,6 +1782,8 @@ impl Shell {
             } else {
                 self.collapsed_groups.insert(group.to_string());
             }
+            // gruppi compressi: fanno parte della sessione salvata
+            out.actions.push(Action::SaveSession);
         }
         if resp.secondary_clicked() {
             self.group_edit = group.to_string();
@@ -1758,6 +1836,8 @@ impl Shell {
             } else {
                 self.collapsed_groups.insert(group.to_string());
             }
+            // gruppi compressi: fanno parte della sessione salvata
+            out.actions.push(Action::SaveSession);
             ui.close();
         }
         ui.add_space(2.0);

@@ -63,7 +63,7 @@ impl BrowserApp {
             .chain(self.bg.notify_hosts.iter().cloned())
     }
 
-    fn window_hidden(&self) -> bool {
+    pub(super) fn window_hidden(&self) -> bool {
         self.bg.in_tray || self.was_minimized
     }
 
@@ -187,7 +187,7 @@ impl BrowserApp {
         }
     }
 
-    fn show_window(&mut self, ctx: &egui::Context) {
+    pub(super) fn show_window(&mut self, ctx: &egui::Context) {
         if self.bg.in_tray {
             self.bg.in_tray = false;
             self.bg.boot_passes = 0;

@@ -1106,6 +1106,48 @@ impl Engine {
         });
     }
 
+    /// Avanzamento dei download in corso: (percorso, URL, byte ricevuti, byte totali se noti).
+    pub fn download_progress(&self) -> Vec<(PathBuf, String, u64, Option<u64>)> {
+        use webview2_com::take_pwstr;
+        use windows::core::PWSTR;
+        self.download_ops
+            .borrow()
+            .iter()
+            .map(|(key, op)| {
+                let (mut got, mut total) = (0i64, 0i64);
+                let (mut u, mut p) = (PWSTR::null(), PWSTR::null());
+                // SAFETY: interfaccia COM valida tenuta dalla mappa; le PWSTR sono liberate da
+                // `take_pwstr`.
+                let (url, path) = unsafe {
+                    let _ = op.BytesReceived(&mut got);
+                    let _ = op.TotalBytesToReceive(&mut total);
+                    let url = if op.Uri(&mut u).is_ok() {
+                        take_pwstr(u)
+                    } else {
+                        String::new()
+                    };
+                    let path = if op.ResultFilePath(&mut p).is_ok() {
+                        take_pwstr(p)
+                    } else {
+                        String::new()
+                    };
+                    (url, path)
+                };
+                let path = if path.is_empty() {
+                    key.clone()
+                } else {
+                    PathBuf::from(path)
+                };
+                (
+                    path,
+                    url,
+                    got.max(0) as u64,
+                    (total > 0).then_some(total as u64),
+                )
+            })
+            .collect()
+    }
+
     /// Download in attesa di conferma (diagnostica/selftest).
     pub fn pending_downloads(&self) -> usize {
         self.download_requests.borrow().len()

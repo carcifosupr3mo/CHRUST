@@ -47,6 +47,7 @@ pub struct SettingsView {
 /// (id, etichetta, combinazione predefinita).
 pub const SHORTCUTS: &[(&str, &str, &str)] = &[
     ("new_tab", "Nuova scheda", "Ctrl+T"),
+    ("new_window", "Nuova finestra", "Ctrl+N"),
     ("close_tab", "Chiudi scheda", "Ctrl+W"),
     ("reopen_tab", "Riapri scheda chiusa", "Ctrl+Maiusc+T"),
     ("reload", "Ricarica", "Ctrl+R"),
