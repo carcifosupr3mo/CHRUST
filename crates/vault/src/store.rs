@@ -274,7 +274,43 @@ impl Vault {
         Ok(k)
     }
 
+    /// Unisce quello che un'altra finestra di Chrust ha salvato nel frattempo (stessa regola
+    /// della sincronizzazione: vince la modifica piu' recente, cancellazioni comprese).
+    /// Se l'archivio su disco ha un'altra password principale non lo sovrascrive.
+    fn merge_from_disk(&mut self) -> Result<()> {
+        let Ok(blob) = std::fs::read(&self.path) else {
+            return Ok(());
+        };
+        match container::open_with_key(&self.key, &blob) {
+            Ok((_, pt)) => {
+                if let Ok(data) = serde_json::from_slice::<VaultData>(&pt) {
+                    for r in data.entries {
+                        match self.entries.iter_mut().find(|e| e.id == r.id) {
+                            Some(l) if l.updated_at >= r.updated_at => {}
+                            Some(l) => *l = r,
+                            None => self.entries.push(r),
+                        }
+                    }
+                }
+                Ok(())
+            }
+            Err(_) => match Header::decode(&blob) {
+                Ok((h, _)) if h.salt != self.header.salt => Err(VaultError::Corrupt(
+                    "la password principale e' stata cambiata in un'altra finestra: blocca e sblocca di nuovo l'archivio".into(),
+                )),
+                // file danneggiato: la copia corrente lo sostituisce
+                _ => Ok(()),
+            },
+        }
+    }
+
     fn save(&mut self) -> Result<()> {
+        self.merge_from_disk()?;
+        self.write()
+    }
+
+    /// Scrive l'archivio cosi' com'e' in memoria (senza unire il file su disco).
+    fn write(&mut self) -> Result<()> {
         let data = VaultData {
             entries: self.entries.clone(),
         };
@@ -292,10 +328,11 @@ impl Vault {
 
     /// Changes the master password (new salt, same KDF parameters).
     pub fn change_master(&mut self, new_master: &str) -> Result<()> {
+        self.merge_from_disk()?;
         let header = Header::new(self.header.params)?;
         self.key = container::derive_key(new_master.as_bytes(), &header.salt, header.params)?;
         self.header = header;
-        self.save()
+        self.write()
     }
 
     pub fn kdf_params(&self) -> KdfParams {
@@ -502,6 +539,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d.join("vault.bin")
+    }
+
+    #[test]
+    fn two_windows_keep_each_others_passwords() {
+        let p = tmp("two");
+        let mut a = Vault::create(&p, "m", KdfParams::for_tests()).unwrap();
+        let mut b = Vault::unlock(&p, "m").unwrap();
+        let ida = a.add("A", "https://a.test/", "ua", "pa", "").unwrap();
+        let idb = b.add("B", "https://b.test/", "ub", "pb", "").unwrap();
+        // la finestra A cancella la sua voce: la cancellazione non viene annullata da B
+        a.remove(&ida).unwrap();
+        b.add("C", "https://c.test/", "uc", "pc", "").unwrap();
+        let v = Vault::unlock(&p, "m").unwrap();
+        let names: Vec<&str> = v.entries().iter().map(|e| e.name.as_str()).collect();
+        assert!(names.contains(&"B") && names.contains(&"C"), "{names:?}");
+        assert!(!names.contains(&"A"), "{names:?}");
+        assert!(v.entries().iter().any(|e| e.id == idb));
+        // password principale cambiata in A: B non sovrascrive l'archivio
+        a.change_master("nuova").unwrap();
+        assert!(b.add("D", "https://d.test/", "ud", "pd", "").is_err());
+        assert!(Vault::unlock(&p, "nuova").is_ok());
     }
 
     #[test]

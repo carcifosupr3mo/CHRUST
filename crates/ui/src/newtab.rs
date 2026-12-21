@@ -392,12 +392,9 @@ impl HomeState {
         let ctx = ui.ctx().clone();
 
         // ---- misure --------------------------------------------------------------
-        let col_w = (rect.width() - 48.0).clamp(280.0, 820.0);
-        let search_w = col_w.min(640.0);
+        let (col_w, search_w, cols, tile_w) = home_columns(rect.width());
         let clock_h = if st.home_show_clock { 104.0 } else { 0.0 };
         let sites = self.visible_sites(&st.home_sites);
-        let cols = (((col_w + GAP) / (120.0 + GAP)).floor() as usize).clamp(4, 6);
-        let tile_w = ((col_w - GAP * (cols as f32 - 1.0)) / cols as f32).min(132.0);
         let n_tiles = if st.home_show_sites {
             sites.len() + 1
         } else {
@@ -424,7 +421,7 @@ impl HomeState {
                 pos2(cx, y + 34.0),
                 Align2::CENTER_CENTER,
                 time,
-                FontId::proportional(60.0),
+                FontId::proportional(60.0 * (rect.width() / 360.0).clamp(0.6, 1.0)),
                 look.fg,
             );
             painter.text(
@@ -1169,6 +1166,16 @@ impl HomeState {
         if commit && let Some(v) = self.dim_edit.take() {
             actions.push(set("home_dim", v.to_string()));
         }
+        if let Some(v) = widgets::toggle_row(
+            ui,
+            c,
+            "theme_from_wallpaper",
+            "Colori del browser dalla foto",
+            Some("Barre, menu e pulsanti prendono i colori dello sfondo"),
+            st.theme_from_wallpaper,
+        ) {
+            actions.push(set("theme_from_wallpaper", v.to_string()));
+        }
         ui.add_space(8.0);
         widgets::section_label(ui, c, "WIDGET");
         for (key, label, cur) in [
@@ -1236,5 +1243,35 @@ mod tests {
         let v = st.visible_sites(&sites);
         assert_eq!(v[0].0, 2);
         assert_eq!(v[1].0, 0);
+    }
+}
+
+/// Misure della Home per una larghezza: (colonna, barra di ricerca, colonne, riquadro sito).
+/// Tutto resta dentro il riquadro, anche stretto (vista divisa a piu' riquadri).
+fn home_columns(width: f32) -> (f32, f32, usize, f32) {
+    let col_w = (width - 24.0).clamp(64.0, 820.0);
+    let search_w = col_w.min(640.0);
+    // due colonne finche' i riquadri dei siti restano larghi almeno 64 px, poi una
+    let min_cols = if col_w >= 2.0 * 64.0 + GAP { 2 } else { 1 };
+    let cols = (((col_w + GAP) / (120.0 + GAP)).floor() as usize).clamp(min_cols, 6);
+    let tile_w = ((col_w - GAP * (cols as f32 - 1.0)) / cols as f32).min(132.0);
+    (col_w, search_w, cols, tile_w)
+}
+
+#[cfg(test)]
+mod narrow_tests {
+    use super::*;
+
+    #[test]
+    fn home_fits_narrow_panes() {
+        for w in [
+            100.0_f32, 140.0, 182.0, 220.0, 262.0, 330.0, 480.0, 800.0, 1400.0,
+        ] {
+            let (_, search_w, cols, tile_w) = home_columns(w);
+            let grid = cols as f32 * tile_w + (cols as f32 - 1.0) * GAP;
+            assert!(search_w <= w - 24.0 + 0.5, "ricerca {search_w} in {w}");
+            assert!(grid <= w - 24.0 + 0.5, "siti {grid} in {w}");
+            assert!(tile_w >= 64.0, "riquadri troppo piccoli a {w}: {tile_w}");
+        }
     }
 }

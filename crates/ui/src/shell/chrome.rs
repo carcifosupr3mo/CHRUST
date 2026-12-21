@@ -1,7 +1,7 @@
 //! Striscia workspace, barra di navigazione unificata, sidebar a gruppi e cornici dei pannelli.
 
 use super::popups::{Pop, menu_row};
-use super::{Shell, ShellOutput, host_letter, split_rects};
+use super::{Shell, ShellOutput, host_letter, pane_rects, split_span};
 use crate::actions::Action;
 use crate::glyphs::{self, Glyph};
 use crate::model::{Model, NativePage, SplitDir, TabId, TabLayout, TabModel, TabState};
@@ -29,6 +29,21 @@ pub(super) fn ws_strip_fill(c: &Colors) -> Color32 {
 }
 
 /// Sfondo della toolbar e della scheda attiva in stile Chrome.
+/// Colore del testo di un gruppo leggibile sul tema: piu' chiaro sullo scuro, piu' scuro sul
+/// chiaro.
+pub(super) fn group_fg(rgb: [u8; 3], dark: bool) -> Color32 {
+    let mix = |v: u8, to: f32, k: f32| (f32::from(v) + (to - f32::from(v)) * k).round() as u8;
+    let (to, k) = if dark { (255.0, 0.45) } else { (0.0, 0.55) };
+    Color32::from_rgb(mix(rgb[0], to, k), mix(rgb[1], to, k), mix(rgb[2], to, k))
+}
+
+fn group_chip_width(ui: &egui::Ui, group: &str, font: &FontId) -> f32 {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(group.to_uppercase(), font.clone(), Color32::WHITE);
+    (galley.size().x + 18.0).clamp(28.0, 140.0)
+}
+
 pub(super) fn chrome_fill(c: &Colors) -> Color32 {
     c.surface
 }
@@ -375,11 +390,42 @@ impl Shell {
         // 3. Schede stile Chrome integrate direttamente nella top bar (quando Horizontal)
         if horizontal {
             self.tab_rects.clear();
-            let ids: Vec<TabId> = model.tabs.iter().map(|t| t.id).collect();
+            // gruppi compressi: resta visibile solo la chip (e la scheda attiva, se e' li')
+            let ids: Vec<TabId> = model
+                .tabs
+                .iter()
+                .filter(|t| {
+                    t.group.is_empty()
+                        || t.id == model.active
+                        || !self.collapsed_groups.contains(&t.group)
+                })
+                .map(|t| t.id)
+                .collect();
+            let chip_font = FontId::proportional(11.5);
+            let groups: Vec<String> = model
+                .group_names()
+                .into_iter()
+                .filter(|g| !g.is_empty())
+                .collect();
+            let chips_total: f32 = groups
+                .iter()
+                .map(|g| group_chip_width(ui, g, &chip_font) + 4.0)
+                .sum();
             let n = ids.len().max(1) as f32;
             let max_tabs_right = (win_left - 84.0).max(x + 72.0);
-            let avail = (max_tabs_right - x).max(72.0);
+            let avail = (max_tabs_right - x - chips_total).max(72.0);
             let w = ((avail - (n - 1.0).max(0.0) * 2.0) / n).clamp(64.0, 215.0);
+            let mut prev_group = String::new();
+            for g in &groups {
+                // chip per i gruppi interamente compressi (nessuna scheda visibile)
+                if !model
+                    .tabs
+                    .iter()
+                    .any(|t| &t.group == g && ids.contains(&t.id))
+                {
+                    x = self.group_chip(ui, g, x, rect, &chip_font, model, c, out);
+                }
+            }
             for (idx, id) in ids.iter().copied().enumerate() {
                 let Some(t) = model.tab(id).cloned() else {
                     continue;
@@ -387,9 +433,24 @@ impl Shell {
                 if x + 48.0 > max_tabs_right {
                     break;
                 }
+                if !t.group.is_empty() && t.group != prev_group {
+                    x = self.group_chip(ui, &t.group, x, rect, &chip_font, model, c, out);
+                }
+                prev_group = t.group.clone();
                 let tw = w.min(max_tabs_right - x);
                 let r = Rect::from_min_max(pos2(x, rect.top() + 6.0), pos2(x + tw, rect.bottom()));
                 self.tab_row(ui, r, &t, idx, true, model, c, out);
+                if !t.group.is_empty() {
+                    // linea colorata sotto le schede del gruppo, come in Chrome
+                    let col = group_fg(model.group_color(&t.group), c.dark);
+                    ui.painter().line_segment(
+                        [
+                            pos2(r.left() + 2.0, r.bottom() - 1.5),
+                            pos2(r.right() + 2.0, r.bottom() - 1.5),
+                        ],
+                        Stroke::new(2.5, col),
+                    );
+                }
                 self.tab_rects.push((id, r));
                 let next_active = ids.get(idx + 1).is_some_and(|&nx| nx == model.active);
                 if id != model.active && !next_active && idx + 1 < ids.len() {
@@ -423,6 +484,7 @@ impl Shell {
         // 4. Spazio libero trascinabile della barra superiore (drag finestra + doppio clic ingrandisci)
         if x < win_left {
             let drag_rect = Rect::from_min_max(pos2(x, rect.top()), pos2(win_left, rect.bottom()));
+            out.caption.push(drag_rect);
             let dresp = ui.interact(
                 drag_rect,
                 ui.scope_id().with("titlebar_drag"),
@@ -435,6 +497,73 @@ impl Shell {
             }
             self.toolbar_context_menu(&dresp, model, c, out);
         }
+    }
+
+    /// Chip del gruppo nella barra in alto: clic comprime/espande, tasto destro apre il menu.
+    /// Restituisce la x dopo la chip.
+    #[allow(clippy::too_many_arguments)]
+    fn group_chip(
+        &mut self,
+        ui: &mut egui::Ui,
+        group: &str,
+        x: f32,
+        bar: Rect,
+        font: &FontId,
+        model: &mut Model,
+        c: &Colors,
+        out: &mut ShellOutput,
+    ) -> f32 {
+        let label = group.to_uppercase();
+        let w = group_chip_width(ui, group, font);
+        let cy = bar.top() + 6.0 + (bar.height() - 6.0) / 2.0;
+        let r = Rect::from_min_size(pos2(x + 2.0, cy - 11.0), Vec2::new(w, 22.0));
+        let resp = ui.interact(r, ui.scope_id().with(("group_chip", group)), Sense::click());
+        let collapsed = self.collapsed_groups.contains(group);
+        let base = model.group_color(group);
+        let fg = group_fg(base, c.dark);
+        let bg = Color32::from_rgb(base[0], base[1], base[2]).gamma_multiply(if c.dark {
+            0.30
+        } else {
+            0.16
+        });
+        ui.painter().rect_filled(r, CornerRadius::same(6), bg);
+        if resp.hovered() || collapsed {
+            ui.painter().rect_stroke(
+                r,
+                CornerRadius::same(6),
+                Stroke::new(1.2, fg),
+                StrokeKind::Inside,
+            );
+        }
+        let shown = super::popups::ellipsize(ui.painter(), &label, font, w - 14.0);
+        ui.painter()
+            .text(r.center(), Align2::CENTER_CENTER, shown, font.clone(), fg);
+        let n = model.tabs.iter().filter(|t| t.group == group).count();
+        let tip = format!(
+            "Gruppo {group} ({n} schede)\nClic: {} · Tasto destro: opzioni",
+            if collapsed { "espandi" } else { "comprimi" }
+        );
+        let resp = resp.on_hover_text(tip);
+        resp.widget_info(|| {
+            egui::WidgetInfo::selected(
+                egui::Role::Button,
+                true,
+                !collapsed,
+                format!("Gruppo {group}"),
+            )
+        });
+        if resp.clicked() {
+            if collapsed {
+                self.collapsed_groups.remove(group);
+            } else {
+                self.collapsed_groups.insert(group.to_string());
+            }
+        }
+        if resp.secondary_clicked() {
+            self.group_edit = group.to_string();
+        }
+        resp.context_menu(|ui| self.group_menu(ui, group, collapsed, model, c, out));
+        r.right() + 4.0
     }
 
     pub(super) fn toggle_pop(&mut self, pop: Pop, anchor: Rect) {
@@ -1559,12 +1688,17 @@ impl Shell {
                 Glyph::ChevronDown
             },
         );
+        let label_col = if group.is_empty() {
+            c.text_dim
+        } else {
+            group_fg(model.group_color(group), c.dark)
+        };
         ui.painter().text(
             pos2(r.left() + 28.0, r.center().y),
             Align2::LEFT_CENTER,
             label.to_uppercase(),
             FontId::proportional(11.5),
-            c.text_dim,
+            label_col,
         );
         if resp.clicked() {
             if collapsed {
@@ -1576,84 +1710,126 @@ impl Shell {
         if resp.secondary_clicked() {
             self.group_edit = group.to_string();
         }
-        resp.context_menu(|ui| {
-            ui.set_min_width(210.0);
-            if menu_row(
-                ui,
-                Some(Glyph::Plus),
-                "Nuova scheda nel gruppo",
-                "",
-                false,
-                c,
-            ) {
-                let max_id = model.tabs.iter().map(|t| t.id).max().unwrap_or(0);
-                self.new_tab_group = Some((group.to_string(), max_id));
-                out.actions.push(Action::NewTab);
-                ui.close();
+        resp.context_menu(|ui| self.group_menu(ui, group, collapsed, model, c, out));
+    }
+
+    /// Menu di un gruppo (intestazione nella barra laterale o chip nella barra in alto).
+    fn group_menu(
+        &mut self,
+        ui: &mut egui::Ui,
+        group: &str,
+        collapsed: bool,
+        model: &mut Model,
+        c: &Colors,
+        out: &mut ShellOutput,
+    ) {
+        ui.set_min_width(210.0);
+        if menu_row(
+            ui,
+            Some(Glyph::Plus),
+            "Nuova scheda nel gruppo",
+            "",
+            false,
+            c,
+        ) {
+            let max_id = model.tabs.iter().map(|t| t.id).max().unwrap_or(0);
+            self.new_tab_group = Some((group.to_string(), max_id));
+            out.actions.push(Action::NewTab);
+            ui.close();
+        }
+        if menu_row(
+            ui,
+            Some(if collapsed {
+                Glyph::ChevronDown
+            } else {
+                Glyph::ChevronRight
+            }),
+            if collapsed {
+                "Espandi gruppo"
+            } else {
+                "Comprimi gruppo"
+            },
+            "",
+            false,
+            c,
+        ) {
+            if collapsed {
+                self.collapsed_groups.remove(group);
+            } else {
+                self.collapsed_groups.insert(group.to_string());
             }
-            if menu_row(
-                ui,
-                Some(if collapsed {
-                    Glyph::ChevronDown
-                } else {
-                    Glyph::ChevronRight
-                }),
-                if collapsed {
-                    "Espandi gruppo"
-                } else {
-                    "Comprimi gruppo"
-                },
-                "",
-                false,
-                c,
-            ) {
-                if collapsed {
-                    self.collapsed_groups.remove(group);
-                } else {
-                    self.collapsed_groups.insert(group.to_string());
+            ui.close();
+        }
+        ui.add_space(2.0);
+        ui.label(
+            egui::RichText::new("Rinomina gruppo")
+                .size(11.0)
+                .color(c.text_dim),
+        );
+        let te = ui.add(
+            egui::TextEdit::singleline(&mut self.group_edit)
+                .id_salt("group_rename")
+                .desired_width(190.0),
+        );
+        if te.lost_focus()
+            && ui.input(|i| i.key_pressed(Key::Enter))
+            && !self.group_edit.trim().is_empty()
+        {
+            model.rename_group(group, &self.group_edit.clone());
+            if collapsed {
+                self.collapsed_groups.remove(group);
+            }
+            ui.close();
+        }
+        if !group.is_empty() {
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new("Colore").size(11.0).color(c.text_dim));
+            let current = model.group_color_index(group);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                for (i, (name, rgb)) in crate::model::GROUP_COLORS.iter().enumerate() {
+                    let (r, resp) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
+                    let col = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+                    ui.painter().circle_filled(r.center(), 7.0, col);
+                    if i == current {
+                        ui.painter()
+                            .circle_stroke(r.center(), 8.5, Stroke::new(1.5, c.text));
+                    }
+                    let resp = resp.on_hover_text(*name);
+                    resp.widget_info(|| {
+                        egui::WidgetInfo::selected(
+                            egui::Role::RadioButton,
+                            true,
+                            i == current,
+                            *name,
+                        )
+                    });
+                    if resp.clicked() {
+                        model.group_colors.insert(group.to_string(), i as u8);
+                        out.actions.push(Action::SaveSession);
+                    }
                 }
-                ui.close();
-            }
+            });
             ui.add_space(2.0);
-            ui.label(
-                egui::RichText::new("Rinomina gruppo")
-                    .size(11.0)
-                    .color(c.text_dim),
-            );
-            let te = ui.add(
-                egui::TextEdit::singleline(&mut self.group_edit)
-                    .id_salt("group_rename")
-                    .desired_width(190.0),
-            );
-            if te.lost_focus()
-                && ui.input(|i| i.key_pressed(Key::Enter))
-                && !self.group_edit.trim().is_empty()
-            {
-                model.rename_group(group, &self.group_edit.clone());
-                if collapsed {
-                    self.collapsed_groups.remove(group);
-                }
-                ui.close();
+        }
+        ui.separator();
+        if menu_row(ui, Some(Glyph::Folder), "Separa il gruppo", "", false, c) {
+            model.rename_group(group, "");
+            ui.close();
+        }
+        if menu_row(
+            ui,
+            Some(Glyph::Trash),
+            "Chiudi tutte le schede del gruppo",
+            "",
+            true,
+            c,
+        ) {
+            for t in model.tabs.iter().filter(|t| t.group == group) {
+                out.actions.push(Action::CloseTab(t.id));
             }
-            ui.separator();
-            if menu_row(ui, Some(Glyph::Folder), "Separa il gruppo", "", false, c) {
-                model.rename_group(group, "");
-                ui.close();
-            }
-            if menu_row(
-                ui,
-                Some(Glyph::Trash),
-                "Chiudi tutte le schede del gruppo",
-                "",
-                true,
-                c,
-            ) {
-                for t in model.tabs.iter().filter(|t| t.group == group) {
-                    out.actions.push(Action::CloseTab(t.id));
-                }
-                ui.close();
-            }
-        });
+            ui.close();
+        }
     }
 
     /// Riga scheda: pillola piena se attiva, badge dominio, titolo, indicatori a destra.
@@ -1829,11 +2005,27 @@ impl Shell {
         });
         self.tab_context_menu(&resp, t, model, c, out);
 
-        // trascinamento: riordino e cambio gruppo
+        // trascinamento: riordino e cambio gruppo; fuori dalla finestra = nuova finestra
         if resp.drag_started() {
             self.drag_from = Some(idx);
         }
+        if resp.dragged()
+            && let Some(p) = ui.ctx().input(|i| i.pointer.latest_pos())
+        {
+            self.drag_last = Some(p);
+        }
+        let screen = ui.ctx().content_rect();
         if resp.drag_stopped()
+            && self.drag_from.is_some()
+            && model.tabs.len() > 1
+            && self
+                .drag_last
+                .take()
+                .is_some_and(|p| !screen.shrink(2.0).contains(p))
+        {
+            self.drag_from = None;
+            out.actions.push(Action::DetachTab(t.id));
+        } else if resp.drag_stopped()
             && let (Some(from), Some(pt)) = (self.drag_from.take(), ui.ctx().pointer_interact_pos())
         {
             let target = self.tab_rects.iter().position(|(_, r)| {
@@ -1882,6 +2074,19 @@ impl Shell {
             }
             if menu_row(ui, Some(Glyph::Copy), "Duplica scheda", "", false, c) {
                 out.actions.push(Action::DuplicateTab(id));
+                ui.close();
+            }
+            if model.tabs.len() > 1
+                && menu_row(
+                    ui,
+                    Some(Glyph::Window),
+                    "Sposta in una nuova finestra",
+                    "",
+                    false,
+                    c,
+                )
+            {
+                out.actions.push(Action::DetachTab(id));
                 ui.close();
             }
             if !t.is_native() && menu_row(ui, Some(Glyph::Copy), "Copia indirizzo", "", false, c) {
@@ -2011,41 +2216,53 @@ impl Shell {
         } else {
             content.shrink(PANE_PAD)
         };
-        // (tab, card, corpo = rettangolo della WebView)
-        let mut cards: Vec<(TabId, Rect, bool)> = Vec::new();
-        match model.split {
+        // (tab, card, indice del riquadro)
+        let mut cards: Vec<(TabId, Rect, usize)> = Vec::new();
+        model.normalize_split();
+        match model.split.clone() {
             Some(s) => {
-                let (a, b, gap) = split_rects(area, s.dir, s.ratio);
-                let id = ui.scope_id().with("split_divider");
-                let resp = ui.interact(gap.expand(2.0), id, Sense::drag());
-                if resp.hovered() || resp.dragged() {
-                    ui.painter()
-                        .rect_filled(gap.shrink(1.5), CornerRadius::same(2), c.accent);
+                let (panes, gaps) = pane_rects(area, s.dir, &s.sizes);
+                let span = split_span(area, s.dir, s.panes());
+                for (i, gap) in gaps.iter().enumerate() {
+                    let id = ui.scope_id().with(("split_divider", i));
+                    let resp = ui
+                        .interact(gap.expand(2.0), id, Sense::drag())
+                        .on_hover_cursor(if s.dir == SplitDir::Vertical {
+                            egui::CursorIcon::ResizeHorizontal
+                        } else {
+                            egui::CursorIcon::ResizeVertical
+                        });
+                    if resp.hovered() || resp.dragged() {
+                        ui.painter()
+                            .rect_filled(gap.shrink(1.5), CornerRadius::same(2), c.accent);
+                    }
+                    if resp.dragged()
+                        && let Some(sp) = model.split.as_mut()
+                    {
+                        let d = resp.drag_delta();
+                        let dv = if s.dir == SplitDir::Vertical {
+                            d.x
+                        } else {
+                            d.y
+                        };
+                        sp.resize(i, dv / span);
+                    }
                 }
-                if resp.dragged()
-                    && let Some(sp) = model.split.as_mut()
-                {
-                    let d = resp.drag_delta();
-                    let (total, dv) = if s.dir == SplitDir::Vertical {
-                        (area.width(), d.x)
-                    } else {
-                        (area.height(), d.y)
-                    };
-                    sp.ratio = (sp.ratio + dv / total.max(1.0)).clamp(0.2, 0.8);
+                cards.push((active.id, panes[0], 0));
+                for (k, id) in s.others.iter().enumerate() {
+                    cards.push((*id, panes[k + 1], k + 1));
                 }
-                cards.push((active.id, a, false));
-                cards.push((s.other, b, true));
             }
-            None => cards.push((active.id, area, false)),
+            None => cards.push((active.id, area, 0)),
         }
         let split_on = model.split.is_some();
         let mut rects: Vec<(TabId, Rect)> = Vec::new();
-        for (id, card, second) in cards {
+        for (id, card, pane) in cards {
             let Some(t) = model.tab(id).cloned() else {
                 continue;
             };
-            let focused = split_on && model.split.is_some_and(|s| s.focus_second == second);
-            let body = self.pane_frame(ui, card, &t, second, split_on, focused, model, c, out);
+            let focused = split_on && model.split.as_ref().is_some_and(|s| s.focus == pane);
+            let body = self.pane_frame(ui, card, &t, pane, split_on, focused, model, c, out);
             rects.push((id, body));
             if t.crashed {
                 super::crash_page(ui, body, &t, c, out);
@@ -2122,7 +2339,7 @@ impl Shell {
         ui: &mut egui::Ui,
         card: Rect,
         t: &TabModel,
-        second: bool,
+        pane: usize,
         split_on: bool,
         focused: bool,
         model: &mut Model,
@@ -2148,21 +2365,35 @@ impl Shell {
         // clic sull'header: porta il focus a questo riquadro
         let hresp = ui.interact(
             header,
-            ui.scope_id().with(("pane_head", second)),
+            ui.scope_id().with(("pane_head", pane)),
             Sense::click(),
         );
         if hresp.clicked()
             && let Some(sp) = model.split.as_mut()
         {
-            sp.focus_second = second;
+            sp.focus = pane;
         }
 
         // linguetta della scheda attiva con × e pulsante +
         let galley =
             ui.painter()
                 .layout_no_wrap(t.display_title(), FontId::proportional(12.0), c.text);
-        let chip_w =
-            (galley.size().x + 28.0 + 24.0).clamp(96.0, (header.width() - 118.0).max(96.0));
+        // riquadri stretti: meno pulsanti e linguetta piu' corta, mai sovrapposti
+        let compact = split_on && header.width() < 240.0;
+        let last_pane = split_on && model.split.as_ref().is_some_and(|s| s.panes() == pane + 1);
+        let right_count = if !split_on {
+            1.0
+        } else if compact {
+            1.0 + f32::from(u8::from(pane == 0)) + f32::from(u8::from(last_pane))
+        } else {
+            2.0 + f32::from(u8::from(last_pane))
+        };
+        let avail = header.width() - 8.0 - (26.0 * right_count + 6.0) - 4.0;
+        let show_plus = avail >= 96.0 + 28.0;
+        let chip_w = (galley.size().x + 28.0 + 24.0)
+            .min(avail - if show_plus { 28.0 } else { 0.0 })
+            .max(28.0);
+        let chip_x = chip_w >= 70.0;
         let chip = Rect::from_min_size(
             pos2(header.left() + 8.0, header.center().y - 12.0),
             Vec2::new(chip_w, 24.0),
@@ -2181,7 +2412,10 @@ impl Shell {
         favicon(p, fav, t, c, 1.0);
         let tr = Rect::from_min_max(
             pos2(chip.left() + 27.0, chip.top()),
-            pos2(chip.right() - 22.0, chip.bottom()),
+            pos2(
+                chip.right() - if chip_x { 22.0 } else { 4.0 },
+                chip.bottom(),
+            ),
         );
         p.with_clip_rect(tr).galley(
             pos2(tr.left(), chip.center().y - galley.size().y / 2.0),
@@ -2192,32 +2426,36 @@ impl Shell {
             pos2(chip.right() - 12.0, chip.center().y),
             Vec2::splat(16.0),
         );
-        if glyphs::button(
-            ui,
-            x_r,
-            if second { "pane_x2" } else { "pane_x1" },
-            Glyph::Close,
-            c.text_dim,
-            c.surface_hover,
-            None,
-            "Chiudi scheda",
-        ) {
+        if chip_x
+            && glyphs::button(
+                ui,
+                x_r,
+                &format!("pane_x{pane}"),
+                Glyph::Close,
+                c.text_dim,
+                c.surface_hover,
+                None,
+                "Chiudi scheda",
+            )
+        {
             out.actions.push(Action::CloseTab(t.id));
         }
         let plus = Rect::from_center_size(
             pos2(chip.right() + 14.0, chip.center().y),
             Vec2::splat(22.0),
         );
-        if glyphs::button(
-            ui,
-            plus,
-            if second { "pane_p2" } else { "pane_p1" },
-            Glyph::Plus,
-            c.text_dim,
-            c.surface_hover,
-            None,
-            "Nuova scheda",
-        ) {
+        if show_plus
+            && glyphs::button(
+                ui,
+                plus,
+                &format!("pane_p{pane}"),
+                Glyph::Plus,
+                c.text_dim,
+                c.surface_hover,
+                None,
+                "Nuova scheda",
+            )
+        {
             out.actions.push(Action::NewTab);
         }
 
@@ -2233,32 +2471,32 @@ impl Shell {
             if glyphs::button(
                 ui,
                 r1,
-                if second { "pane_c2" } else { "pane_c1" },
+                &format!("pane_c{pane}"),
                 Glyph::Close,
                 c.text_dim,
                 c.surface_hover,
                 None,
                 "Chiudi questo riquadro",
             ) {
-                if second {
-                    out.actions.push(Action::ToggleSplit);
-                } else {
-                    out.actions.push(Action::SwapSplit);
-                    out.actions.push(Action::ToggleSplit);
-                }
+                out.actions.push(Action::ClosePane(pane));
             }
             let r2 = rb(1.0);
-            if second {
+            if compact && pane > 0 {
+                // nei riquadri stretti lo scambio resta nel menu Disposizione del primo
+            } else if pane > 0 {
                 if glyphs::button(
                     ui,
                     r2,
-                    "pane_swap",
+                    &format!("pane_swap{pane}"),
                     Glyph::Swap,
                     c.text_dim,
                     c.surface_hover,
                     None,
-                    "Scambia i riquadri",
+                    "Sposta al primo posto",
                 ) {
+                    if let Some(sp) = model.split.as_mut() {
+                        sp.focus = pane;
+                    }
                     out.actions.push(Action::SwapSplit);
                 }
             } else if glyphs::button(
@@ -2285,6 +2523,21 @@ impl Shell {
         ) {
             out.actions.push(Action::ToggleSplit);
         }
+        // l'ultimo riquadro offre di aggiungerne un altro
+        if last_pane
+            && glyphs::button(
+                ui,
+                rb(if compact && pane > 0 { 1.0 } else { 2.0 }),
+                "pane_add",
+                Glyph::Columns,
+                c.text_dim,
+                c.surface_hover,
+                None,
+                "Aggiungi un riquadro",
+            )
+        {
+            out.actions.push(Action::AddSplitPane);
+        }
 
         // bordo sottile 1 px uniforme sui riquadri (senza riquadro blu acceso attorno alla pagina)
         let _ = focused;
@@ -2294,5 +2547,35 @@ impl Shell {
             pos2(card.left() + 1.0, header.bottom() + 1.0),
             pos2(card.right() - 1.0, card.bottom() - 1.0),
         )
+    }
+}
+
+#[cfg(test)]
+mod group_tests {
+    use super::group_fg;
+    use crate::model::GROUP_COLORS;
+    use crate::theme::contrast;
+    use egui::Color32;
+
+    /// Etichette dei gruppi leggibili (WCAG AA 4,5:1) sulla chip, in chiaro e in scuro.
+    #[test]
+    fn group_labels_meet_wcag_aa() {
+        for dark in [true, false] {
+            let bar: [u8; 3] = if dark {
+                [0x0D, 0x10, 0x17]
+            } else {
+                [0xDE, 0xE4, 0xF0]
+            };
+            let a = if dark { 0.30 } else { 0.16 };
+            for (name, rgb) in GROUP_COLORS {
+                let chip = Color32::from_rgb(
+                    (f32::from(bar[0]) * (1.0 - a) + f32::from(rgb[0]) * a) as u8,
+                    (f32::from(bar[1]) * (1.0 - a) + f32::from(rgb[1]) * a) as u8,
+                    (f32::from(bar[2]) * (1.0 - a) + f32::from(rgb[2]) * a) as u8,
+                );
+                let ratio = contrast(group_fg(rgb, dark), chip);
+                assert!(ratio >= 4.5, "{name} dark={dark}: {ratio:.2}");
+            }
+        }
     }
 }

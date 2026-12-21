@@ -92,6 +92,7 @@ fn serve(mut s: TcpStream, dir: &Path) {
                 Some("css") => "text/css",
                 Some("csv") => "text/csv",
                 Some("wav") => "audio/wav",
+                Some("png") => "image/png",
                 Some("json") => "application/json",
                 _ => "application/octet-stream",
             };

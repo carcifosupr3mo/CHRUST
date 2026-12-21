@@ -38,7 +38,7 @@ pub(super) struct BgState {
 impl BrowserApp {
     /// Crea l'icona nella tray (non in selftest) e sincronizza l'avvio automatico.
     pub(super) fn init_background(&mut self) {
-        if self.test.is_some() {
+        if self.test.is_some() || crate::is_secondary_window() {
             return;
         }
         let wake = self.ctx.clone();

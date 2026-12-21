@@ -18,6 +18,8 @@ pub(super) struct ExtState {
     pub filters_busy: bool,
     pub filters_status: Option<FilterMsg>,
     wallpaper_failed: Option<String>,
+    /// Palette ricavata dalla foto della Home caricata.
+    pub wallpaper_palette: Option<ui::theme::Palette>,
 }
 
 impl ExtState {
@@ -32,6 +34,7 @@ impl ExtState {
             filters_busy: false,
             filters_status: None,
             wallpaper_failed: None,
+            wallpaper_palette: None,
         }
     }
 }
@@ -172,6 +175,39 @@ impl BrowserApp {
     }
 
     /// Carica `wallpapers\<file>` come texture (max 2560 px) e la passa alla Home.
+    /// Palette calcolata di una foto (accanto alla foto, una per file).
+    fn wallpaper_theme_cache(&self, file: &str) -> std::path::PathBuf {
+        self.paths.wallpapers().join(format!("{file}.theme.toml"))
+    }
+
+    /// All'avvio: palette della foto attuale dalla cache (se corrisponde allo sfondo scelto).
+    pub(super) fn load_cached_wallpaper_theme(&mut self) {
+        let Some(file) = self.feat.settings.home_bg.strip_prefix("file:") else {
+            return;
+        };
+        if !valid_wallpaper_name(file) {
+            return;
+        }
+        let Ok(text) = std::fs::read_to_string(self.wallpaper_theme_cache(file)) else {
+            return;
+        };
+        let (head, body) = text.split_once('\n').unwrap_or((&text, ""));
+        if head.trim() == format!("# file:{file}")
+            && let Ok(p) = ui::theme::Palette::from_toml(body)
+        {
+            self.ext.wallpaper_palette = Some(p);
+            self.apply_wallpaper_theme();
+        }
+    }
+
+    /// Colori dell'interfaccia dalla foto della Home, se l'opzione e' attiva.
+    pub(super) fn apply_wallpaper_theme(&mut self) {
+        let on = self.feat.settings.theme_from_wallpaper
+            && self.feat.settings.home_bg.starts_with("file:");
+        self.model.wallpaper_theme = if on { self.ext.wallpaper_palette } else { None };
+        self.ctx.request_repaint();
+    }
+
     pub(super) fn load_wallpaper(&mut self, ctx: &egui::Context, file: &str) -> Result<(), String> {
         if !valid_wallpaper_name(file) {
             return Err("nome file non valido".into());
@@ -204,6 +240,13 @@ impl BrowserApp {
             n += 1;
         }
         let luma = (sum / f64::from(n.max(1)) / 255.0) as f32;
+        let pal =
+            ui::theme::palette_from_pixels(rgba.pixels().step_by(13).map(|p| [p[0], p[1], p[2]]));
+        // cache: al prossimo avvio i colori arrivano subito, senza decodificare la foto
+        let cache = format!("# file:{file}\n{}", pal.to_toml());
+        let _ = common::fsutil::write_atomic(&self.wallpaper_theme_cache(file), cache.as_bytes());
+        self.ext.wallpaper_palette = Some(pal);
+        self.apply_wallpaper_theme();
         let color = egui::ColorImage::from_rgba_unmultiplied([w, h], rgba.as_raw());
         let tex = ctx.load_texture("home_wallpaper", color, egui::TextureOptions::LINEAR);
         self.shell
@@ -235,10 +278,18 @@ impl BrowserApp {
     }
 
     fn remove_old_wallpaper(&self) {
-        if let Some(f) = self.feat.settings.home_bg.strip_prefix("file:")
-            && valid_wallpaper_name(f)
-        {
+        let Some(f) = self.feat.settings.home_bg.strip_prefix("file:") else {
+            return;
+        };
+        // la stessa foto puo' essere lo sfondo di un altro workspace
+        let used_elsewhere = self.model.workspaces.iter().any(|w| {
+            w.id != self.model.active_ws
+                && w.prefs.get("home_bg").and_then(|v| v.as_str())
+                    == Some(self.feat.settings.home_bg.as_str())
+        });
+        if valid_wallpaper_name(f) && !used_elsewhere {
             let _ = std::fs::remove_file(self.paths.wallpapers().join(f));
+            let _ = std::fs::remove_file(self.wallpaper_theme_cache(f));
         }
     }
 
@@ -401,6 +452,8 @@ impl BrowserApp {
             "remove_wallpaper" => {
                 self.remove_old_wallpaper();
                 self.shell.home.clear_wallpaper();
+                self.ext.wallpaper_palette = None;
+                self.apply_wallpaper_theme();
                 self.feat.settings.home_bg = "preset:aurora".into();
                 self.feat.save();
                 self.refresh_settings_view();
@@ -850,6 +903,10 @@ impl BrowserApp {
             "ask_download_path" => {
                 st.ask_download_path = flag;
                 self.engine.set_ask_download_path(flag);
+            }
+            "theme_from_wallpaper" => {
+                st.theme_from_wallpaper = flag;
+                self.apply_wallpaper_theme();
             }
             "auto_update" => {
                 st.auto_update = flag;

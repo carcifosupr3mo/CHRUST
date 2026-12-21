@@ -227,6 +227,146 @@ impl Palette {
     }
 }
 
+/// Converte RGB (0-255) in HSL (h in gradi, s e l in 0..1).
+fn to_hsl(c: [u8; 3]) -> (f32, f32, f32) {
+    let [r, g, b] = c.map(|v| f32::from(v) / 255.0);
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let l = (max + min) / 2.0;
+    let d = max - min;
+    if d < 1e-6 {
+        return (0.0, 0.0, l);
+    }
+    let s = d / (1.0 - (2.0 * l - 1.0).abs()).max(1e-6);
+    let h = if max == r {
+        60.0 * ((g - b) / d).rem_euclid(6.0)
+    } else if max == g {
+        60.0 * ((b - r) / d + 2.0)
+    } else {
+        60.0 * ((r - g) / d + 4.0)
+    };
+    (h, s.min(1.0), l)
+}
+
+fn from_hsl(h: f32, s: f32, l: f32) -> Color32 {
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let x = c * (1.0 - ((h / 60.0).rem_euclid(2.0) - 1.0).abs());
+    let m = l - c / 2.0;
+    let (r, g, b) = match (h.rem_euclid(360.0) / 60.0) as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let to = |v: f32| ((v + m).clamp(0.0, 1.0) * 255.0).round() as u8;
+    Color32::from_rgb(to(r), to(g), to(b))
+}
+
+/// Palette ricavata da un'immagine di sfondo: base (scura o chiara secondo l'immagine)
+/// leggermente tinta col colore medio e accento = colore saturo piu' presente, sempre con
+/// testo leggibile (WCAG AA) su tutte le superfici.
+pub fn palette_from_pixels(pixels: impl Iterator<Item = [u8; 3]>) -> Palette {
+    // istogramma delle tinte pesato per saturazione e luminosita' (36 settori da 10 gradi)
+    let mut bins = [(0.0f32, [0.0f32; 3]); 36];
+    let (mut luma, mut n) = (0.0f32, 0u32);
+    let mut mean = [0.0f32; 3];
+    for px in pixels {
+        let (h, s, l) = to_hsl(px);
+        luma += (0.299 * f32::from(px[0]) + 0.587 * f32::from(px[1]) + 0.114 * f32::from(px[2]))
+            / 255.0;
+        for i in 0..3 {
+            mean[i] += f32::from(px[i]);
+        }
+        n += 1;
+        if s > 0.35 && (0.18..0.85).contains(&l) {
+            let w = s * (1.0 - (l - 0.5).abs() * 1.4);
+            let b = &mut bins[((h / 10.0) as usize).min(35)];
+            b.0 += w;
+            for i in 0..3 {
+                b.1[i] += f32::from(px[i]) * w;
+            }
+        }
+    }
+    let n_f = n.max(1) as f32;
+    let dark = luma / n_f < 0.5;
+    let mean = mean.map(|v| (v / n_f).round() as u8);
+    let (base_h, base_s, _) = to_hsl(mean);
+    let tint = base_s.min(0.30);
+    let total: f32 = bins.iter().map(|b| b.0).sum();
+    let best = bins
+        .iter()
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .filter(|b| b.0 > 0.0 && b.0 >= total * 0.04);
+    let base = if dark { DARK } else { LIGHT };
+    let (accent_h, accent) = match best {
+        Some(b) => {
+            let c = b.1.map(|v| (v / b.0).round().clamp(0.0, 255.0) as u8);
+            let (h, s, l) = to_hsl(c);
+            (h, from_hsl(h, s.max(0.55), l.clamp(0.35, 0.65)))
+        }
+        None => (base_h, base.accent),
+    };
+    // superfici: tinta della parte dominante (o dell'accento se l'immagine e' quasi grigia)
+    let h = if base_s > 0.12 { base_h } else { accent_h };
+    let surf = |l: f32| from_hsl(h, tint, l);
+    let mut p = if dark {
+        Palette {
+            bg: surf(0.055),
+            surface: surf(0.085),
+            surface_hover: surf(0.145),
+            text: from_hsl(h, 0.10, 0.93),
+            text_dim: from_hsl(h, 0.08, 0.70),
+            accent,
+            border: surf(0.19),
+            tab_active: surf(0.145),
+            tab_inactive: surf(0.11),
+            dark: true,
+        }
+    } else {
+        Palette {
+            bg: surf(0.955),
+            surface: surf(0.99),
+            surface_hover: surf(0.91),
+            text: from_hsl(h, 0.20, 0.10),
+            text_dim: from_hsl(h, 0.10, 0.36),
+            accent,
+            border: surf(0.86),
+            tab_active: surf(0.91),
+            tab_inactive: surf(0.99),
+            dark: false,
+        }
+    };
+    // testo secondario e accento leggibili su ogni superficie
+    let worst = |p: &Palette, c: Color32| {
+        [
+            p.bg,
+            p.surface,
+            p.surface_hover,
+            p.tab_active,
+            p.tab_inactive,
+        ]
+        .into_iter()
+        .map(|b| contrast(c, b))
+        .fold(f32::MAX, f32::min)
+    };
+    let toward = if dark { Color32::WHITE } else { Color32::BLACK };
+    for _ in 0..30 {
+        if worst(&p, p.text_dim) >= 4.6 {
+            break;
+        }
+        p.text_dim = p.text_dim.lerp_to_gamma(toward, 0.08);
+    }
+    for _ in 0..30 {
+        if worst(&p, p.accent) >= 4.6 {
+            break;
+        }
+        p.accent = p.accent.lerp_to_gamma(toward, 0.08);
+    }
+    p
+}
+
 pub fn palette(mode: ThemeMode, system_dark: bool) -> Palette {
     match mode {
         ThemeMode::Light => LIGHT,
@@ -374,6 +514,69 @@ mod tests {
                     assert!(r >= 4.5, "{id} {name} su {}: {r:.2}", hex(bg));
                 }
             }
+        }
+    }
+
+    /// Immagini sintetiche: nero e rosso (come uno sfondo scuro), chiaro e blu, grigio piatto.
+    #[test]
+    fn wallpaper_palettes_follow_the_image_and_stay_readable() {
+        let black_red: Vec<[u8; 3]> = (0..1000)
+            .map(|i| {
+                if i % 5 == 0 {
+                    [200, 20, 25]
+                } else {
+                    [12, 10, 12]
+                }
+            })
+            .collect();
+        let p = palette_from_pixels(black_red.into_iter());
+        assert!(p.dark);
+        let a = p.accent;
+        assert!(
+            a.r() > 150 && a.g() < 110 && a.b() < 110,
+            "accento rosso: {}",
+            hex(a)
+        );
+        assert!(
+            p.bg.r() < 30 && p.bg.g() < 30 && p.bg.b() < 30,
+            "sfondo nero: {}",
+            hex(p.bg)
+        );
+        let light_blue: Vec<[u8; 3]> = (0..1000)
+            .map(|i| {
+                if i % 4 == 0 {
+                    [30, 90, 220]
+                } else {
+                    [235, 238, 245]
+                }
+            })
+            .collect();
+        let q = palette_from_pixels(light_blue.into_iter());
+        assert!(!q.dark && q.accent.b() > q.accent.r());
+        let grey = palette_from_pixels(std::iter::repeat_n([128, 128, 128], 500));
+        for pal in [p, q, grey] {
+            let bgs = [
+                pal.bg,
+                pal.surface,
+                pal.surface_hover,
+                pal.tab_active,
+                pal.tab_inactive,
+            ];
+            for (name, fg) in [
+                ("text", pal.text),
+                ("text_dim", pal.text_dim),
+                ("accent", pal.accent),
+                ("ok", pal.ok()),
+                ("danger", pal.danger()),
+                ("warning", pal.warning()),
+            ] {
+                for bg in bgs {
+                    let r = contrast(fg, bg);
+                    assert!(r >= 4.5, "{name} su {}: {r:.2}", hex(bg));
+                }
+            }
+            let (bb, bf) = pal.badge();
+            assert!(contrast(bf, bb) >= 4.5);
         }
     }
 

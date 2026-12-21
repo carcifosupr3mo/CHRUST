@@ -31,6 +31,24 @@ fn same_token(a: &str, b: &str) -> bool {
             == 0
 }
 
+/// Il processo `pid` e' ancora in esecuzione?
+fn process_alive(pid: u32) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    // SAFETY: handle aperto in sola lettura dello stato, usato e chiuso qui.
+    unsafe {
+        let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return false;
+        };
+        let mut code = 0u32;
+        let alive = GetExitCodeProcess(h, &mut code).is_ok() && code == STILL_ACTIVE.0 as u32;
+        let _ = CloseHandle(h);
+        alive
+    }
+}
+
 /// Connessioni gestite contemporaneamente: un client lento non blocca le altre istanze.
 const MAX_CLIENTS: usize = 8;
 /// Tempo totale concesso a un client per inviare token e URL.
@@ -64,6 +82,12 @@ pub fn forward_to_running(paths: &AppPaths, url: &str) -> bool {
     ) else {
         return false;
     };
+    // istanza precedente gia' chiusa: niente attesa di una porta morta (~0,4 s a ogni avvio)
+    if let Some(pid) = lines.next().and_then(|p| p.trim().parse::<u32>().ok())
+        && !process_alive(pid)
+    {
+        return false;
+    }
     let Ok(mut s) =
         TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(400))
     else {
@@ -89,7 +113,10 @@ pub fn listen(
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
     let token: Arc<str> = random_token()?.into();
-    common::fsutil::write_atomic(&lock_path(paths), format!("{port}\n{token}\n").as_bytes())?;
+    common::fsutil::write_atomic(
+        &lock_path(paths),
+        format!("{port}\n{token}\n{}\n", std::process::id()).as_bytes(),
+    )?;
     let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
     let busy = Arc::new(AtomicUsize::new(0));
     std::thread::Builder::new()
@@ -141,6 +168,20 @@ pub fn listen(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dead_instance_is_skipped_without_waiting() {
+        let dir = std::env::temp_dir().join(format!("chrust-si-dead-{}", std::process::id()));
+        let paths = AppPaths::with_root(&dir);
+        paths.ensure().unwrap();
+        assert!(process_alive(std::process::id()));
+        // PID che non puo' esistere (i PID di Windows sono multipli di 4)
+        std::fs::write(lock_path(&paths), "9\ntoken\n4294967291\n").unwrap();
+        let t = std::time::Instant::now();
+        assert!(!forward_to_running(&paths, "https://a.test/"));
+        assert!(t.elapsed() < Duration::from_millis(100));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn second_instance_hands_over_url_and_bad_token_is_refused() {

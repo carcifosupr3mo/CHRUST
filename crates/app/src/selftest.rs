@@ -26,6 +26,9 @@ pub struct SelfTest {
     step: usize,
     step_started: Instant,
     settle: u32,
+    /// Schede prima di staccarne una (prova della nuova finestra).
+    detach_from: usize,
+    detached_tab: Option<TabId>,
     checks: Vec<Check>,
     fixtures: FixtureServer,
     mock: Option<google_hub::mock::MockServer>,
@@ -61,6 +64,8 @@ impl SelfTest {
             finished: false,
             step: 0,
             step_started: Instant::now(),
+            detach_from: 0,
+            detached_tab: None,
             settle: 0,
             checks: Vec::new(),
             fixtures,
@@ -356,21 +361,66 @@ pub fn drive(t: &mut SelfTest, app: &mut BrowserApp, ctx: &egui::Context, _frame
             if t.settled(12) {
                 shot(t, app, "dark_split.png");
                 app.model.layout = ui::TabLayout::Horizontal;
+                // gruppi colorati nella barra in alto (chip + linea sotto le schede)
+                if let [a, b, ..] = t.tabs[..] {
+                    app.model.set_group(a, "Scuola");
+                    app.model.set_group(b, "Progetto");
+                    app.model.group_colors.insert("Progetto".into(), 2);
+                }
                 t.next();
             }
         }
         21 => {
             if t.settled(12) {
                 shot(t, app, "dark_strip_split.png");
+                t.check(
+                    "tab_groups_in_strip",
+                    app.model.group_names().len() >= 3
+                        && app.model.group_color_index("Progetto") == 2,
+                    format!("{:?}", app.model.group_names()),
+                );
+                app.model.rename_group("Scuola", "");
+                app.model.rename_group("Progetto", "");
                 app.model.layout = ui::TabLayout::Vertical;
+                // vista divisa con piu' di due riquadri
+                if let Some(&c) = t.tabs.get(2) {
+                    app.apply(Action::OpenInSplit(c));
+                }
+                app.apply(Action::AddSplitPane);
                 t.next();
             }
         }
         22 => {
-            app.apply(Action::ToggleSplit);
-            app.shell.palette.show();
-            app.shell.palette.query = "sch".into();
-            t.next();
+            if t.settled(14) {
+                let panes = app.last_output.panes.len();
+                let ids: Vec<_> = app.last_output.panes.iter().map(|(id, _)| *id).collect();
+                let vis = app
+                    .last_output
+                    .panes
+                    .iter()
+                    .filter(|(id, _)| app.engine.has_tab(*id))
+                    .all(|(id, _)| app.engine.is_visible(*id));
+                let disjoint = app.last_output.panes.iter().enumerate().all(|(i, (_, a))| {
+                    app.last_output.panes[i + 1..]
+                        .iter()
+                        .all(|(_, b)| !a.shrink(1.0).intersects(b.shrink(1.0)))
+                });
+                t.check(
+                    "split_view_many_panes",
+                    panes == 4 && vis && disjoint,
+                    format!("panes={panes} {ids:?}"),
+                );
+                shot(t, app, "dark_split_4.png");
+                app.apply(Action::ToggleSplit);
+                // via la scheda vuota aggiunta per il quarto riquadro
+                for id in ids.iter().filter(|i| !t.tabs.contains(i)) {
+                    app.apply(Action::CloseTab(*id));
+                }
+                app.apply(Action::Activate(t.tabs[0]));
+                app.shell.palette.show();
+                app.shell.palette.query = "sch".into();
+                t.next();
+            }
         }
         23 => {
             if t.settled(12) {
@@ -1774,6 +1824,11 @@ fn drive_phase7(t: &mut SelfTest, app: &mut BrowserApp) {
             let loaded = app.shell.home.wallpaper_key() == Some("selftest.png");
             if loaded && t.settled(12) {
                 t.check("home_wallpaper_loaded", true, "");
+                t.check(
+                    "ui_colors_from_wallpaper",
+                    app.model.wallpaper_theme.is_some(),
+                    "",
+                );
                 shot(t, app, "newtab_home.png");
                 t.next();
             } else if t.step_started.elapsed() > STEP_TIMEOUT {
@@ -1797,6 +1852,14 @@ fn drive_phase7(t: &mut SelfTest, app: &mut BrowserApp) {
             }
         }
         126 => {
+            if app.model.wallpaper_theme.is_some() {
+                set(app, "theme_from_wallpaper", "false");
+                t.check(
+                    "ui_colors_from_wallpaper_off",
+                    app.model.wallpaper_theme.is_none(),
+                    "",
+                );
+            }
             app.apply(Action::NewTab);
             app.shell
                 .debug_omnibox("rust", &["rust lang", "rustup install", "rust analyzer"]);
@@ -2428,6 +2491,128 @@ fn drive_phase7(t: &mut SelfTest, app: &mut BrowserApp) {
                 shot(t, app, "update_failed.png");
                 app.apply(Action::UpdateLater);
                 t.check("update_popup_dismissed", app.shell.update.is_none(), "");
+                // impostazioni separate per workspace
+                set(app, "startup", "url");
+                set(app, "startup_url", "https://scuola.example/");
+                let home = app.model.active_ws.clone();
+                let id = app.model.add_workspace("Prova", [200, 30, 30]);
+                app.switch_workspace(&id);
+                let st = &app.feat.settings;
+                t.check(
+                    "workspace_settings_independent",
+                    st.startup == "restore" && st.startup_url.is_empty(),
+                    format!("{} {}", st.startup, st.startup_url),
+                );
+                app.switch_workspace(&home);
+                let st = &app.feat.settings;
+                t.check(
+                    "workspace_settings_restored",
+                    st.startup == "url" && st.startup_url == "https://scuola.example/",
+                    format!("{} {}", st.startup, st.startup_url),
+                );
+                set(app, "startup", "restore");
+                // scheda da spostare in una nuova finestra
+                let u = t.fixtures.url("/page1.html");
+                app.open_url(&u, false);
+                t.next();
+            }
+        }
+        161 => {
+            if t.settled(10) {
+                t.detach_from = app.model.tabs.len();
+                t.detached_tab = Some(app.model.active);
+                app.apply(Action::DetachTab(app.model.active));
+                t.next();
+            }
+        }
+        162 => {
+            let child = app.detached.last().map(std::process::Child::id);
+            let win = child.and_then(crate::winstyle::visible_window_of);
+            let gone = t.detached_tab.is_some_and(|id| app.model.tab(id).is_none())
+                && app.model.tabs.len() + 1 == t.detach_from;
+            // la pagina ha qualche secondo per comparire nella nuova finestra
+            let ready = win.is_some() && t.step_started.elapsed() > Duration::from_secs(5);
+            let detail = format!("pid={child:?} finestra={win:?} scheda tolta={gone}");
+            if ready {
+                if let Some(h) = win {
+                    let path = t.shots.join("detached_window.png");
+                    let shot_ok = engine::capture::capture_window_png(h, &path).is_ok();
+                    t.check("screenshot_detached_window.png", shot_ok, "");
+                }
+                t.check("tab_dragged_out_opens_new_window", gone, &detail);
+            } else if t.step_started.elapsed() > STEP_TIMEOUT {
+                t.check(
+                    "tab_dragged_out_opens_new_window",
+                    false,
+                    format!("timeout: {detail}"),
+                );
+            }
+            if ready || t.step_started.elapsed() > STEP_TIMEOUT {
+                for c in &mut app.detached {
+                    let _ = c.kill();
+                    let _ = c.wait();
+                }
+                // pagina con una foto per il menu del clic destro
+                let u = t.fixtures.url("/image.html");
+                app.open_url(&u, false);
+                t.next();
+            }
+        }
+        163 => {
+            let tab = app.model.active;
+            let loaded = app.model.tab(tab).is_some_and(|m| {
+                !m.loading && m.url.ends_with("/image.html") && m.title.contains("Immagine")
+            }) && app.engine.has_tab(tab);
+            if loaded && t.settled(12) {
+                let sent = app.engine.debug_right_click(tab, 150, 120);
+                t.check("image_right_click_sent", sent.is_ok(), format!("{sent:?}"));
+                t.next();
+            } else if t.step_started.elapsed() > STEP_TIMEOUT {
+                t.check("image_page_loaded", false, "timeout");
+                t.next();
+            }
+        }
+        164 => {
+            let src = app.shell.image_menu.as_ref().map(|(s, _)| s.clone());
+            let detail = format!("{src:?}");
+            let ok = src.as_deref().is_some_and(|s| s.ends_with("/photo.png"));
+            // il primo clic simulato puo' arrivare prima del disegno della pagina: si ripete
+            if !ok && t.step_started.elapsed().as_millis() % 2000 < 20 {
+                let _ = app.engine.debug_right_click(app.model.active, 150, 120);
+            }
+            if ok && t.settled(6) {
+                shot(t, app, "image_menu.png");
+                let cmds = app
+                    .shell
+                    .image_menu
+                    .as_ref()
+                    .map(|(_, c)| c.join(","))
+                    .unwrap_or_default();
+                t.check(
+                    "image_menu_has_copy_and_save",
+                    cmds.contains("copyImage") && cmds.contains("saveImageAs"),
+                    cmds,
+                );
+                t.check("image_menu_opened", true, &detail);
+                // come un clic su "Copia immagine"
+                if let Some(s) = src {
+                    app.shell.image_menu = None;
+                    app.apply(Action::ImageMenu {
+                        cmd: ui::actions::ImageCmd::Copy,
+                        src: s,
+                    });
+                }
+                t.next();
+            } else if !ok && t.step_started.elapsed() > STEP_TIMEOUT {
+                t.check("image_menu_opened", false, format!("timeout: {detail}"));
+                t.next();
+            }
+        }
+        165 => {
+            let has = crate::winstyle::clipboard_has_image();
+            let pending = app.engine.has_context_menu();
+            let detail = format!("appunti con immagine={has} menu in attesa={pending}");
+            if t.wait(has && !pending, "image_copied_to_clipboard", &detail) {
                 t.check("no_crash", true, "");
                 t.finish();
             }

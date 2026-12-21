@@ -71,6 +71,8 @@ pub fn build_engine_from_dir(dir: &std::path::Path, blocker: &AdBlocker) {
 
 pub struct Features {
     pub settings: Settings,
+    /// Ultime impostazioni salvate da questa finestra (base per salvare solo le modifiche).
+    saved: std::cell::RefCell<Settings>,
     pub settings_path: PathBuf,
     pub settings_error: Option<String>,
     pub adblock: Arc<AdBlocker>,
@@ -98,6 +100,7 @@ impl Features {
         let adblock = Arc::new(AdBlocker::new());
         adblock.set_disabled_sites(settings.adblock_disabled_sites.clone());
         Self {
+            saved: std::cell::RefCell::new(settings.clone()),
             settings,
             settings_path,
             settings_error,
@@ -122,9 +125,12 @@ impl Features {
             .ok();
     }
 
+    /// Salva le impostazioni cambiate da questa finestra (non quelle di un'altra finestra).
     pub fn save(&self) {
-        if let Err(e) = self.settings.save(&self.settings_path) {
-            tracing::warn!("cannot save settings: {e}");
+        let base = self.saved.borrow().clone();
+        match self.settings.save_changes(&base, &self.settings_path) {
+            Ok(()) => *self.saved.borrow_mut() = self.settings.clone(),
+            Err(e) => tracing::warn!("cannot save settings: {e}"),
         }
     }
 

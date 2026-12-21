@@ -25,6 +25,7 @@ pub(super) enum Pop {
     WsRename,
     WsStyle,
     TabRename,
+    ImageMenu,
 }
 
 /// Riga di menu: icona a sinistra, etichetta, scorciatoia a destra.
@@ -382,6 +383,7 @@ impl Shell {
             Pop::WsRename => self.ws_rename_popover(ui, c, out),
             Pop::WsStyle => self.ws_style_popover(ui, model, c, out),
             Pop::TabRename => self.tab_rename_popover(ui, c, out),
+            Pop::ImageMenu => self.image_menu_popover(ui, c, out),
         };
         let mut open = self.pop != Pop::None;
         // Un menu contestuale aperto sopra il popover non deve chiuderlo.
@@ -392,6 +394,82 @@ impl Shell {
             self.close_popovers();
         }
         self.pop != Pop::None
+    }
+
+    /// Menu del clic destro su un'immagine della pagina (`menu-contestuale-immagine.png`).
+    fn image_menu_popover(&mut self, ui: &mut egui::Ui, c: &Colors, out: &mut ShellOutput) -> Rect {
+        use crate::actions::ImageCmd;
+        let Some((src, commands)) = self.image_menu.clone() else {
+            self.pop = Pop::None;
+            return Rect::NOTHING;
+        };
+        let width = 268.0;
+        let height = 5.0 * 34.0 + 30.0;
+        let a = self.pop_anchor.min;
+        let screen = ui.ctx().content_rect();
+        let x = a.x.clamp(8.0, (screen.right() - width - 8.0).max(8.0));
+        // vicino al bordo inferiore il menu si apre verso l'alto
+        let y = if a.y + height > screen.bottom() - 8.0 {
+            (a.y - height).max(8.0)
+        } else {
+            a.y
+        };
+        let web = src.starts_with("http://") || src.starts_with("https://");
+        let has = |n: &str| commands.iter().any(|c| c == n);
+        let mut pick: Option<ImageCmd> = None;
+        let rect = popup(ui, "image_menu", pos2(x, y), width, c, |ui| {
+            let rows = [
+                (
+                    Glyph::Window,
+                    "Apri immagine in una nuova scheda",
+                    ImageCmd::Open,
+                    true,
+                ),
+                (
+                    Glyph::Download,
+                    "Salva immagine con nome...",
+                    ImageCmd::Save,
+                    has("saveImageAs"),
+                ),
+                (
+                    Glyph::Copy,
+                    "Copia immagine",
+                    ImageCmd::Copy,
+                    has("copyImage"),
+                ),
+                (
+                    Glyph::Globe,
+                    "Copia indirizzo immagine",
+                    ImageCmd::CopyAddress,
+                    true,
+                ),
+            ];
+            for (g, label, cmd, enabled) in rows {
+                if menu_row_ex(ui, Some(g), label, "", false, enabled, c) {
+                    pick = Some(cmd);
+                }
+            }
+            separator(ui, c);
+            if menu_row_ex(
+                ui,
+                Some(Glyph::Search),
+                "Cerca l'immagine sul web",
+                "",
+                false,
+                web,
+                c,
+            ) {
+                pick = Some(ImageCmd::Search);
+            }
+        });
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.close_popovers();
+        }
+        if let Some(cmd) = pick {
+            out.actions.push(Action::ImageMenu { cmd, src });
+            self.close_popovers();
+        }
+        rect
     }
 
     fn memory_popover(
@@ -1334,25 +1412,37 @@ impl Shell {
     fn layout_popover(&mut self, ui: &mut egui::Ui, model: &mut Model, c: &Colors) -> Rect {
         let width = 236.0;
         let pos = self.pop_pos(ui, width, false);
-        let (dir, ratio) = model
+        let (dir, sizes) = model
             .split
-            .map_or((SplitDir::Vertical, 0.5), |s| (s.dir, s.ratio));
-        let mut choice: Option<(SplitDir, f32)> = None;
+            .as_ref()
+            .map_or((SplitDir::Vertical, vec![0.5, 0.5]), |s| {
+                (s.dir, s.sizes.clone())
+            });
+        let n = sizes.len().max(1) as f32;
+        let equal = sizes.iter().all(|s| (s - 1.0 / n).abs() < 0.04);
+        let main = sizes.first().copied().unwrap_or(0.5);
+        // None = parti uguali, Some(x) = primo riquadro grande x
+        let mut choice: Option<(SplitDir, Option<f32>)> = None;
         let mut swap = false;
+        let mut add = false;
         let rect = popup(ui, "layout_pop", pos, width, c, |ui| {
             ui.label(RichText::new("DISPOSIZIONE").size(10.5).color(c.text_dim));
             let opts = [
-                (Glyph::Columns, "Affiancati", SplitDir::Vertical, 0.5),
-                (Glyph::Rows, "Uno sopra l'altro", SplitDir::Horizontal, 0.5),
+                (Glyph::Columns, "Affiancati", SplitDir::Vertical, None),
+                (Glyph::Rows, "Uno sopra l'altro", SplitDir::Horizontal, None),
                 (
                     Glyph::MainSide,
                     "Principale + laterale (70/30)",
                     SplitDir::Vertical,
-                    0.7,
+                    Some(0.7),
                 ),
             ];
             for (g, label, d, r) in opts {
-                let sel = d == dir && (r - ratio).abs() < 0.04;
+                let sel = d == dir
+                    && match r {
+                        None => equal,
+                        Some(x) => !equal && (x - main).abs() < 0.04,
+                    };
                 let w = ui.available_width();
                 let (rr, resp) = ui.allocate_exact_size(Vec2::new(w, 28.0), Sense::click());
                 crate::a11y::choice(&resp, label, sel);
@@ -1406,14 +1496,24 @@ impl Shell {
                 false,
                 c,
             ) {
-                choice = Some((dir, 0.5));
+                choice = Some((dir, None));
+            }
+            if menu_row(ui, Some(Glyph::Plus), "Aggiungi un riquadro", "", false, c) {
+                add = true;
             }
         });
         if let Some((d, r)) = choice
             && let Some(s) = model.split.as_mut()
         {
             s.dir = d;
-            s.ratio = r;
+            match r {
+                None => s.equalize(),
+                Some(x) => s.main_side(x),
+            }
+            self.pop = Pop::None;
+        }
+        if add {
+            model.add_split_pane();
             self.pop = Pop::None;
         }
         if swap {

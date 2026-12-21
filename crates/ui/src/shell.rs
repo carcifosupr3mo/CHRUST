@@ -29,6 +29,8 @@ pub struct ShellOutput {
     pub theme_reset: bool,
     /// Riporta il focus Win32 sulla finestra principale (WebView2 lo ruba al suo HWND figlio).
     pub refocus_parent: bool,
+    /// Zone libere della barra in alto (punti egui): l'app le rende barra del titolo nativa.
+    pub caption: Vec<Rect>,
 }
 
 pub struct Shell {
@@ -49,6 +51,8 @@ pub struct Shell {
     pub theme_editor_open: bool,
     pop: popups::Pop,
     pop_anchor: Rect,
+    /// Menu immagine aperto: (indirizzo dell'immagine, comandi nativi disponibili).
+    pub image_menu: Option<(String, Vec<String>)>,
     tools_open: bool,
     profile_ws_open: bool,
     collapsed_groups: std::collections::HashSet<String>,
@@ -75,6 +79,8 @@ pub struct Shell {
     menu_btn_rect: Rect,
     tab_rects: Vec<(TabId, Rect)>,
     drag_from: Option<usize>,
+    /// Ultima posizione del puntatore durante il trascinamento di una scheda.
+    drag_last: Option<Pos2>,
     pub data: crate::pages::PagesData,
     pub google: crate::google::GoogleView,
     pub settings: crate::settings_page::SettingsView,
@@ -131,6 +137,7 @@ impl Shell {
             theme_editor_open: false,
             pop: popups::Pop::None,
             pop_anchor: Rect::NOTHING,
+            image_menu: None,
             tools_open: false,
             profile_ws_open: false,
             collapsed_groups: Default::default(),
@@ -155,6 +162,7 @@ impl Shell {
             menu_btn_rect: Rect::NOTHING,
             tab_rects: Vec::new(),
             drag_from: None,
+            drag_last: None,
             data: crate::pages::PagesData::default(),
             google: crate::google::GoogleView::default(),
             settings: crate::settings_page::SettingsView::default(),
@@ -220,6 +228,7 @@ impl Shell {
 
     fn close_popovers(&mut self) {
         self.pop = popups::Pop::None;
+        self.image_menu = None;
         self.tools_open = false;
         self.profile_ws_open = false;
     }
@@ -338,9 +347,13 @@ impl Shell {
     pub fn show(&mut self, ui: &mut egui::Ui, model: &mut Model) -> ShellOutput {
         let mut out = ShellOutput::default();
         // Palette esatta dei mockup (accento #2563EB / #60A5FA): niente accento di Windows.
-        let colors = model
-            .custom_theme
-            .unwrap_or_else(|| theme::palette(model.theme, self.system_dark));
+        // anteprima dell'editor tema > colori della foto della Home > tema/preset scelto
+        let colors = if self.theme_editor_open {
+            model.custom_theme.or(model.wallpaper_theme)
+        } else {
+            model.wallpaper_theme.or(model.custom_theme)
+        }
+        .unwrap_or_else(|| theme::palette(model.theme, self.system_dark));
         let applied = (colors, model.ui_cfg.corner_radius);
         if self.applied != Some(applied) {
             theme::apply(ui.ctx(), &colors, model.ui_cfg.corner_radius);
@@ -617,6 +630,14 @@ impl Shell {
     }
 
     /// Solo per il self-test: apre un menu contestuale senza clic ("" = chiude).
+    /// Apre il menu immagine nel punto `at` (punti della finestra).
+    pub fn open_image_menu(&mut self, src: String, commands: Vec<String>, at: Pos2) {
+        self.close_popovers();
+        self.pop = popups::Pop::ImageMenu;
+        self.pop_anchor = Rect::from_min_size(at, Vec2::ZERO);
+        self.image_menu = Some((src, commands));
+    }
+
     pub fn debug_context_menu(&mut self, kind: &str) {
         self.debug_menu = (!kind.is_empty()).then(|| kind.to_string());
     }
@@ -921,7 +942,12 @@ impl Shell {
             },
             blank: model.ui_cfg.newtab_blank,
         };
-        let r = self.home.show(ui, rect, &input, c, &mut out.actions);
+        // i controlli della Home non escono mai dal riquadro
+        let mut home_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        home_ui.set_clip_rect(rect.intersect(ui.clip_rect()));
+        let r = self
+            .home
+            .show(&mut home_ui, rect, &input, c, &mut out.actions);
         self.home_covering = r.covering;
     }
 
@@ -1348,30 +1374,64 @@ fn host_letter(t: &TabModel) -> String {
     }
 }
 
-/// Splits `content` into two panes and the gap between them.
-pub fn split_rects(content: Rect, dir: SplitDir, ratio: f32) -> (Rect, Rect, Rect) {
-    match dir {
-        SplitDir::Vertical => {
-            let w1 = ((content.width() - SPLIT_GAP) * ratio).round();
-            let a = Rect::from_min_size(content.min, Vec2::new(w1, content.height()));
-            let gap = Rect::from_min_size(
-                pos2(a.right(), content.top()),
-                Vec2::new(SPLIT_GAP, content.height()),
-            );
-            let b = Rect::from_min_max(pos2(gap.right(), content.top()), content.max);
-            (a, b, gap)
+/// Divide `content` in riquadri (uno per misura in `sizes`) e restituisce anche i divisori.
+/// Lo spazio disponibile per i riquadri (senza divisori) e' `split_span`.
+pub fn pane_rects(content: Rect, dir: SplitDir, sizes: &[f32]) -> (Vec<Rect>, Vec<Rect>) {
+    let n = sizes.len().max(1);
+    let span = split_span(content, dir, n);
+    let vertical = dir == SplitDir::Vertical;
+    let (mut panes, mut gaps) = (Vec::with_capacity(n), Vec::with_capacity(n - 1));
+    let start = if vertical {
+        content.left()
+    } else {
+        content.top()
+    };
+    let end = if vertical {
+        content.right()
+    } else {
+        content.bottom()
+    };
+    let mut pos = start;
+    let mut acc = 0.0;
+    for (i, s) in sizes.iter().enumerate() {
+        acc += s;
+        let next = if i + 1 == n {
+            end
+        } else {
+            (start + span * acc + SPLIT_GAP * i as f32).round()
+        };
+        let r = if vertical {
+            Rect::from_min_max(pos2(pos, content.top()), pos2(next, content.bottom()))
+        } else {
+            Rect::from_min_max(pos2(content.left(), pos), pos2(content.right(), next))
+        };
+        panes.push(r);
+        if i + 1 < n {
+            gaps.push(if vertical {
+                Rect::from_min_size(
+                    pos2(next, content.top()),
+                    Vec2::new(SPLIT_GAP, content.height()),
+                )
+            } else {
+                Rect::from_min_size(
+                    pos2(content.left(), next),
+                    Vec2::new(content.width(), SPLIT_GAP),
+                )
+            });
         }
-        SplitDir::Horizontal => {
-            let h1 = ((content.height() - SPLIT_GAP) * ratio).round();
-            let a = Rect::from_min_size(content.min, Vec2::new(content.width(), h1));
-            let gap = Rect::from_min_size(
-                pos2(content.left(), a.bottom()),
-                Vec2::new(content.width(), SPLIT_GAP),
-            );
-            let b = Rect::from_min_max(pos2(content.left(), gap.bottom()), content.max);
-            (a, b, gap)
-        }
+        pos = next + SPLIT_GAP;
     }
+    (panes, gaps)
+}
+
+/// Lunghezza totale dei riquadri lungo la direzione della divisione (divisori esclusi).
+pub fn split_span(content: Rect, dir: SplitDir, panes: usize) -> f32 {
+    let total = if dir == SplitDir::Vertical {
+        content.width()
+    } else {
+        content.height()
+    };
+    (total - SPLIT_GAP * panes.saturating_sub(1) as f32).max(1.0)
 }
 
 #[cfg(test)]
@@ -1381,14 +1441,23 @@ mod tests {
     #[test]
     fn split_rects_tile_the_content() {
         let content = Rect::from_min_size(pos2(0.0, 80.0), Vec2::new(1000.0, 600.0));
-        let (a, b, gap) = split_rects(content, SplitDir::Vertical, 0.5);
-        assert_eq!(a.left(), 0.0);
-        assert_eq!(a.right(), gap.left());
-        assert_eq!(gap.right(), b.left());
-        assert_eq!(b.right(), 1000.0);
-        let (a, b, gap) = split_rects(content, SplitDir::Horizontal, 0.25);
-        assert_eq!(a.bottom(), gap.top());
-        assert_eq!(gap.bottom(), b.top());
-        assert_eq!(b.bottom(), 680.0);
+        let (p, g) = pane_rects(content, SplitDir::Vertical, &[0.5, 0.5]);
+        assert_eq!(p[0].left(), 0.0);
+        assert_eq!(p[0].right(), g[0].left());
+        assert_eq!(g[0].right(), p[1].left());
+        assert_eq!(p[1].right(), 1000.0);
+        let (p, g) = pane_rects(content, SplitDir::Horizontal, &[0.25, 0.75]);
+        assert_eq!(p[0].bottom(), g[0].top());
+        assert_eq!(g[0].bottom(), p[1].top());
+        assert_eq!(p[1].bottom(), 680.0);
+        // quattro riquadri: affiancati senza buchi ne' sovrapposizioni
+        let (p, g) = pane_rects(content, SplitDir::Vertical, &[0.25; 4]);
+        assert_eq!((p.len(), g.len()), (4, 3));
+        for i in 0..3 {
+            assert_eq!(p[i].right(), g[i].left());
+            assert_eq!(g[i].right(), p[i + 1].left());
+            assert!((p[i].width() - 245.5).abs() <= 1.0, "{}", p[i].width());
+        }
+        assert_eq!(p[3].right(), 1000.0);
     }
 }

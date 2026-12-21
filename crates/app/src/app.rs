@@ -139,12 +139,16 @@ pub struct BrowserApp {
     child_focused: bool,
     /// Aree egui sopra le pagine (punti) all'ultimo frame: buchi nelle WebView.
     pub(crate) overlay_holes: Vec<egui::Rect>,
+    /// Zone barra del titolo nativa inviate a Windows all'ultimo frame (pixel).
+    caption_px: Vec<[i32; 4]>,
     ext: ext::ExtState,
     gweb: gweb::WebState,
     bg: background::BgState,
     /// Controllo/download aggiornamenti da GitHub.
     pub updater: crate::updater::Updater,
     pub(crate) upd: update::UpdateState,
+    /// Finestre aggiuntive aperte da questa (schede trascinate fuori).
+    pub(crate) detached: Vec<std::process::Child>,
 }
 
 fn download_dir() -> std::path::PathBuf {
@@ -162,8 +166,21 @@ impl BrowserApp {
         initial_url: Option<String>,
     ) -> Self {
         crate::winstyle::install_fonts(ctx);
+        crate::mark_startup("font");
         let wake_ctx = ctx.clone();
         let mut feat = Features::load(&paths);
+        // le impostazioni principali sono quelle del workspace attivo: si memorizzano nel suo
+        // profilo (migrazione: il primo avvio le assegna al workspace in uso)
+        let snapshot = feat.settings.workspace_snapshot();
+        let active_ws = feat.settings.active_workspace.clone();
+        if let Some(w) = feat
+            .settings
+            .workspaces
+            .iter_mut()
+            .find(|w| w.id == active_ws)
+        {
+            w.prefs = snapshot;
+        }
         let dl = if test.is_some() {
             // il selftest non scrive mai nella cartella Download dell'utente
             let d = paths.root().join("downloads");
@@ -177,6 +194,11 @@ impl BrowserApp {
         let mut engine = Engine::new(paths.profile_dir("Personale"), dl, move || {
             wake_ctx.request_repaint()
         });
+        crate::mark_startup("motore WebView");
+        if crate::is_secondary_window() {
+            // stesso ambiente WebView2 della finestra che ha aperto questa
+            engine.set_browser_args(std::env::var("CHRUST_ENGINE_ARGS").ok());
+        }
         let wake_ctx = ctx.clone();
         feat.start_adblock_worker(&paths, move || wake_ctx.request_repaint());
         engine.set_filter(std::sync::Arc::new(BlockFilter(feat.adblock.clone())));
@@ -198,6 +220,7 @@ impl BrowserApp {
         let wake_ctx = ctx.clone();
         let (lib, lib_warning) =
             crate::library::Library::new(&paths, "eco", move || wake_ctx.request_repaint());
+        crate::mark_startup("database e archivio");
         let cloud_ctx = ctx.clone();
         let cloud = crate::cloud::Cloud::start(
             lib.storage.clone(),
@@ -234,10 +257,12 @@ impl BrowserApp {
             newtab_blank: feat.settings.newtab_blank,
         };
         let wake_ctx = ctx.clone();
+        // la finestra aggiuntiva lascia aggiornamenti, sessione e tray alla principale
+        let secondary = crate::is_secondary_window();
         let updater = crate::updater::Updater::new(
             move || wake_ctx.request_repaint(),
-            feat.settings.auto_update && test.is_none(),
-            test.is_none(),
+            feat.settings.auto_update && test.is_none() && !secondary,
+            test.is_none() && !secondary,
         );
         let mut app = Self {
             model,
@@ -274,6 +299,7 @@ impl BrowserApp {
             sent_fullscreen: false,
             child_focused: false,
             overlay_holes: Vec::new(),
+            caption_px: Vec::new(),
             ext: ext::ExtState::new(),
             gweb: gweb::WebState {
                 probe_due: true,
@@ -282,14 +308,17 @@ impl BrowserApp {
             bg: background::BgState::default(),
             updater,
             upd: update::UpdateState::default(),
+            detached: Vec::new(),
         };
         app.init_background();
-        app.shell.onboarding.open = !app.feat.settings.onboarded && app.test.is_none();
+        app.shell.onboarding.open =
+            !app.feat.settings.onboarded && app.test.is_none() && !secondary;
         app.cloud
             .send(crate::cloud::Cmd::Tz(crate::cloud::tz_offset_minutes()));
         app.cloud
             .send(crate::cloud::Cmd::SetWorkspace(app.model.active_ws.clone()));
         app.poll_theme_file();
+        app.load_cached_wallpaper_theme();
         if let Some(w) = lib_warning {
             app.shell.notice = Some(w);
         }
@@ -298,12 +327,12 @@ impl BrowserApp {
         }
         app.apply_resource_settings();
         crate::library::set_auto_lock_minutes(app.feat.settings.vault_lock_minutes);
-        if app.test.is_none() && app.feat.settings.startup == "restore" {
+        if app.test.is_none() && !secondary && app.feat.settings.startup == "restore" {
             app.restore_session();
         }
         if let Some(u) = initial_url {
             app.open_url(&u, false);
-        } else if app.test.is_none() && app.feat.settings.startup == "url" {
+        } else if app.test.is_none() && !secondary && app.feat.settings.startup == "url" {
             let u = app.feat.settings.startup_url.clone();
             if !u.trim().is_empty() {
                 app.open_url(&ui::omnibox::resolve(&u), false);
@@ -364,11 +393,33 @@ impl BrowserApp {
             tracing::warn!("session.json unreadable, ignoring");
             return;
         };
+        if let Some(cols) = v["group_colors"].as_object() {
+            for (g, i) in cols {
+                if let Some(i) = i
+                    .as_u64()
+                    .filter(|&i| (i as usize) < ui::model::GROUP_COLORS.len())
+                {
+                    self.model.group_colors.insert(g.clone(), i as u8);
+                }
+            }
+        }
         let Some(map) = v["ws"].as_object() else {
             return;
         };
         for (ws, entry) in map {
             if !self.model.workspaces.iter().any(|w| &w.id == ws) {
+                continue;
+            }
+            // workspace con un'altra pagina di avvio: le sue schede non vengono riaperte
+            let restores = self
+                .model
+                .workspaces
+                .iter()
+                .find(|w| &w.id == ws)
+                .and_then(|w| w.prefs.get("startup"))
+                .and_then(|v| v.as_str())
+                .is_none_or(|s| s == "restore");
+            if *ws != self.model.active_ws && !restores {
                 continue;
             }
             let Some(tabs) = entry["tabs"].as_array() else {
@@ -433,6 +484,10 @@ impl BrowserApp {
     }
 
     pub fn save_session(&self) {
+        // la finestra aggiuntiva non sovrascrive mai la sessione della finestra principale
+        if crate::is_secondary_window() {
+            return;
+        }
         let mut ws = serde_json::Map::new();
         for (id, p) in &self.model.parked {
             ws.insert(id.clone(), Self::tabs_json(&p.tabs, p.active));
@@ -441,7 +496,15 @@ impl BrowserApp {
             self.model.active_ws.clone(),
             Self::tabs_json(&self.model.tabs, self.model.active),
         );
-        let doc = serde_json::json!({"version": 2, "active_ws": self.model.active_ws, "ws": ws});
+        let colors: serde_json::Map<String, serde_json::Value> = self
+            .model
+            .group_colors
+            .iter()
+            .map(|(g, i)| (g.clone(), serde_json::json!(i)))
+            .collect();
+        let doc = serde_json::json!({
+            "version": 2, "active_ws": self.model.active_ws, "ws": ws, "group_colors": colors,
+        });
         if let Err(e) =
             common::fsutil::write_atomic(&self.session_path(), doc.to_string().as_bytes())
         {
@@ -466,10 +529,7 @@ impl BrowserApp {
     }
 
     fn focused_tab(&self) -> TabId {
-        match self.model.split {
-            Some(s) if s.focus_second => s.other,
-            _ => self.model.active,
-        }
+        self.model.focused_tab()
     }
 
     // ---- events from WebViews --------------------------------------------------------
@@ -497,6 +557,9 @@ impl BrowserApp {
                     self.on_gmail_title(tab, &title);
                 }
                 EngineEvent::Loading { tab, loading } => {
+                    if !loading {
+                        crate::mark_startup("prima pagina caricata");
+                    }
                     if let Some(t) = self.model.tab_mut(tab) {
                         t.loading = loading;
                         if loading {
@@ -542,6 +605,34 @@ impl BrowserApp {
                     if let Some(t) = self.model.tab_mut(tab) {
                         t.audio = playing;
                     }
+                }
+                EngineEvent::ImageMenu {
+                    tab,
+                    src,
+                    commands,
+                    at,
+                } => {
+                    // il menu compare sotto il puntatore; se il puntatore non e' sulla pagina
+                    // (clic da tastiera) si usa il punto indicato da WebView2
+                    let body = self
+                        .last_output
+                        .panes
+                        .iter()
+                        .find(|(id, _)| *id == tab)
+                        .map(|(_, r)| *r);
+                    let cursor = self
+                        .hwnd
+                        .and_then(crate::winstyle::cursor_in_client)
+                        .map(|(x, y)| egui::pos2(x as f32 / self.ppp, y as f32 / self.ppp));
+                    let at = match (cursor, body) {
+                        (Some(p), Some(b)) if b.contains(p) => p,
+                        (_, Some(b)) => b.min + egui::vec2(at.0 as f32, at.1 as f32) / self.ppp,
+                        (Some(p), None) => p,
+                        (None, None) => egui::pos2(200.0, 200.0),
+                    };
+                    tracing::debug!("menu immagine aperto in {at:?}");
+                    self.shell.open_image_menu(src, commands, at);
+                    self.ctx.request_repaint();
                 }
                 EngineEvent::State { tab, json } => {
                     if self.res.pending_hibernate.remove(&tab) {
@@ -1067,15 +1158,13 @@ impl BrowserApp {
                 self.shell.request_url_focus();
             }
             Action::CloseTab(id) => self.close_tab(id),
+            Action::ImageMenu { cmd, src } => self.image_command(cmd, src),
+            Action::DetachTab(id) => self.detach_tab(id),
             Action::CloseActive => self.close_tab(focused),
             Action::ReopenTab => {
                 self.model.reopen_closed();
             }
-            Action::Activate(id) => {
-                if self.model.tab(id).is_some() {
-                    self.model.active = id;
-                }
-            }
+            Action::Activate(id) => self.model.activate(id),
             Action::Quit => {
                 let ctx = self.ctx.clone();
                 self.quit(&ctx);
@@ -1135,12 +1224,18 @@ impl BrowserApp {
                     if self.model.split.is_none() {
                         self.model.toggle_split();
                     }
-                    if let Some(s) = self.model.split {
-                        self.navigate_tab(s.other, &url);
-                        self.model.split = Some(ui::model::Split {
-                            focus_second: true,
-                            ..s
-                        });
+                    // nel riquadro secondario con il focus (o nell'ultimo)
+                    let target = self.model.split.as_mut().map(|s| {
+                        let j = if s.focus > 0 {
+                            s.focus - 1
+                        } else {
+                            s.others.len() - 1
+                        };
+                        s.focus = j + 1;
+                        s.others[j]
+                    });
+                    if let Some(t) = target {
+                        self.navigate_tab(t, &url);
                     }
                 } else if new_tab {
                     self.model.open(&url, false);
@@ -1187,6 +1282,10 @@ impl BrowserApp {
                 self.model.toggle_split();
             }
             Action::SwapSplit => self.model.swap_split(),
+            Action::AddSplitPane => {
+                self.model.add_split_pane();
+            }
+            Action::ClosePane(i) => self.model.close_pane(i),
             Action::OpenInSplit(id) => self.model.open_in_split(id),
             Action::DuplicateTab(id) => {
                 self.model.duplicate(id);
@@ -1306,6 +1405,7 @@ impl BrowserApp {
                 ));
             }
             Action::SaveUiPrefs => self.save_ui_prefs(),
+            Action::SaveSession => {}
             a @ (Action::UpdateInstall
             | Action::UpdateLater
             | Action::UpdateCancel
@@ -1472,7 +1572,7 @@ impl BrowserApp {
     }
 
     fn sync_now(&mut self) {
-        if !self.sync_enabled {
+        if !self.sync_enabled || crate::is_secondary_window() {
             return;
         }
         self.last_sync = std::time::Instant::now();
@@ -1701,15 +1801,58 @@ impl BrowserApp {
 
     /// Parks the current tabs (their WebViews are destroyed) and shows another workspace.
     pub fn switch_workspace(&mut self, id: &str) {
+        if id == self.model.active_ws || !self.model.workspaces.iter().any(|w| w.id == id) {
+            return;
+        }
         self.cloud
             .send(crate::cloud::Cmd::SetWorkspace(id.to_string()));
+        // impostazioni del workspace che si lascia -> suo profilo; poi quelle del nuovo
+        let leaving = self.model.active_ws.clone();
+        let snapshot = self.feat.settings.workspace_snapshot();
+        if let Some(w) = self.model.workspaces.iter_mut().find(|w| w.id == leaving) {
+            w.prefs = snapshot;
+        }
+        let first_visit = self.model.parked.get(id).is_none_or(|p| p.tabs.is_empty());
         for tab in self.model.switch_workspace(id) {
             self.engine.close_tab(tab);
             self.res.pending_hibernate.remove(&tab);
             self.cosmetic_done.remove(&tab);
         }
+        let prefs = self
+            .model
+            .workspaces
+            .iter()
+            .find(|w| w.id == id)
+            .map(|w| w.prefs.clone())
+            .unwrap_or_default();
+        self.feat.settings.apply_workspace(&prefs);
+        let snapshot = self.feat.settings.workspace_snapshot();
+        if let Some(w) = self.model.workspaces.iter_mut().find(|w| w.id == id) {
+            w.prefs = snapshot;
+        }
+        self.after_workspace_settings_changed();
+        // primo ingresso: pagina di avvio propria di questo workspace
+        if first_visit && self.feat.settings.startup == "url" {
+            let u = self.feat.settings.startup_url.trim().to_string();
+            if !u.is_empty() && self.model.tabs.len() == 1 {
+                let target = ui::omnibox::resolve(&u);
+                if let Some(t) = self.model.tabs.first_mut() {
+                    t.url = target;
+                }
+            }
+        }
         self.save_workspaces();
+        self.refresh_settings_view();
         self.session_dirty = true;
+    }
+
+    /// Applica all'interfaccia le impostazioni appena caricate dal workspace.
+    fn after_workspace_settings_changed(&mut self) {
+        self.model.ui_cfg.newtab_blank = self.feat.settings.newtab_blank;
+        self.ext.wallpaper_palette = None;
+        self.model.wallpaper_theme = None;
+        self.load_cached_wallpaper_theme();
+        self.refresh_settings_view();
     }
 
     /// Dark mode for websites: Off -> Auto (prefers-color-scheme) -> Force (+ inversion).
@@ -1829,6 +1972,88 @@ impl BrowserApp {
         self.navigate_tab_inner(id, &target, false);
     }
 
+    /// Voce scelta nel menu immagine: copia e salvataggio usano i comandi nativi di WebView2
+    /// (immagine vera negli appunti, finestra "Salva con nome" di Windows).
+    fn image_command(&mut self, cmd: ui::actions::ImageCmd, src: String) {
+        use ui::actions::ImageCmd;
+        let native = match cmd {
+            ImageCmd::Save => Some("saveImageAs"),
+            ImageCmd::Copy => Some("copyImage"),
+            _ => None,
+        };
+        if let Some(name) = native {
+            tracing::debug!("menu immagine: {name}");
+            if self.engine.context_command(name) {
+                if cmd == ImageCmd::Copy {
+                    self.shell.notice = Some("Immagine copiata".into());
+                }
+            } else {
+                self.shell.notice = Some("Questa immagine non si puo' copiare o salvare".into());
+            }
+            return;
+        }
+        self.engine.dismiss_context_menu();
+        match cmd {
+            ImageCmd::Open => {
+                self.open_url(&src, true);
+            }
+            ImageCmd::CopyAddress => self.apply(Action::CopyText(src)),
+            ImageCmd::Search if src.starts_with("http://") || src.starts_with("https://") => {
+                let url = format!(
+                    "https://lens.google.com/uploadbyurl?url={}",
+                    percent_encode(&src)
+                );
+                self.open_url(&url, false);
+            }
+            _ => {}
+        }
+    }
+
+    /// Sposta la scheda in una nuova finestra Chrust, dove e' stato rilasciato il puntatore.
+    pub(crate) fn detach_tab(&mut self, id: TabId) {
+        if self.model.tabs.len() < 2 {
+            return;
+        }
+        let Some(t) = self.model.tab(id) else {
+            return;
+        };
+        // indirizzi enormi o legati a questa pagina non passano a un altro processo
+        let lower = t.url.to_ascii_lowercase();
+        let url = if t.url.len() > 4096
+            || ["blob:", "data:", "javascript:"]
+                .iter()
+                .any(|p| lower.starts_with(p))
+        {
+            NEWTAB_URL.to_string()
+        } else {
+            strip_userinfo(&t.url)
+        };
+        let scale = (self.ppp / self.ctx.zoom_factor()).max(0.5);
+        let pos = crate::winstyle::cursor_pos().map(|(x, y)| {
+            (
+                (x as f32 / scale - 90.0).max(0.0),
+                (y as f32 / scale - 18.0).max(0.0),
+            )
+        });
+        self.detached
+            .retain_mut(|c| matches!(c.try_wait(), Ok(None)));
+        let args = self.engine.browser_args_in_use();
+        match crate::spawn_window(self.paths.root(), &args, &url, pos) {
+            Ok(child) => {
+                tracing::info!(
+                    "scheda {id} spostata in una nuova finestra (pid {})",
+                    child.id()
+                );
+                self.detached.push(child);
+                self.close_tab(id);
+            }
+            Err(e) => {
+                tracing::warn!("nuova finestra non aperta: {e}");
+                self.shell.notice = Some(format!("Nuova finestra non aperta: {e}"));
+            }
+        }
+    }
+
     fn close_tab(&mut self, id: TabId) {
         self.model.close(id);
         self.engine.close_tab(id);
@@ -1916,6 +2141,7 @@ impl eframe::App for BrowserApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        crate::mark_startup("primo frame");
         let ctx = ui.ctx().clone();
         self.ppp = ctx.pixels_per_point();
         let screen = ctx.content_rect();
@@ -1927,6 +2153,7 @@ impl eframe::App for BrowserApp {
             self.hwnd = engine::capture::hwnd_of(frame).ok();
             if let Some(h) = self.hwnd {
                 crate::winstyle::set_rounded_corners(h);
+                crate::winstyle::install_native_caption(h);
             }
         }
         self.shell.system_dark = ctx.system_theme() == Some(egui::Theme::Dark);
@@ -1975,6 +2202,10 @@ impl eframe::App for BrowserApp {
         self.ext_poll(&ctx);
         self.poll_cloud();
         self.poll_updates(&ctx);
+        // menu immagine chiuso senza scelta (clic fuori, Esc): WebView2 non resta in attesa
+        if self.shell.image_menu.is_none() && self.engine.has_context_menu() {
+            self.engine.dismiss_context_menu();
+        }
         if self.shell.settings.data_dir.is_empty() {
             self.refresh_settings_view();
         }
@@ -2033,6 +2264,21 @@ impl eframe::App for BrowserApp {
             // le aree chiuse spariscono dall'elenco al frame successivo
             ctx.request_repaint();
             self.overlay_holes = holes;
+        }
+        // barra del titolo nativa, tranne dove un popup/menu egui ci sta sopra
+        let caption: Vec<[i32; 4]> = self
+            .last_output
+            .caption
+            .iter()
+            .filter(|r| !self.overlay_holes.iter().any(|h| h.intersects(**r)))
+            .map(|r| {
+                let p = self.px(*r);
+                [p.x, p.y, p.x + p.w as i32, p.y + p.h as i32]
+            })
+            .collect();
+        if caption != self.caption_px {
+            crate::winstyle::set_caption_rects(caption.clone());
+            self.caption_px = caption;
         }
         self.sync_views(frame);
         if self.sent_fullscreen != self.shell.fullscreen {
@@ -2146,5 +2392,50 @@ mod tests {
         assert!(!is_secure_context("http://localhost:1@evil.com/"));
         assert!(!is_secure_context("http://localhost.evil.com/"));
         assert!(!is_secure_context("http://example.org/"));
+    }
+}
+
+/// Codifica un valore da mettere in un parametro di un indirizzo.
+fn percent_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() * 3);
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// Toglie `utente:password@` dall'indirizzo: la riga di comando di un processo e' visibile
+/// agli altri programmi del PC.
+fn strip_userinfo(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_string();
+    };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    match rest[..end].rfind('@') {
+        Some(at) => format!("{scheme}://{}", &rest[at + 1..]),
+        None => url.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod detach_tests {
+    #[test]
+    fn credentials_never_reach_the_command_line() {
+        use super::strip_userinfo as s;
+        assert_eq!(s("https://u:p@host.test/a@b"), "https://host.test/a@b");
+        assert_eq!(s("https://host.test/x?y=a@b"), "https://host.test/x?y=a@b");
+        assert_eq!(s("chrust://newtab"), "chrust://newtab");
+    }
+
+    #[test]
+    fn image_search_url_is_encoded() {
+        assert_eq!(
+            super::percent_encode("https://a.test/x y.png?a=1&b=2"),
+            "https%3A%2F%2Fa.test%2Fx%20y.png%3Fa%3D1%26b%3D2"
+        );
     }
 }

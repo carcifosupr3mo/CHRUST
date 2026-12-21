@@ -125,3 +125,132 @@ pub fn set_rounded_corners(hwnd: isize) {
         )
     };
 }
+
+/// Zone (pixel client) che si comportano come la barra del titolo di Windows.
+static CAPTION_RECTS: std::sync::Mutex<Vec<[i32; 4]>> = std::sync::Mutex::new(Vec::new());
+
+/// Aggiorna le zone trascinabili; vuoto = nessuna (es. con un popup aperto sopra).
+pub fn set_caption_rects(rects: Vec<[i32; 4]>) {
+    if let Ok(mut r) = CAPTION_RECTS.lock() {
+        *r = rects;
+    }
+}
+
+fn in_caption(x: i32, y: i32) -> bool {
+    CAPTION_RECTS.lock().is_ok_and(|r| {
+        r.iter()
+            .any(|&[l, t, rr, b]| x >= l && x < rr && y >= t && y < b)
+    })
+}
+
+/// Barra del titolo nativa sulle zone libere in alto: trascinamento, aggancio ai bordi
+/// (Aero Snap), doppio clic per ingrandire e trascinamento da finestra ingrandita come in
+/// qualsiasi app di Windows. Il clic destro resta a egui (menu della barra).
+pub fn install_native_caption(hwnd: isize) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::Shell::SetWindowSubclass;
+    // SAFETY: la finestra principale vive quanto il processo; il subclass viene installato
+    // una sola volta dal thread che possiede la finestra.
+    let ok = unsafe { SetWindowSubclass(HWND(hwnd as *mut _), Some(caption_proc), 0xC4_0001, 0) };
+    if !ok.as_bool() {
+        tracing::warn!("barra del titolo nativa non disponibile");
+    }
+}
+
+unsafe extern "system" fn caption_proc(
+    hwnd: windows::Win32::Foundation::HWND,
+    msg: u32,
+    wparam: windows::Win32::Foundation::WPARAM,
+    lparam: windows::Win32::Foundation::LPARAM,
+    _id: usize,
+    _data: usize,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::Foundation::{LRESULT, POINT};
+    use windows::Win32::Graphics::Gdi::ScreenToClient;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_RBUTTON};
+    use windows::Win32::UI::Shell::DefSubclassProc;
+    use windows::Win32::UI::WindowsAndMessaging::{HTCAPTION, HTCLIENT, WM_NCHITTEST};
+    // SAFETY: parametri inoltrati invariati alla procedura successiva della catena.
+    let def = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+    if msg != WM_NCHITTEST || def.0 != HTCLIENT as isize {
+        return def;
+    }
+    let mut pt = POINT {
+        x: (lparam.0 & 0xFFFF) as i16 as i32,
+        y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
+    };
+    // SAFETY: `pt` e' una variabile locale valida; `hwnd` e' la finestra del messaggio.
+    let converted = unsafe { ScreenToClient(hwnd, &mut pt) }.as_bool();
+    // SAFETY: semplice lettura dello stato del tasto.
+    let right_down = unsafe { GetAsyncKeyState(i32::from(VK_RBUTTON.0)) } < 0;
+    if converted && !right_down && in_caption(pt.x, pt.y) {
+        LRESULT(HTCAPTION as isize)
+    } else {
+        def
+    }
+}
+
+/// Posizione del puntatore sullo schermo (pixel fisici).
+pub fn cursor_pos() -> Option<(i32, i32)> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    let mut p = POINT::default();
+    // SAFETY: scrive solo nella struttura locale `p`.
+    unsafe { GetCursorPos(&mut p) }.ok().map(|()| (p.x, p.y))
+}
+
+/// Finestra visibile di un processo (verifica delle finestre aggiuntive nel selftest).
+pub fn visible_window_of(pid: u32) -> Option<isize> {
+    use windows::Win32::Foundation::{HWND, LPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowThreadProcessId, IsWindowVisible,
+    };
+    struct Find {
+        pid: u32,
+        found: isize,
+    }
+    unsafe extern "system" fn each(h: HWND, l: LPARAM) -> windows::core::BOOL {
+        // SAFETY: `l` punta alla `Find` locale di `visible_window_of`, viva per tutta EnumWindows.
+        let f = unsafe { &mut *(l.0 as *mut Find) };
+        let mut owner = 0u32;
+        // SAFETY: lettura di proprieta' di una finestra enumerata dal sistema.
+        let visible = unsafe {
+            GetWindowThreadProcessId(h, Some(&mut owner));
+            IsWindowVisible(h).as_bool()
+        };
+        if owner == f.pid && visible {
+            f.found = h.0 as isize;
+            return windows::core::BOOL(0);
+        }
+        windows::core::BOOL(1)
+    }
+    let mut f = Find { pid, found: 0 };
+    // SAFETY: la callback usa solo `f`, che resta valida fino al ritorno di EnumWindows.
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut f as *mut Find as isize));
+    }
+    (f.found != 0).then_some(f.found)
+}
+
+/// Posizione del puntatore nell'area client della finestra `hwnd` (pixel fisici).
+pub fn cursor_in_client(hwnd: isize) -> Option<(i32, i32)> {
+    use windows::Win32::Foundation::{HWND, POINT};
+    use windows::Win32::Graphics::Gdi::ScreenToClient;
+    use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    let mut p = POINT::default();
+    // SAFETY: scrive solo nella struttura locale `p`; un HWND non valido produce solo false.
+    unsafe {
+        GetCursorPos(&mut p).ok()?;
+        ScreenToClient(HWND(hwnd as *mut _), &mut p)
+            .as_bool()
+            .then_some((p.x, p.y))
+    }
+}
+
+/// Selftest: negli appunti c'e' un'immagine (bitmap).
+pub fn clipboard_has_image() -> bool {
+    use windows::Win32::System::DataExchange::IsClipboardFormatAvailable;
+    // CF_DIB = 8, CF_BITMAP = 2
+    // SAFETY: sola lettura dei formati disponibili negli appunti.
+    unsafe { IsClipboardFormatAvailable(8).is_ok() || IsClipboardFormatAvailable(2).is_ok() }
+}

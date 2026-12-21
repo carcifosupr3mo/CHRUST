@@ -6,6 +6,13 @@ use crate::model::{NativePage, TabId};
 pub enum Action {
     NewTab,
     CloseTab(TabId),
+    /// Scelta nel menu immagine (clic destro su una foto nella pagina).
+    ImageMenu {
+        cmd: ImageCmd,
+        src: String,
+    },
+    /// Sposta la scheda in una nuova finestra (trascinata fuori o dal menu).
+    DetachTab(TabId),
     CloseActive,
     ReopenTab,
     Activate(TabId),
@@ -28,6 +35,10 @@ pub enum Action {
     ToggleLayout,
     ToggleSplit,
     SwapSplit,
+    /// Aggiunge un riquadro alla vista divisa (con una nuova scheda).
+    AddSplitPane,
+    /// Chiude il riquadro con questo indice (la scheda resta aperta).
+    ClosePane(usize),
     /// Mostra la scheda nel secondo riquadro della vista divisa.
     OpenInSplit(TabId),
     DuplicateTab(TabId),
@@ -72,6 +83,8 @@ pub enum Action {
     ReloadUserScripts,
     /// Persist UI customization preferences (`model.ui_cfg`) to `settings.toml`.
     SaveUiPrefs,
+    /// Salva subito la sessione (es. colore di un gruppo cambiato).
+    SaveSession,
     /// Uscita vera dall'app (la X della finestra invece nasconde nell'area di notifica).
     Quit,
     /// Popup aggiornamento: scarica e installa la nuova versione.
@@ -278,4 +291,14 @@ mod tests {
         );
         assert_eq!(action_for_vk('C' as u32, true, false, false), None);
     }
+}
+
+/// Voci del menu immagine (`menu-contestuale-immagine.png`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageCmd {
+    Open,
+    Save,
+    Copy,
+    CopyAddress,
+    Search,
 }

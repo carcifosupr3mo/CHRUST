@@ -78,3 +78,11 @@
 - Il selftest verifica controllo, popup, download, SHA-256 e rifiuto di un file manomesso, ma non la sostituzione reale dell'exe e il riavvio (lo farebbe sul profilo vero dell'utente); la sostituzione e' coperta da un test unitario.
 - Le copie con versione precedente alla 1.3.0 non hanno l'aggiornamento automatico: vanno aggiornate una volta a mano con `Chrust-Setup.exe`.
 - Se Chrust e' installato in una cartella senza permessi di scrittura, l'aggiornamento fallisce con un messaggio (l'installazione standard e' in `%LOCALAPPDATA%\Programs\Chrust`, scrivibile).
+
+## v1.4.0
+- Una scheda trascinata fuori apre una finestra aggiuntiva (processo separato sullo stesso profilo): la pagina viene ricaricata, non spostata col suo stato (moduli compilati, posizione nei video). Le schede delle finestre aggiuntive non vengono ripristinate al riavvio e "Esci" chiude solo la finestra da cui lo scegli.
+- Le impostazioni cambiate in una finestra arrivano nelle altre al loro prossimo avvio (nessuna finestra annulla pero' le modifiche dell'altra).
+- Vista divisa: tutti i riquadri seguono la stessa direzione (affiancati o uno sopra l'altro), niente griglie miste.
+- La barra del titolo nativa vale per la zona libera della barra in alto; non c'e' il menu "Snap Layouts" di Windows 11 al passaggio sul pulsante Ingrandisci.
+- I colori dalla foto si calcolano quando la Home carica la foto la prima volta; poi restano in cache.
+- Menu del clic destro di Chrust solo sulle immagini: testo, link e pagina usano ancora il menu di WebView2. Le voci "Descrivi l'immagine con l'IA" e "Ispeziona" del mockup non ci sono (manca un servizio IA; gli strumenti per sviluppatori restano dal menu principale).

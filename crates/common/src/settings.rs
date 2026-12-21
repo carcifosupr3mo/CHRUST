@@ -13,6 +13,9 @@ pub struct WorkspaceDef {
     pub color: [u8; 3],
     /// Short symbol shown next to the name.
     pub icon: String,
+    /// Impostazioni proprie del workspace (avvio, Home, ricerca): vedi `WORKSPACE_KEYS`.
+    #[serde(skip_serializing_if = "toml::Table::is_empty")]
+    pub prefs: toml::Table,
 }
 
 impl Default for WorkspaceDef {
@@ -60,9 +63,29 @@ impl WorkspaceDef {
             name: "Personale".into(),
             color: [0x1D, 0x4E, 0xD8],
             icon: "P".into(),
+            prefs: toml::Table::new(),
         }
     }
 }
+
+/// Impostazioni separate per ogni workspace: cambiarle in uno non tocca gli altri.
+pub const WORKSPACE_KEYS: [&str; 15] = [
+    "startup",
+    "startup_url",
+    "newtab_blank",
+    "search_engine",
+    "search_custom",
+    "home_bg",
+    "home_dim",
+    "home_show_clock",
+    "home_show_sites",
+    "home_show_stats",
+    "home_sites",
+    "home_greeting",
+    "home_search_placeholder",
+    "url_placeholder",
+    "theme_from_wallpaper",
+];
 
 /// Makes a profile-safe id from a display name.
 pub fn slug(name: &str) -> String {
@@ -158,6 +181,8 @@ pub struct Settings {
     pub ask_download_path: bool,
     /// Controllo automatico di nuove versioni su GitHub (popup "Aggiornamento disponibile").
     pub auto_update: bool,
+    /// Con una foto come sfondo della Home, tutta l'interfaccia ne prende i colori.
+    pub theme_from_wallpaper: bool,
     /// Suggerimenti live Google Autocomplete nella barra indirizzi: opt-in (GDPR/LPD), perche'
     /// invia a Google il testo digitato. Gli indirizzi non vengono mai inviati.
     pub suggest_google: bool,
@@ -264,6 +289,7 @@ impl Default for Settings {
             download_dir: String::new(),
             ask_download_path: true,
             auto_update: true,
+            theme_from_wallpaper: true,
             suggest_google: false,
             theme_preset: String::new(),
             home_bg: "preset:aurora".into(),
@@ -309,6 +335,35 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Valori attuali delle impostazioni per-workspace.
+    pub fn workspace_snapshot(&self) -> toml::Table {
+        let Ok(toml::Value::Table(all)) = toml::Value::try_from(self) else {
+            return toml::Table::new();
+        };
+        all.into_iter()
+            .filter(|(k, _)| WORKSPACE_KEYS.contains(&k.as_str()))
+            .collect()
+    }
+
+    /// Carica le impostazioni di un workspace: i valori mai scelti tornano a quelli predefiniti
+    /// (un workspace nuovo non eredita la pagina di avvio o lo sfondo di un altro).
+    pub fn apply_workspace(&mut self, prefs: &toml::Table) {
+        let defaults = Settings::default().workspace_snapshot();
+        let Ok(toml::Value::Table(mut all)) = toml::Value::try_from(&*self) else {
+            return;
+        };
+        for key in WORKSPACE_KEYS {
+            if let Some(v) = prefs.get(key).or_else(|| defaults.get(key)) {
+                all.insert(key.to_string(), v.clone());
+            }
+        }
+        match toml::Value::Table(all).try_into::<Settings>() {
+            Ok(s) => *self = s,
+            Err(e) => tracing::warn!("impostazioni del workspace non valide: {e}"),
+        }
+        self.home_dim = self.home_dim.min(80);
+    }
+
     pub fn is_valid_toml(text: &str) -> bool {
         toml::from_str::<Settings>(text)
             .is_ok_and(|s| s.workspaces.iter().all(WorkspaceDef::has_safe_id))
@@ -350,6 +405,33 @@ impl Settings {
         crate::fsutil::write_atomic(path, text.as_bytes()).map_err(|e| Error::io(path, e))
     }
 
+    /// Salva solo le voci cambiate rispetto a `base` (l'ultimo stato salvato da questa
+    /// finestra): le modifiche fatte nel frattempo da un'altra finestra di Chrust restano.
+    pub fn save_changes(&self, base: &Settings, path: &Path) -> Result<()> {
+        let disk = std::fs::read_to_string(path)
+            .ok()
+            .and_then(|t| toml::from_str::<Settings>(&t).ok());
+        let (Some(disk), Ok(toml::Value::Table(cur)), Ok(toml::Value::Table(old))) = (
+            disk,
+            toml::Value::try_from(self),
+            toml::Value::try_from(base),
+        ) else {
+            return self.save(path);
+        };
+        let Ok(toml::Value::Table(mut merged)) = toml::Value::try_from(&disk) else {
+            return self.save(path);
+        };
+        for (k, v) in cur {
+            if old.get(&k) != Some(&v) {
+                merged.insert(k, v);
+            }
+        }
+        match toml::Value::Table(merged).try_into::<Settings>() {
+            Ok(s) => s.save(path),
+            Err(_) => self.save(path),
+        }
+    }
+
     /// Copia di un `settings.toml` non leggibile, prima che il primo salvataggio lo
     /// sostituisca con i valori predefiniti: restituisce il percorso della copia.
     pub fn preserve_invalid(path: &Path) -> Option<std::path::PathBuf> {
@@ -382,6 +464,7 @@ mod tests {
             name: "Lavoro".into(),
             color: [1, 2, 3],
             icon: "L".into(),
+            prefs: toml::Table::new(),
         });
         s2.save(&p).unwrap();
         let (s3, err) = Settings::load(&p);
@@ -458,5 +541,69 @@ mod safe_id_tests {
             w.id = bad.into();
             assert!(!w.has_safe_id(), "{bad}");
         }
+    }
+}
+
+#[cfg(test)]
+mod workspace_prefs_tests {
+    use super::*;
+
+    #[test]
+    fn two_windows_do_not_undo_each_others_settings() {
+        let dir = std::env::temp_dir().join(format!("chrust-2win-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("settings.toml");
+        Settings::default().save(&p).unwrap();
+        let (a0, _) = Settings::load(&p);
+        let (b0, _) = Settings::load(&p);
+        // finestra A cambia il tema, poi la finestra B cambia la ricerca
+        let mut a = a0.clone();
+        a.theme = "dark".into();
+        a.save_changes(&a0, &p).unwrap();
+        let mut b = b0.clone();
+        b.search_engine = "bing".into();
+        b.save_changes(&b0, &p).unwrap();
+        let (now, err) = Settings::load(&p);
+        assert!(err.is_none());
+        assert_eq!(
+            now.theme, "dark",
+            "B non deve annullare il tema scelto in A"
+        );
+        assert_eq!(now.search_engine, "bing");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn workspaces_keep_their_own_startup_and_home() {
+        let mut s = Settings {
+            startup: "url".into(),
+            startup_url: "https://scuola.test/".into(),
+            home_bg: "file:a.jpg".into(),
+            dark_mode: "force".into(),
+            ..Default::default()
+        };
+        let scuola = s.workspace_snapshot();
+        assert_eq!(scuola.get("startup").and_then(|v| v.as_str()), Some("url"));
+        assert!(!scuola.contains_key("dark_mode"));
+        // workspace mai personalizzato: valori predefiniti, non quelli dell'altro
+        s.apply_workspace(&toml::Table::new());
+        assert_eq!(s.startup, "restore");
+        assert!(s.startup_url.is_empty());
+        assert_eq!(s.home_bg, Settings::default().home_bg);
+        assert_eq!(s.dark_mode, "force", "le impostazioni globali restano");
+        // ritorno al primo: tutto come prima
+        s.apply_workspace(&scuola);
+        assert_eq!(s.startup_url, "https://scuola.test/");
+        assert_eq!(s.home_bg, "file:a.jpg");
+        // le preferenze sopravvivono al salvataggio su file
+        let dir = std::env::temp_dir().join(format!("chrust-wsp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("settings.toml");
+        s.workspaces[0].prefs = scuola.clone();
+        s.save(&p).unwrap();
+        let (back, err) = Settings::load(&p);
+        assert!(err.is_none(), "{err:?}");
+        assert_eq!(back.workspaces[0].prefs, scuola);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

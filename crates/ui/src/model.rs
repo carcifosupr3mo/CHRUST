@@ -111,15 +111,73 @@ pub enum SplitDir {
     Horizontal,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// Vista divisa con un numero qualsiasi di riquadri; il primo mostra sempre la scheda attiva.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Split {
     pub dir: SplitDir,
-    /// Secondary (second) tab.
-    pub other: TabId,
-    /// Ratio of the first pane, 0.2..=0.8.
-    pub ratio: f32,
-    /// True when the second pane has the focus.
-    pub focus_second: bool,
+    /// Schede dei riquadri dopo il primo, in ordine.
+    pub others: Vec<TabId>,
+    /// Frazione di spazio di ogni riquadro (uno per riquadro, somma 1).
+    pub sizes: Vec<f32>,
+    /// Riquadro con il focus (0 = il primo).
+    pub focus: usize,
+}
+
+/// Frazione minima di un riquadro quando si trascina un divisore.
+pub const MIN_PANE: f32 = 0.08;
+
+impl Split {
+    pub fn new(other: TabId) -> Self {
+        Self {
+            dir: SplitDir::Vertical,
+            others: vec![other],
+            sizes: vec![0.5, 0.5],
+            focus: 0,
+        }
+    }
+
+    pub fn panes(&self) -> usize {
+        self.others.len() + 1
+    }
+
+    /// Tutti i riquadri della stessa misura.
+    pub fn equalize(&mut self) {
+        let n = self.panes();
+        self.sizes = vec![1.0 / n as f32; n];
+    }
+
+    /// Primo riquadro grande (`main`), gli altri si dividono il resto.
+    pub fn main_side(&mut self, main: f32) {
+        let n = self.panes();
+        let rest = (1.0 - main) / (n - 1).max(1) as f32;
+        self.sizes = (0..n).map(|i| if i == 0 { main } else { rest }).collect();
+    }
+
+    /// Sposta `delta` (frazione) dal riquadro `i + 1` al riquadro `i` (divisore `i`).
+    pub fn resize(&mut self, i: usize, delta: f32) {
+        if i + 1 >= self.sizes.len() {
+            return;
+        }
+        let pair = self.sizes[i] + self.sizes[i + 1];
+        let a = (self.sizes[i] + delta).clamp(MIN_PANE, (pair - MIN_PANE).max(MIN_PANE));
+        self.sizes[i] = a;
+        self.sizes[i + 1] = pair - a;
+    }
+
+    /// Misure coerenti col numero di riquadri (dopo aggiunte o chiusure).
+    fn fix_sizes(&mut self) {
+        let n = self.panes();
+        if self.sizes.len() != n {
+            self.equalize();
+        }
+        let sum: f32 = self.sizes.iter().sum();
+        if sum > 0.0 {
+            for s in &mut self.sizes {
+                *s /= sum;
+            }
+        }
+        self.focus = self.focus.min(n - 1);
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -285,14 +343,31 @@ pub struct Model {
     pub theme: ThemeMode,
     /// Palette loaded from `theme.toml` (overrides `theme` when set).
     pub custom_theme: Option<crate::theme::Palette>,
+    /// Palette ricavata dalla foto di sfondo della Home (se l'opzione e' attiva).
+    pub wallpaper_theme: Option<crate::theme::Palette>,
     /// Accento di Windows (RGB), se leggibile.
     pub system_accent: Option<[u8; 3]>,
     pub split: Option<Split>,
     pub bookmarks_bar: bool,
     pub sidebar_open: bool,
     pub ui_cfg: UiConfig,
+    /// Colore scelto per un gruppo (indice in `GROUP_COLORS`); senza scelta deriva dal nome.
+    pub group_colors: HashMap<String, u8>,
     next_id: TabId,
 }
+
+/// Colori dei gruppi di schede (come Chrome).
+pub const GROUP_COLORS: [(&str, [u8; 3]); 9] = [
+    ("Grigio", [0x5F, 0x63, 0x68]),
+    ("Blu", [0x1A, 0x73, 0xE8]),
+    ("Rosso", [0xD9, 0x30, 0x25]),
+    ("Giallo", [0xF9, 0xAB, 0x00]),
+    ("Verde", [0x1E, 0x8E, 0x3E]),
+    ("Rosa", [0xD0, 0x18, 0x84]),
+    ("Viola", [0x93, 0x34, 0xE6]),
+    ("Ciano", [0x00, 0x7B, 0x83]),
+    ("Arancione", [0xFA, 0x90, 0x3E]),
+];
 
 impl Model {
     pub fn new() -> Self {
@@ -373,6 +448,7 @@ impl Model {
             name: name.to_string(),
             color,
             icon: icon.unwrap_or_else(|| "W".into()),
+            prefs: Default::default(),
         });
         id
     }
@@ -482,9 +558,16 @@ impl Model {
                 self.closed.pop_front();
             }
         }
-        if let Some(s) = self.split
-            && (s.other == id || self.tabs.len() < 2)
+        if let Some(pos) = self
+            .split
+            .as_ref()
+            .and_then(|s| s.others.iter().position(|&o| o == id))
         {
+            self.close_pane(pos + 1);
+        } else if self.active == id && self.split.is_some() {
+            self.close_pane(0);
+        }
+        if self.tabs.len() < 2 {
             self.split = None;
         }
         if self.active == id {
@@ -495,6 +578,7 @@ impl Model {
                 .map(|t| t.id);
             self.active = next.unwrap_or(0);
         }
+        self.normalize_split();
         Some(self.active)
     }
 
@@ -624,30 +708,107 @@ impl Model {
             .find(|t| t.id != self.active)
             .map(|t| t.id)
             .unwrap_or_else(|| self.open(NEWTAB_URL, true));
-        self.split = Some(Split {
-            dir: SplitDir::Vertical,
-            other,
-            ratio: 0.5,
-            focus_second: false,
-        });
+        self.split = Some(Split::new(other));
         Some(other)
     }
 
-    /// Mostra `id` nel secondo riquadro (crea la vista divisa se serve).
+    /// Aggiunge un riquadro con una nuova scheda (crea la vista divisa se serve).
+    pub fn add_split_pane(&mut self) -> TabId {
+        if self.split.is_none() {
+            let id = self.open(NEWTAB_URL, true);
+            self.split = Some(Split::new(id));
+            return id;
+        }
+        let id = self.open(NEWTAB_URL, true);
+        self.open_in_split(id);
+        id
+    }
+
+    /// Mostra `id` in un nuovo riquadro (o porta il focus al riquadro che gia' la mostra).
     pub fn open_in_split(&mut self, id: TabId) {
         if id == self.active || self.tab(id).is_none() {
             return;
         }
         match self.split.as_mut() {
-            Some(s) => s.other = id,
-            None => {
-                self.split = Some(Split {
-                    dir: SplitDir::Vertical,
-                    other: id,
-                    ratio: 0.5,
-                    focus_second: false,
-                });
+            Some(s) => {
+                if let Some(pos) = s.others.iter().position(|&o| o == id) {
+                    s.focus = pos + 1;
+                    return;
+                }
+                s.others.push(id);
+                s.equalize();
+                s.focus = s.panes() - 1;
             }
+            None => self.split = Some(Split::new(id)),
+        }
+    }
+
+    /// Chiude il riquadro `pane` senza chiudere la sua scheda.
+    pub fn close_pane(&mut self, pane: usize) {
+        let Some(s) = self.split.as_mut() else {
+            return;
+        };
+        if pane == 0 {
+            self.active = s.others.remove(0);
+        } else if pane <= s.others.len() {
+            s.others.remove(pane - 1);
+        } else {
+            return;
+        }
+        if s.sizes.len() > pane {
+            s.sizes.remove(pane);
+        }
+        if s.others.is_empty() {
+            self.split = None;
+        } else {
+            s.fix_sizes();
+        }
+    }
+
+    /// Scheda del riquadro con il focus.
+    pub fn focused_tab(&self) -> TabId {
+        match &self.split {
+            Some(s) if s.focus > 0 => s.others.get(s.focus - 1).copied().unwrap_or(self.active),
+            _ => self.active,
+        }
+    }
+
+    /// Attiva una scheda: se e' gia' in un riquadro, porta li' il focus.
+    pub fn activate(&mut self, id: TabId) {
+        if self.tab(id).is_none() {
+            return;
+        }
+        if let Some(s) = self.split.as_mut()
+            && let Some(pos) = s.others.iter().position(|&o| o == id)
+        {
+            s.focus = pos + 1;
+            return;
+        }
+        if let Some(s) = self.split.as_mut() {
+            s.focus = 0;
+        }
+        self.active = id;
+    }
+
+    /// Tiene coerente la vista divisa: niente schede doppie o chiuse nei riquadri.
+    pub fn normalize_split(&mut self) {
+        let active = self.active;
+        let ids: Vec<TabId> = self.tabs.iter().map(|t| t.id).collect();
+        let Some(s) = self.split.as_mut() else {
+            return;
+        };
+        let before = s.others.len();
+        let mut seen = vec![active];
+        s.others.retain(|o| {
+            let keep = ids.contains(o) && !seen.contains(o);
+            seen.push(*o);
+            keep
+        });
+        if s.others.is_empty() {
+            self.split = None;
+        } else if s.others.len() != before {
+            s.equalize();
+            s.fix_sizes();
         }
     }
 
@@ -678,23 +839,47 @@ impl Model {
     }
 
     pub fn rename_group(&mut self, from: &str, to: &str) {
+        let to = to.trim();
         for t in self.tabs.iter_mut().filter(|t| t.group == from) {
-            t.group = to.trim().to_string();
+            t.group = to.to_string();
+        }
+        if let Some(col) = self.group_colors.remove(from)
+            && !to.is_empty()
+        {
+            self.group_colors.insert(to.to_string(), col);
         }
     }
 
+    /// Indice del colore del gruppo: quello scelto, altrimenti uno stabile ricavato dal nome
+    /// (mai il grigio, riservato a chi lo sceglie).
+    pub fn group_color_index(&self, group: &str) -> usize {
+        if let Some(&i) = self.group_colors.get(group) {
+            return usize::from(i) % GROUP_COLORS.len();
+        }
+        let h = group.bytes().fold(2166136261u32, |h, b| {
+            (h ^ u32::from(b)).wrapping_mul(16777619)
+        });
+        1 + (h as usize % (GROUP_COLORS.len() - 1))
+    }
+
+    pub fn group_color(&self, group: &str) -> [u8; 3] {
+        GROUP_COLORS[self.group_color_index(group)].1
+    }
+
+    /// Scambia il riquadro con il focus con il primo (dal primo: col secondo).
     pub fn swap_split(&mut self) {
         if let Some(s) = self.split.as_mut() {
-            std::mem::swap(&mut self.active, &mut s.other);
-            s.focus_second = false;
+            let j = s.focus.saturating_sub(1).min(s.others.len() - 1);
+            std::mem::swap(&mut self.active, &mut s.others[j]);
+            s.focus = 0;
         }
     }
 
     /// Tabs that are on screen right now (never eligible for hibernation).
     pub fn visible_tabs(&self) -> Vec<TabId> {
         let mut v = vec![self.active];
-        if let Some(s) = self.split {
-            v.push(s.other);
+        if let Some(s) = &self.split {
+            v.extend(s.others.iter().copied());
         }
         v
     }
@@ -746,6 +931,20 @@ mod tests {
         let b = m.open("https://b.test/", false);
         let c = m.open("https://c.test/", false);
         (m, a, b, c)
+    }
+
+    #[test]
+    fn group_colors_are_stable_and_follow_renames() {
+        let mut m = Model::new();
+        let a = m.group_color_index("Lavoro");
+        assert_eq!(a, m.group_color_index("Lavoro"));
+        assert_ne!(a, 0);
+        let id = m.open("https://a.test/", false);
+        m.set_group(id, "Lavoro");
+        m.group_colors.insert("Lavoro".into(), 2);
+        m.rename_group("Lavoro", "Scuola");
+        assert_eq!(m.group_color_index("Scuola"), 2);
+        assert!(!m.group_colors.contains_key("Lavoro"));
     }
 
     #[test]
@@ -848,6 +1047,37 @@ mod tests {
     }
 
     #[test]
+    fn split_view_takes_any_number_of_panes() {
+        let (mut m, a, b, c) = model3();
+        m.active = a;
+        m.open_in_split(b);
+        m.open_in_split(c);
+        let d = m.add_split_pane();
+        assert_eq!(m.visible_tabs(), vec![a, b, c, d]);
+        let s = m.split.clone().unwrap();
+        assert_eq!(s.sizes.len(), 4);
+        assert!((s.sizes.iter().sum::<f32>() - 1.0).abs() < 1e-4);
+        assert_eq!(m.focused_tab(), d);
+        // trascinare un divisore non rende un riquadro piu' piccolo del minimo
+        let sp = m.split.as_mut().unwrap();
+        sp.resize(0, 5.0);
+        assert!(sp.sizes[1] >= MIN_PANE - 1e-4);
+        assert!((sp.sizes.iter().sum::<f32>() - 1.0).abs() < 1e-4);
+        // attivare una scheda gia' visibile sposta solo il focus
+        m.activate(b);
+        assert_eq!(m.active, a);
+        assert_eq!(m.focused_tab(), b);
+        // chiudere riquadri e schede
+        m.close_pane(2);
+        assert_eq!(m.visible_tabs(), vec![a, b, d]);
+        m.close(d);
+        assert_eq!(m.visible_tabs(), vec![a, b]);
+        m.close_pane(0);
+        assert_eq!(m.active, b);
+        assert!(m.split.is_none());
+    }
+
+    #[test]
     fn duplicate_copies_url() {
         let (mut m, _, _, c) = model3();
         let d = m.duplicate(c).unwrap();
@@ -866,10 +1096,10 @@ mod tests {
         assert_eq!(m.tab(a).unwrap().group, "Ricerca");
         m.active = a;
         m.open_in_split(b);
-        assert_eq!(m.split.map(|s| s.other), Some(b));
+        assert_eq!(m.split.as_ref().map(|s| s.others.clone()), Some(vec![b]));
         m.open_in_split(c);
-        assert_eq!(m.split.map(|s| s.other), Some(c));
+        assert_eq!(m.split.as_ref().map(|s| s.others.clone()), Some(vec![b, c]));
         m.open_in_split(a);
-        assert_eq!(m.split.map(|s| s.other), Some(c));
+        assert_eq!(m.split.as_ref().map(|s| s.others.clone()), Some(vec![b, c]));
     }
 }

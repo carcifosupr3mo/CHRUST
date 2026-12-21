@@ -113,6 +113,15 @@ pub enum EngineEvent {
         tag: u64,
         json: String,
     },
+    /// Clic destro su un'immagine: Chrust mostra il suo menu (`menu-contestuale-immagine.png`).
+    /// `commands` sono i comandi nativi di WebView2 disponibili (es. `copyImage`, `saveImageAs`).
+    ImageMenu {
+        tab: TabId,
+        src: String,
+        commands: Vec<String>,
+        /// Punto del clic rispetto all'angolo della WebView.
+        at: (i32, i32),
+    },
     /// Audio started/stopped in the page (`IsDocumentPlayingAudio`).
     Audio {
         tab: TabId,
@@ -321,6 +330,11 @@ pub struct Engine {
     filter: Option<std::sync::Arc<dyn RequestFilter>>,
     extra_scripts: Vec<String>,
     ram: RamPolicy,
+    /// Argomenti del browser imposti dall'esterno (finestra aggiuntiva: identici alla principale,
+    /// altrimenti WebView2 rifiuta un secondo ambiente sullo stesso profilo).
+    args_override: Option<String>,
+    /// Argomenti con cui e' stato creato l'ambiente WebView2 di questo processo.
+    args_used: Option<String>,
     /// Numero di processi renderer ridotti con `EmptyWorkingSet` (diagnostica/selftest).
     trimmed_total: Rc<std::cell::Cell<u32>>,
     /// Ultima notifica web mostrata per scheda (per riportare il clic alla pagina).
@@ -338,6 +352,8 @@ pub struct Engine {
     download_ops: Rc<RefCell<HashMap<PathBuf, DownloadOp>>>,
     /// Tempo speso nel filtro richieste sul thread UI (misura continua, costo trascurabile).
     filter_stats: Rc<std::cell::Cell<FilterStats>>,
+    /// Menu immagine in attesa della scelta dell'utente (comandi nativi + deferral WebView2).
+    pending_menu: Rc<RefCell<Option<PendingMenu>>>,
     /// Motivo dell'ultimo download interrotto, per URL (letto una volta da `take_download_reason`).
     download_reasons: Rc<RefCell<HashMap<String, &'static str>>>,
     /// Cartella dati WebView2 (marker delle migrazioni per profilo).
@@ -352,6 +368,13 @@ type PendingPermission = (
     webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Deferral,
 );
 type DownloadOp = webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2DownloadOperation;
+
+/// Menu immagine aperto da Chrust: WebView2 aspetta la scelta tramite il deferral.
+struct PendingMenu {
+    args: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2ContextMenuRequestedEventArgs,
+    deferral: webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Deferral,
+    commands: Vec<(String, i32)>,
+}
 
 /// Testo per `COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON` (valori stabili dell'SDK WebView2).
 pub fn interrupt_reason_text(reason: i32) -> &'static str {
@@ -553,6 +576,8 @@ impl Engine {
             filter: None,
             extra_scripts: Vec::new(),
             ram: RamPolicy::default(),
+            args_override: None,
+            args_used: None,
             trimmed_total: Rc::new(std::cell::Cell::new(0)),
             notifications: Rc::new(RefCell::new(HashMap::new())),
             permission_requests: Rc::new(RefCell::new(HashMap::new())),
@@ -562,6 +587,7 @@ impl Engine {
             reserved_downloads: Rc::new(RefCell::new(std::collections::HashSet::new())),
             download_ops: Rc::new(RefCell::new(HashMap::new())),
             filter_stats: Rc::new(std::cell::Cell::new(FilterStats::default())),
+            pending_menu: Rc::new(RefCell::new(None)),
             download_reasons: Rc::new(RefCell::new(HashMap::new())),
             _marker: (),
             download_dir,
@@ -634,7 +660,12 @@ impl Engine {
             builder = builder.with_environment(env);
         } else {
             // Il primo WebView crea l'ambiente: gli argomenti valgono per tutti i profili.
-            builder = builder.with_additional_browser_args(browser_args(self.ram));
+            let args = self
+                .args_override
+                .clone()
+                .unwrap_or_else(|| browser_args(self.ram));
+            self.args_used = Some(args.clone());
+            builder = builder.with_additional_browser_args(args);
         }
         if !url.is_empty() {
             builder = builder.with_url(url);
@@ -700,12 +731,14 @@ impl Engine {
             );
         });
         let view = builder.build_as_child(parent)?;
+        tracing::info!("tab {id:?}: WebView pronta");
         let blocked = Rc::new(std::cell::Cell::new(0u32));
         self.install_filter_hook(id, &view, blocked.clone());
         self.install_accelerator_hook(id, &view);
         self.install_com_hooks(id, &view);
         self.install_download_guard(id, &view);
         self.install_audio_hook(id, &view);
+        self.install_context_menu_hook(id, &view);
         self.reset_auto_denied_notifications(&view, &opts.profile);
         self.tabs.insert(
             id,
@@ -1293,6 +1326,126 @@ impl Engine {
     }
 
     /// Audio-playing events (`ICoreWebView2_8`), used to protect tabs from suspension.
+    /// Clic destro sulle immagini: menu di Chrust al posto di quello di WebView2; gli altri
+    /// elementi della pagina mantengono il menu predefinito.
+    fn install_context_menu_hook(&self, id: TabId, view: &WebView) {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND, COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_IMAGE,
+            ICoreWebView2_11,
+        };
+        use webview2_com::{ContextMenuRequestedEventHandler, take_pwstr};
+        use windows::core::{Interface, PWSTR};
+        let Ok(core11) = view.webview().cast::<ICoreWebView2_11>() else {
+            return;
+        };
+        let (ev, wk) = (self.events.clone(), self.waker.clone());
+        let pending = self.pending_menu.clone();
+        let h = ContextMenuRequestedEventHandler::create(Box::new(move |_, args| {
+            let Some(args) = args else { return Ok(()) };
+            // SAFETY: COM objects valid for the duration of the callback; PWSTR values are
+            // freed by `take_pwstr`; the deferral is completed later on this same thread.
+            let (src, commands, deferral, at) = unsafe {
+                let target = args.ContextMenuTarget()?;
+                let mut kind = COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND::default();
+                target.Kind(&mut kind)?;
+                tracing::debug!("tab {id:?}: menu contestuale richiesto (tipo {})", kind.0);
+                if kind != COREWEBVIEW2_CONTEXT_MENU_TARGET_KIND_IMAGE {
+                    return Ok(());
+                }
+                // `HasSourceUri` puo' dire false anche per una <img> con src: si legge l'indirizzo
+                let mut s = PWSTR::null();
+                let src = if target.SourceUri(&mut s).is_ok() {
+                    take_pwstr(s)
+                } else {
+                    String::new()
+                };
+                if src.is_empty() {
+                    tracing::debug!("tab {id:?}: immagine senza indirizzo");
+                    return Ok(());
+                }
+                let items = args.MenuItems()?;
+                let mut n = 0u32;
+                items.Count(&mut n)?;
+                let mut commands = Vec::new();
+                for i in 0..n {
+                    let item = items.GetValueAtIndex(i)?;
+                    let mut name = PWSTR::null();
+                    item.Name(&mut name)?;
+                    let mut cid = 0i32;
+                    item.CommandId(&mut cid)?;
+                    commands.push((take_pwstr(name), cid));
+                }
+                let mut pt = windows::Win32::Foundation::POINT::default();
+                let _ = args.Location(&mut pt);
+                let deferral = args.GetDeferral()?;
+                args.SetHandled(true)?;
+                (src, commands, deferral, (pt.x, pt.y))
+            };
+            tracing::debug!(
+                "tab {id:?}: menu immagine con {} comandi nativi",
+                commands.len()
+            );
+            let names = commands.iter().map(|(n, _)| n.clone()).collect();
+            let old = pending.borrow_mut().replace(PendingMenu {
+                args: args.clone(),
+                deferral,
+                commands,
+            });
+            if let Some(old) = old {
+                // SAFETY: deferral valido, completato una sola volta.
+                let _ = unsafe { old.deferral.Complete() };
+            }
+            Self::push(
+                &ev,
+                &wk,
+                EngineEvent::ImageMenu {
+                    tab: id,
+                    src,
+                    commands: names,
+                    at,
+                },
+            );
+            Ok(())
+        }));
+        let mut token = 0i64;
+        // SAFETY: valid interface, handler and token.
+        match unsafe { core11.add_ContextMenuRequested(&h, &mut token) } {
+            Ok(()) => tracing::debug!("tab {id:?}: menu immagine di Chrust attivo"),
+            Err(e) => tracing::warn!("context menu hook failed: {e}"),
+        }
+    }
+
+    /// Esegue un comando nativo del menu immagine in attesa (`copyImage`, `saveImageAs`).
+    /// Restituisce false se non c'e' un menu in attesa o il comando non e' disponibile.
+    pub fn context_command(&mut self, name: &str) -> bool {
+        let Some(p) = self.pending_menu.borrow_mut().take() else {
+            return false;
+        };
+        let id = p.commands.iter().find(|(n, _)| n == name).map(|(_, c)| *c);
+        // SAFETY: args e deferral validi finche' il deferral non viene completato (qui).
+        unsafe {
+            if let Some(id) = id {
+                let r = p.args.SetSelectedCommandId(id);
+                tracing::debug!("comando {name} ({id}) del menu immagine: {r:?}");
+            }
+            let r = p.deferral.Complete();
+            tracing::debug!("menu immagine completato: {r:?}");
+        }
+        id.is_some()
+    }
+
+    /// Chiude il menu immagine in attesa senza eseguire nulla.
+    pub fn dismiss_context_menu(&mut self) {
+        if let Some(p) = self.pending_menu.borrow_mut().take() {
+            // SAFETY: deferral valido, completato una sola volta.
+            let _ = unsafe { p.deferral.Complete() };
+        }
+    }
+
+    pub fn has_context_menu(&self) -> bool {
+        self.pending_menu.borrow().is_some()
+    }
+
     fn install_audio_hook(&self, id: TabId, view: &WebView) {
         use webview2_com::IsDocumentPlayingAudioChangedEventHandler;
         use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_8;
@@ -1481,6 +1634,29 @@ impl Engine {
     pub fn zoom(&self, id: TabId, factor: f64) -> Result<(), EngineError> {
         Ok(self.tab(id)?.view.zoom(factor)?)
     }
+    /// Selftest: clic destro simulato nella pagina (punto in pixel CSS) via DevTools Protocol.
+    pub fn debug_right_click(&self, id: TabId, x: i32, y: i32) -> Result<(), EngineError> {
+        use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
+        use windows::core::HSTRING;
+        let core = self.tab(id)?.view.webview();
+        for kind in ["mousePressed", "mouseReleased"] {
+            let params = HSTRING::from(format!(
+                r#"{{"type":"{kind}","x":{x},"y":{y},"button":"right","buttons":2,"clickCount":1}}"#
+            ));
+            let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
+            // SAFETY: valid ICoreWebView2, HSTRING parameters live for the call, handler owned.
+            unsafe {
+                core.CallDevToolsProtocolMethod(
+                    &HSTRING::from("Input.dispatchMouseEvent"),
+                    &params,
+                    &done,
+                )
+            }
+            .map_err(|e| EngineError::Com(e.to_string()))?;
+        }
+        Ok(())
+    }
+
     pub fn open_devtools(&self, id: TabId) -> Result<(), EngineError> {
         self.tab(id)?.view.open_devtools();
         Ok(())
@@ -1647,6 +1823,18 @@ impl Engine {
 
     /// Imposta la politica RAM. Gli argomenti del browser valgono solo per l'ambiente ancora da
     /// creare; il livello memoria delle schede si aggiorna subito.
+    pub fn set_browser_args(&mut self, args: Option<String>) {
+        self.args_override = args.filter(|a| !a.trim().is_empty());
+    }
+
+    /// Argomenti del browser in uso (o che verranno usati) da questo processo.
+    pub fn browser_args_in_use(&self) -> String {
+        self.args_used
+            .clone()
+            .or_else(|| self.args_override.clone())
+            .unwrap_or_else(|| browser_args(self.ram))
+    }
+
     pub fn set_ram_policy(&mut self, policy: RamPolicy) {
         self.ram = policy;
         for tab in self.tabs.values_mut() {

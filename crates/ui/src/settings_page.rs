@@ -483,7 +483,15 @@ impl SettingsState {
     ) {
         let st = &v.st;
         widgets::card(ui, c, |ui| {
-            widgets::card_title(ui, c, "Avvio", Some("Cosa aprire quando avvii Chrust"));
+            let ws_name = st
+                .workspaces
+                .iter()
+                .find(|w| w.id == st.active_workspace)
+                .map_or("attivo", |w| w.name.as_str());
+            let hint = format!(
+                "Cosa aprire quando avvii Chrust. Avvio, Home e ricerca valgono solo per il workspace \"{ws_name}\""
+            );
+            widgets::card_title(ui, c, "Avvio", Some(&hint));
             if let Some(x) = widgets::segmented(
                 ui,
                 c,
