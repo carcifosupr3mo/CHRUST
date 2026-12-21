@@ -22,11 +22,27 @@ codegen-units = 1
 strip = true
 panic = "unwind"
 
+# Verifiche locali: ottimizzato come una release ma senza LTO, si ricompila in pochi secondi.
+# Non va distribuito.
+[profile.verifica]
+inherits = "release"
+lto = "off"
+codegen-units = 64
+incremental = true
+strip = false
+
 # The ad-block parser is slow without optimisations: keep it fast even in dev builds.
 [profile.dev.package.adblock]
 opt-level = 3
 
 [profile.dev.package.argon2]
+opt-level = 3
+
+# Decodifica delle immagini delle schede: i tempi misurati nel selftest devono avere senso.
+[profile.dev.package.image]
+opt-level = 3
+
+[profile.dev.package.zune-jpeg]
 opt-level = 3
 
 [profile.dev.package.blake2]

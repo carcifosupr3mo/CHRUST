@@ -19,8 +19,6 @@ pub struct Resources {
     pub pending_hibernate: HashSet<u64>,
     /// RAM estimate taken when the hibernation was requested (before other tabs die).
     pub pending_est: HashMap<u64, f64>,
-    /// Scroll positions to restore once a re-created tab finishes loading.
-    pub pending_scroll: HashMap<u64, (f64, f64)>,
     /// Last page state answers, keyed by tab (used by the self-test).
     pub last_state: HashMap<u64, String>,
     /// Results of `Engine::eval_cb` (tab, tag, json), consumed by the self-test.
@@ -84,7 +82,6 @@ impl Resources {
             saved_mb: 0.0,
             pending_hibernate: HashSet::new(),
             pending_est: HashMap::new(),
-            pending_scroll: HashMap::new(),
             last_state: HashMap::new(),
             evals: Vec::new(),
             got_snapshot: false,

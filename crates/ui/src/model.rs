@@ -220,6 +220,8 @@ pub enum TabState {
 #[derive(Debug, Clone)]
 pub struct TabModel {
     pub id: TabId,
+    /// Identificatore stabile tra un avvio e l'altro (nome dell'anteprima su disco).
+    pub uid: String,
     pub url: String,
     pub title: String,
     /// Titolo fisso scelto dall'utente (vuoto = titolo automatico della pagina).
@@ -254,12 +256,19 @@ pub struct TabModel {
     pub nav_idx: usize,
     /// Vero mentre stiamo eseguendo Back/Forward sulla cronologia della scheda.
     pub nav_jumping: bool,
+    /// Parte di `nav_history` che anche la WebView attuale conosce (indici compresi): fuori da
+    /// qui indietro/avanti riaprono l'indirizzo salvato.
+    in_view: Option<(usize, usize)>,
 }
+
+/// Pagine ricordate per ogni scheda.
+const MAX_NAV: usize = 50;
 
 impl TabModel {
     fn new(id: TabId, url: &str) -> Self {
         Self {
             id,
+            uid: common::new_uid(),
             url: url.to_string(),
             title: String::new(),
             custom_title: String::new(),
@@ -281,6 +290,7 @@ impl TabModel {
             nav_history: vec![url.to_string()],
             nav_idx: 0,
             nav_jumping: false,
+            in_view: None,
         }
     }
 
@@ -298,6 +308,7 @@ impl TabModel {
         }
         if self.nav_jumping {
             self.nav_jumping = false;
+            self.landed_on(url);
             return;
         }
         if self.nav_history.get(self.nav_idx).map(String::as_str) == Some(url) {
@@ -306,6 +317,95 @@ impl TabModel {
         self.nav_history.truncate(self.nav_idx + 1);
         self.nav_history.push(url.to_string());
         self.nav_idx = self.nav_history.len() - 1;
+        if let Some((_, hi)) = &mut self.in_view {
+            *hi = self.nav_idx;
+        }
+        let extra = self.nav_history.len().saturating_sub(MAX_NAV);
+        if extra > 0 {
+            self.nav_history.drain(..extra);
+            self.nav_idx -= extra;
+            self.in_view = self
+                .in_view
+                .map(|(lo, hi)| (lo.saturating_sub(extra), hi - extra));
+        }
+    }
+
+    /// Dopo indietro/avanti la pagina arrivata puo' non essere quella attesa (rimandi, voci
+    /// saltate dal motore): l'indice segue la pagina vera.
+    fn landed_on(&mut self, url: &str) {
+        if self.nav_history.get(self.nav_idx).map(String::as_str) == Some(url) {
+            return;
+        }
+        let near = (0..self.nav_history.len())
+            .filter(|&i| self.nav_history[i] == url)
+            .min_by_key(|&i| i.abs_diff(self.nav_idx));
+        match near {
+            Some(i) => self.nav_idx = i,
+            None => {
+                if let Some(e) = self.nav_history.get_mut(self.nav_idx) {
+                    *e = url.to_string();
+                }
+            }
+        }
+    }
+
+    /// Cambio di indirizzo senza ricaricare la pagina (`pushState`, `replaceState`, ritorno).
+    pub fn moved_in_page(&mut self, url: &str, kind: &str) {
+        match kind {
+            "push" => {
+                self.nav_jumping = false;
+                self.push_nav(url);
+            }
+            "replace" => {
+                if let Some(e) = self.nav_history.get_mut(self.nav_idx) {
+                    *e = url.to_string();
+                }
+            }
+            "pop" if !self.nav_jumping => {
+                let is = |i: Option<usize>| {
+                    i.is_some_and(|i| self.nav_history.get(i).map(String::as_str) == Some(url))
+                };
+                if is(self.nav_idx.checked_sub(1)) {
+                    self.nav_idx -= 1;
+                } else if is(self.nav_idx.checked_add(1)) {
+                    self.nav_idx += 1;
+                } else {
+                    self.push_nav(url);
+                }
+            }
+            "pop" => self.push_nav(url),
+            _ => {}
+        }
+    }
+
+    /// La WebView e' appena nata: conosce solo la pagina attuale.
+    pub fn view_created(&mut self) {
+        self.in_view = Some((self.nav_idx, self.nav_idx));
+    }
+
+    /// La pagina alla posizione attuale e' stata riaperta dal suo indirizzo.
+    pub fn view_jumped(&mut self) {
+        if self.in_view.is_some() {
+            self.view_created();
+        }
+    }
+
+    /// La voce `idx` si raggiunge con indietro/avanti della WebView.
+    pub fn in_view(&self, idx: usize) -> bool {
+        self.in_view
+            .is_some_and(|(lo, hi)| (lo..=hi).contains(&idx))
+    }
+
+    /// Cronologia salvata con la sessione: accettata solo se contiene la pagina attuale.
+    pub fn restore_nav(&mut self, list: Vec<String>, idx: usize) {
+        let ok = list.len() <= MAX_NAV
+            && list.get(idx).is_some_and(|u| *u == self.url)
+            && list.iter().all(|u| !u.is_empty() && u.len() <= 8192);
+        if ok {
+            self.nav_history = list;
+            self.nav_idx = idx;
+            self.in_view = None;
+        }
     }
 
     pub fn step_back(&mut self) -> Option<String> {
@@ -348,8 +448,7 @@ impl TabModel {
 
 #[derive(Debug, Clone)]
 pub struct ClosedTab {
-    pub url: String,
-    pub title: String,
+    pub tab: TabModel,
     pub index: usize,
 }
 
@@ -368,6 +467,8 @@ pub struct Model {
     pub tabs: Vec<TabModel>,
     pub active: TabId,
     pub closed: VecDeque<ClosedTab>,
+    /// Schede chiuse che non si possono piu' riaprire: la loro immagine su disco va cancellata.
+    pub forgotten: Vec<String>,
     pub layout: TabLayout,
     pub theme: ThemeMode,
     /// Palette loaded from `theme.toml` (overrides `theme` when set).
@@ -578,13 +679,11 @@ impl Model {
         let idx = self.index_of(id)?;
         let t = self.tabs.remove(idx);
         if !t.is_native() {
-            self.closed.push_back(ClosedTab {
-                url: t.url,
-                title: t.title,
-                index: idx,
-            });
+            self.closed.push_back(ClosedTab { tab: t, index: idx });
             while self.closed.len() > CLOSED_STACK {
-                self.closed.pop_front();
+                if let Some(old) = self.closed.pop_front() {
+                    self.forgotten.push(old.tab.uid);
+                }
             }
         }
         if let Some(pos) = self
@@ -613,9 +712,22 @@ impl Model {
 
     pub fn reopen_closed(&mut self) -> Option<TabId> {
         let c = self.closed.pop_back()?;
-        let id = self.open(&c.url, false);
+        let id = self.open(&c.tab.url, false);
         if let Some(t) = self.tab_mut(id) {
-            t.title = c.title;
+            // stessa scheda di prima: titolo, gruppo, scorrimento, indietro/avanti
+            *t = TabModel {
+                id,
+                loading: false,
+                crashed: false,
+                audio: false,
+                media_capture: false,
+                dirty: false,
+                downloads: 0,
+                state: TabState::Hibernated,
+                nav_jumping: false,
+                in_view: None,
+                ..c.tab
+            };
         }
         let from = self.tabs.len() - 1;
         let to = c.index.min(from);
@@ -911,6 +1023,115 @@ impl Model {
             v.extend(s.others.iter().copied());
         }
         v
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+
+    fn tab(url: &str) -> TabModel {
+        TabModel::new(1, url)
+    }
+
+    #[test]
+    fn in_page_moves_follow_the_real_position() {
+        let mut t = tab("https://v.example/");
+        t.view_created();
+        t.moved_in_page("https://v.example/a", "push");
+        t.moved_in_page("https://v.example/b", "push");
+        t.moved_in_page("https://v.example/b2", "replace");
+        assert_eq!(t.nav_history.len(), 3);
+        assert_eq!(t.nav_history[2], "https://v.example/b2");
+        // indietro dal pulsante del mouse o dalla pagina: nessuna voce nuova
+        t.moved_in_page("https://v.example/a", "pop");
+        assert_eq!((t.nav_idx, t.can_forward()), (1, true));
+        t.moved_in_page("https://v.example/b2", "pop");
+        assert_eq!(t.nav_idx, 2);
+        // un'ancora nuova e' una pagina in piu'
+        t.moved_in_page("https://v.example/b2#c", "pop");
+        assert_eq!((t.nav_idx, t.nav_history.len()), (3, 4));
+        assert!(t.in_view(0) && t.in_view(3));
+    }
+
+    #[test]
+    fn after_waking_only_the_current_page_is_in_the_view() {
+        let mut t = tab("https://a.example/");
+        t.push_nav("https://b.example/");
+        t.push_nav("https://c.example/");
+        t.view_created();
+        assert!(t.in_view(2) && !t.in_view(1));
+        // indietro: si riapre l'indirizzo, e la WebView riparte da li'
+        assert_eq!(t.step_back().as_deref(), Some("https://b.example/"));
+        t.view_jumped();
+        assert!(t.in_view(1) && !t.in_view(2) && !t.in_view(0));
+        t.push_nav("https://d.example/");
+        assert_eq!(t.nav_history.len(), 3);
+        assert!(t.in_view(1) && t.in_view(2));
+    }
+
+    #[test]
+    fn redirects_on_back_do_not_shift_the_index() {
+        let mut t = tab("https://a.example/");
+        t.push_nav("https://b.example/");
+        t.push_nav("https://c.example/");
+        t.step_back();
+        t.nav_jumping = true;
+        t.push_nav("https://b.example/nuovo");
+        assert_eq!(t.nav_idx, 1);
+        assert_eq!(t.nav_history[1], "https://b.example/nuovo");
+        t.step_back();
+        t.nav_jumping = true;
+        // il motore ha saltato una voce
+        t.push_nav("https://c.example/");
+        assert_eq!(t.nav_idx, 2);
+    }
+
+    #[test]
+    fn saved_history_is_bounded_and_checked() {
+        let mut t = tab("https://p.example/0");
+        t.view_created();
+        for i in 1..80 {
+            t.push_nav(&format!("https://p.example/{i}"));
+        }
+        assert_eq!(t.nav_history.len(), MAX_NAV);
+        assert_eq!(t.nav_history[t.nav_idx], "https://p.example/79");
+        assert!(t.in_view(0) && t.in_view(t.nav_idx));
+        let mut r = tab("https://p.example/79");
+        r.restore_nav(t.nav_history.clone(), t.nav_idx);
+        assert!(r.can_back() && !r.in_view(r.nav_idx));
+        // indice sbagliato o pagina diversa: si tiene solo la pagina attuale
+        let mut r = tab("https://p.example/79");
+        r.restore_nav(t.nav_history.clone(), 3);
+        r.restore_nav(t.nav_history, 900);
+        assert!(!r.can_back());
+    }
+
+    #[test]
+    fn reopened_tab_keeps_group_history_and_scroll() {
+        let mut m = Model::new();
+        m.open(NEWTAB_URL, false);
+        let id = m.open("https://a.example/", false);
+        let uid = {
+            let t = m.tab_mut(id).unwrap();
+            t.push_nav("https://a.example/2");
+            t.url = "https://a.example/2".into();
+            t.group = "Lavoro".into();
+            t.scroll = (0.0, 700.0);
+            t.audio = true;
+            t.uid.clone()
+        };
+        m.close(id);
+        let back = m.reopen_closed().unwrap();
+        let t = m.tab(back).unwrap();
+        assert_eq!((t.group.as_str(), t.scroll.1), ("Lavoro", 700.0));
+        assert!(t.can_back() && !t.audio && t.uid == uid);
+        // oltre le 25 riapribili, l'immagine della scheda va cancellata
+        for i in 0..CLOSED_STACK + 1 {
+            let id = m.open(&format!("https://x.example/{i}"), false);
+            m.close(id);
+        }
+        assert_eq!(m.forgotten.len(), 1);
     }
 }
 

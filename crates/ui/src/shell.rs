@@ -174,6 +174,8 @@ pub struct Shell {
     /// Download di file eseguibili in attesa di conferma: (id download, nome file), in ordine.
     pub download_prompts: Vec<(u64, String)>,
     info_bars: Vec<InfoBar>,
+    /// Immagini delle pagine che si stanno risvegliando, disegnate finche' la pagina e' pronta.
+    pub previews: std::collections::HashMap<TabId, egui::TextureHandle>,
     /// (id, utente) delle credenziali compilabili nella pagina attiva.
     pub fill_options: Vec<(String, String)>,
     fill_picker_open: bool,
@@ -257,6 +259,7 @@ impl Shell {
             permission_prompt: None,
             download_prompts: Vec::new(),
             info_bars: Vec::new(),
+            previews: Default::default(),
             fill_options: Vec::new(),
             fill_picker_open: false,
             pages: crate::pages::PagesState::default(),

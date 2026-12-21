@@ -19,6 +19,7 @@ mod background;
 mod ext;
 mod gweb;
 mod update;
+mod waking;
 
 struct PendingLogin {
     url: String,
@@ -163,6 +164,9 @@ pub struct BrowserApp {
     healthy: bool,
     /// Pagine bloccate che l'utente ha scelto di aspettare.
     waiting_pages: HashMap<TabId, std::time::Instant>,
+    /// Immagini e stato delle schede ibernate.
+    pub(crate) snapshots: crate::snapshot::Snapshots,
+    pub(crate) wake: waking::WakeState,
 }
 
 /// Funzionamento regolare dopo il quale un avvio e' considerato riuscito.
@@ -293,6 +297,7 @@ impl BrowserApp {
             feat.settings.auto_update && test.is_none() && !secondary,
             test.is_none() && !secondary,
         );
+        let snapshots = crate::snapshot::Snapshots::new(paths.thumbnails());
         let mut app = Self {
             model,
             shell: Shell::new(),
@@ -345,6 +350,8 @@ impl BrowserApp {
             first_frame: None,
             healthy: false,
             waiting_pages: HashMap::new(),
+            snapshots,
+            wake: Default::default(),
         };
         app.init_background();
         app.shell.onboarding.open =
@@ -513,6 +520,16 @@ impl BrowserApp {
                         t["scroll_x"].as_f64().unwrap_or(0.0),
                         t["scroll_y"].as_f64().unwrap_or(0.0),
                     );
+                    if let Some(uid) = t["uid"].as_str().filter(|u| u.len() == 32) {
+                        m.uid = uid.to_string();
+                    }
+                    if let Some(nav) = t["nav"].as_array() {
+                        let list = nav
+                            .iter()
+                            .filter_map(|u| u.as_str().map(str::to_string))
+                            .collect();
+                        m.restore_nav(list, t["nav_idx"].as_u64().unwrap_or(0) as usize);
+                    }
                     if !m.is_native() {
                         m.state = TabState::Hibernated;
                     }
@@ -569,6 +586,7 @@ impl BrowserApp {
                     "url": t.url, "title": t.title, "custom_title": t.custom_title,
                     "pinned": t.pinned, "group": t.group,
                     "scroll_x": t.scroll.0, "scroll_y": t.scroll.1,
+                    "uid": t.uid, "nav": t.nav_history, "nav_idx": t.nav_idx,
                 })
             })
             .collect();
@@ -724,6 +742,9 @@ impl BrowserApp {
                     {
                         self.lib.record_visit(&url, &t.title);
                         t.push_nav(&url);
+                        if !crate::snapshot::same_page(&t.url, &url) {
+                            t.scroll = (0.0, 0.0);
+                        }
                         t.url = url;
                         self.session_dirty = true;
                     }
@@ -757,8 +778,8 @@ impl BrowserApp {
                         // login/logout Google nel browser: ricontrolla i cookie di sessione
                         self.probe_google_web();
                     }
-                    if !loading && let Some((x, y)) = self.res.pending_scroll.remove(&tab) {
-                        let _ = self.engine.eval(tab, &format!("window.scrollTo({x},{y})"));
+                    if !loading {
+                        self.page_loaded(tab);
                     }
                 }
                 EngineEvent::NewTab { url, .. } => {
@@ -817,11 +838,15 @@ impl BrowserApp {
                 EngineEvent::State { tab, json } => {
                     if self.res.pending_hibernate.remove(&tab) {
                         self.finalize_hibernate(tab, &json);
+                    } else if self.leaving_state(tab, &json) {
+                        // fotografia di una scheda appena lasciata
                     } else {
                         self.res.last_state.insert(tab, json);
                     }
                 }
+                EngineEvent::Preview { tab, jpeg } => self.leaving_image(tab, jpeg),
                 EngineEvent::Crashed { tab, kind } => {
+                    self.reveal(tab);
                     tracing::warn!("tab {tab} crashed (kind {kind})");
                     self.engine.close_tab(tab);
                     if let Some(t) = self.model.tab_mut(tab) {
@@ -1084,8 +1109,10 @@ impl BrowserApp {
         };
         // stato "modulo modificato"/"camera-microfono" solo dal documento attuale della scheda:
         // un messaggio tardivo della pagina precedente non deve proteggere la nuova
-        let same_doc = matches!(v["t"].as_str(), Some("dirty" | "media"))
-            && self.trusted_top_url(tab, source).is_some();
+        let same_doc = matches!(
+            v["t"].as_str(),
+            Some("dirty" | "media" | "scroll" | "restored")
+        ) && self.trusted_top_url(tab, source).is_some();
         let Some(t) = self.model.tab_mut(tab) else {
             return;
         };
@@ -1097,6 +1124,13 @@ impl BrowserApp {
                     .as_str()
                     .and_then(|h| validated_loc(&real, source, h))
                 {
+                    let kind = v["k"].as_str().unwrap_or("");
+                    if v["top"].as_bool() == Some(true) {
+                        t.moved_in_page(&h, kind);
+                    }
+                    if kind == "dom" {
+                        self.wake.dom_ready.push(tab);
+                    }
                     t.url = h;
                     let url = t.url.clone();
                     if self.cosmetic_done.get(&tab) != Some(&url) {
@@ -1168,6 +1202,13 @@ impl BrowserApp {
                     .unwrap_or_default();
                 self.on_gmail_feed(tab, unread, items, source);
             }
+            Some("scroll") if same_doc => {
+                let at = |k: &str| v[k].as_f64().filter(|n| n.is_finite()).unwrap_or(0.0);
+                t.scroll = (at("x"), at("y"));
+                self.session_dirty = true;
+                self.page_settled(tab);
+            }
+            Some("restored") if same_doc => self.reveal(tab),
             Some("dirty") if same_doc => t.dirty = v["v"].as_bool().unwrap_or(false),
             Some("media") if same_doc => t.media_capture = v["v"].as_bool().unwrap_or(false),
             Some("pw") => {
@@ -1334,10 +1375,18 @@ impl BrowserApp {
     fn finalize_hibernate(&mut self, id: TabId, json: &str) {
         let state: serde_json::Value =
             serde_json::from_str(json).unwrap_or(serde_json::Value::Null);
-        // A form edited since the last check protects the tab (§5.5.2).
-        if state["dirty"].as_bool() == Some(true) {
+        // A form edited since the last check protects the tab (§5.5.2). Se e' l'utente a
+        // ibernarla, basta che ogni campo compilato si possa rimettere com'era.
+        let asked = self.wake.asked.remove(&id);
+        let safe = asked && self.feat.settings.hibernate_previews && state["lossless"] == true;
+        if state["dirty"].as_bool() == Some(true) && !safe {
             if let Some(t) = self.model.tab_mut(id) {
                 t.dirty = true;
+            }
+            if asked {
+                self.shell.notice = Some(
+                    "Scheda non ibernata: contiene dati compilati che andrebbero persi".into(),
+                );
             }
             return;
         }
@@ -1356,7 +1405,9 @@ impl BrowserApp {
             );
             t.state = TabState::Hibernated;
             t.loading = false;
+            t.dirty = false;
         }
+        self.hibernated(id, &state);
         self.engine.close_tab(id);
         self.res.saved_mb += est;
         self.session_dirty = true;
@@ -1640,7 +1691,10 @@ impl BrowserApp {
                 }
             }
             Action::FreezeTab(id) => self.freeze_tab(id),
-            Action::HibernateTab(id) => self.hibernate_tab(id),
+            Action::HibernateTab(id) => {
+                self.wake.asked.insert(id);
+                self.hibernate_tab(id);
+            }
             Action::HibernateInactive => self.hibernate_inactive(),
             Action::OpenMonitor => self.shell.monitor_open = true,
             Action::SwitchWorkspace(id) => self.switch_workspace(&id),
@@ -2220,10 +2274,14 @@ impl BrowserApp {
         t.url = url.to_string();
         t.title.clear();
         t.scroll = (0.0, 0.0);
+        if !record {
+            t.view_jumped();
+        }
         let native = ui::model::NativePage::from_url(url).is_some();
         if native {
             t.loading = false;
         }
+        self.reveal(id);
         if !native && had_view {
             let _ = self.engine.load_url(id, url);
         } else if native && had_view {
@@ -2246,11 +2304,15 @@ impl BrowserApp {
         };
         let target_native = ui::model::NativePage::from_url(&target).is_some();
         if !was_native && !target_native && self.engine.has_tab(id) {
-            let can_wv = if back {
-                self.engine.can_go_back(id)
-            } else {
-                self.engine.can_go_forward(id)
-            };
+            // la WebView conosce solo le pagine aperte da quando esiste (non quelle di prima di
+            // un'ibernazione o di un riavvio)
+            let known = self.model.tab(id).is_some_and(|t| t.in_view(t.nav_idx));
+            let can_wv = known
+                && if back {
+                    self.engine.can_go_back(id)
+                } else {
+                    self.engine.can_go_forward(id)
+                };
             if can_wv {
                 if let Some(t) = self.model.tab_mut(id) {
                     t.nav_jumping = true;
@@ -2364,6 +2426,8 @@ impl BrowserApp {
         self.engine.close_tab(id);
         self.res.pending_hibernate.remove(&id);
         self.waiting_pages.remove(&id);
+        self.wake.forget(id);
+        self.shell.previews.remove(&id);
         self.shell.close_info_bar(&format!("hang{id}"));
         self.shell.close_info_bar(&format!("frame{id}"));
         if self.model.tabs.is_empty() {
@@ -2402,40 +2466,60 @@ impl BrowserApp {
         }
     }
 
+    /// Crea la WebView della scheda con profilo, tema, zoom e silenzio che le spettano.
+    fn create_view(&mut self, id: TabId, frame: &eframe::Frame, px: PxRect) -> bool {
+        let Some(t) = self.model.tab(id) else {
+            return false;
+        };
+        let (url, muted) = (t.url.clone(), t.muted);
+        let zoom = if (t.zoom - 1.0).abs() < f64::EPSILON {
+            self.lib.zoom_for(&host_of(&url))
+        } else {
+            t.zoom
+        };
+        let dark = match self.feat.dark_mode() {
+            DarkMode::Off if !self.feat.dark_for(&host_of(&url)) => None,
+            _ => Some(true),
+        };
+        let opts = TabOptions {
+            profile: self.model.active_ws.clone(),
+            dark,
+        };
+        if let Err(e) = self.engine.create_tab(id, frame, &url, px, &opts) {
+            tracing::error!("cannot create WebView: {e}");
+            return false;
+        }
+        if let Some(t) = self.model.tab_mut(id) {
+            t.view_created();
+        }
+        if muted {
+            let _ = self.engine.set_muted(id, true);
+        }
+        if (zoom - 1.0).abs() > f64::EPSILON {
+            let _ = self.engine.zoom(id, zoom);
+        }
+        true
+    }
+
     /// Creates missing WebViews for visible tabs (waking hibernated ones) and places everything.
     fn sync_views(&mut self, frame: &eframe::Frame) {
         let out = std::mem::take(&mut self.last_output);
         if let Some(id) = self.prewarm.take()
             && !self.engine.has_tab(id)
             && let Some((_, rect)) = out.panes.first()
-            && let Some(t) = self.model.tab(id)
         {
-            let url = t.url.clone();
-            let opts = TabOptions {
-                profile: self.model.active_ws.clone(),
-                dark: match self.feat.dark_mode() {
-                    DarkMode::Off if !self.feat.dark_for(&host_of(&url)) => None,
-                    _ => Some(true),
-                },
-            };
             let px = self.px(*rect);
-            match self.engine.create_tab(id, frame, &url, px, &opts) {
-                Ok(()) => {
-                    let scroll = t.scroll;
-                    if scroll != (0.0, 0.0) {
-                        self.res.pending_scroll.insert(id, scroll);
-                    }
-                    let now = self.res.clock.now_ms();
-                    if let Some(m) = self.model.tab_mut(id) {
-                        // pronta ma nascosta: se non viene aperta il gestore risorse la congela
-                        // e poi la iberna come ogni altra scheda in background
-                        m.state = TabState::Active;
-                        m.last_used_ms = now;
-                    }
-                    self.prewarmed += 1;
-                    tracing::debug!("scheda {id} preparata al passaggio del mouse");
+            self.prepare_wake(id, false);
+            if self.create_view(id, frame, px) {
+                let now = self.res.clock.now_ms();
+                if let Some(m) = self.model.tab_mut(id) {
+                    // pronta ma nascosta: se non viene aperta il gestore risorse la congela
+                    // e poi la iberna come ogni altra scheda in background
+                    m.state = TabState::Active;
+                    m.last_used_ms = now;
                 }
-                Err(e) => tracing::warn!("pre-apertura scheda non riuscita: {e}"),
+                self.prewarmed += 1;
+                tracing::debug!("scheda {id} preparata al passaggio del mouse");
             }
         }
         let now = self.res.clock.now_ms();
@@ -2449,37 +2533,17 @@ impl BrowserApp {
             }
             let px = self.px(*rect);
             if !self.engine.has_tab(*id) {
-                let (url, scroll, muted) = (t.url.clone(), t.scroll, t.muted);
-                let zoom = if (t.zoom - 1.0).abs() < f64::EPSILON {
-                    self.lib.zoom_for(&host_of(&url))
-                } else {
-                    t.zoom
-                };
-                let dark = match self.feat.dark_mode() {
-                    DarkMode::Off if !self.feat.dark_for(&host_of(&url)) => None,
-                    _ => Some(true),
-                };
-                let opts = TabOptions {
-                    profile: self.model.active_ws.clone(),
-                    dark,
-                };
-                match self.engine.create_tab(*id, frame, &url, px, &opts) {
-                    Ok(()) => {
-                        if scroll != (0.0, 0.0) {
-                            self.res.pending_scroll.insert(*id, scroll);
-                        }
-                        if muted {
-                            let _ = self.engine.set_muted(*id, true);
-                        }
-                        if (zoom - 1.0).abs() > f64::EPSILON {
-                            let _ = self.engine.zoom(*id, zoom);
-                        }
-                    }
-                    Err(e) => {
-                        tracing::error!("cannot create WebView: {e}");
-                        continue;
-                    }
+                // prima l'immagine salvata: la creazione della WebView blocca la finestra per
+                // un attimo e deve avvenire quando l'immagine e' gia' a schermo
+                if self.prepare_wake(*id, true) {
+                    continue;
                 }
+                if !self.create_view(*id, frame, px) {
+                    continue;
+                }
+                self.cover_while_waking(*id);
+            } else {
+                self.show_prepared(*id);
             }
             if let Some(m) = self.model.tab_mut(*id) {
                 m.state = TabState::Active;
@@ -2497,6 +2561,7 @@ impl BrowserApp {
         if out.covering && holes.is_empty() {
             self.engine.hide_all();
         } else {
+            self.snapshot_leaving(&placements);
             self.engine.layout(&placements);
             self.engine.clip_views(&holes);
         }
@@ -2612,6 +2677,7 @@ impl eframe::App for BrowserApp {
             self.shell.top_sites = self.lib.top_sites.clone();
             self.lib.dirty = false;
         }
+        self.tick_waking(&ctx);
         self.update_fill_options();
         let host = self
             .model

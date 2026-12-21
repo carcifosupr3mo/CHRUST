@@ -1,17 +1,23 @@
 //! Gruppi di prove indipendenti (`--selftest --group <nome>`): ognuno parte da un profilo vuoto,
 //! in un processo suo, quindi si possono eseguire insieme.
 
+#[path = "hibernation.rs"]
+mod hibernation;
+
 use super::{Action, BrowserApp, STEP_TIMEOUT, SelfTest, TabId, nav, shot, title_of};
 
 /// Valori da ricordare tra un passo e l'altro.
 #[derive(Default)]
 pub(super) struct Memo {
     tab: TabId,
+    other: TabId,
+    text: String,
 }
 
 pub(super) fn drive_group(t: &mut SelfTest, app: &mut BrowserApp, group: &str) {
     match group {
         "crash" => crashes(t, app),
+        "ibernazione" => hibernation::drive(t, app),
         _ => {
             t.check("gruppo_esistente", false, group);
             t.finish();

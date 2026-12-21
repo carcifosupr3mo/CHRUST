@@ -861,6 +861,18 @@ impl SettingsState {
                 actions,
             );
             ui.add_space(8.0);
+            if let Some(x) = widgets::toggle_row(
+                ui,
+                c,
+                "hibernate_previews",
+                "Ibernazione invisibile",
+                Some(
+                    "Al ritorno su una scheda ibernata la pagina appare subito com'era, con scorrimento e campi compilati (mai password, carte o codici). Le immagini sono cifrate e restano su questo PC",
+                ),
+                st.hibernate_previews,
+            ) {
+                actions.push(set("hibernate_previews", x.to_string()));
+            }
             if widgets::primary_button(ui, c, "Iberna subito le schede inattive").clicked() {
                 actions.push(Action::HibernateInactive);
             }

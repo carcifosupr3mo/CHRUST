@@ -6,7 +6,7 @@
 - Password e cookie di Chrome non decifrabili direttamente (import tramite CSV).
 - EcoQoS/priorità ridotta sui renderer sospesi e `EmptyWorkingSet`: non applicati, perché WebView2 non permette di associare in modo affidabile un renderer a una scheda; la riduzione RAM si basa su `TrySuspend` + `MemoryUsageTargetLevel=Low` e sulla distruzione della WebView (ibernazione).
 - RAM e CPU "per scheda" nel Monitor sono stime (RAM totale WebView2 divisa per le schede vive); la CPU mostrata è quella della shell.
-- Le schede ibernate ripristinano URL, titolo e scroll; la cronologia indietro/avanti interna della scheda non viene ricostruita. Nessuna miniatura WebP (nessun encoder WebP lato Rust senza dipendenze pesanti).
+- Le schede ibernate ripristinano immagine, scorrimento, campi e indirizzi indietro/avanti (vedi "Ibernazione invisibile"); le pagine indietro/avanti vengono ricaricate, non riprese dalla memoria.
 - Il prompt dei permessi (camera/microfono/...) è quello nativo di WebView2, non un overlay egui; dalla v1.5.0 i `window.open` con dimensioni o posizione sono popup veri, quelli semplici restano schede.
 
 
@@ -98,3 +98,8 @@
 - La copia dei dati comprende database, impostazioni, tema, sessione, archivio password e filtri personali, non i profili WebView2 (cookie e cache), che nessuna versione di Chrust modifica.
 - Una versione che si avvia bene e si guasta dopo i primi 8 secondi non viene annullata.
 - Modalita' sicura: tre chiusure forzate entro 8 secondi dall'avvio contano come avvii falliti. L'avviso "non risponde" arriva solo quando provi a usare la pagina bloccata (e' WebView2 ad accorgersene).
+## Ibernazione invisibile
+- Le pagine che ricostruiscono il contenuto dopo il caricamento (feed infiniti) possono non raggiungere lo stesso punto: Chrust ci prova per 2,5 secondi, poi mostra la pagina dov'e'.
+- Campi in riquadri di altri siti (iframe), editor ricchi (`contenteditable`) e menu a scelta multipla non vengono salvati: quelle schede restano protette dall'ibernazione automatica.
+- L'esclusione dei campi sensibili si basa su tipo, nome, etichetta e contenuto: un campo sensibile con un nome qualunque ("campo1") e un valore qualunque verrebbe salvato, cifrato, su questo PC.
+- Se Chrust viene chiuso a forza, manca la fotografia delle pagine cambiate negli ultimi 5 secondi.

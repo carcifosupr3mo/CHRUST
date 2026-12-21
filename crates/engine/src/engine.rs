@@ -132,6 +132,11 @@ pub enum EngineEvent {
         tab: TabId,
         json: String,
     },
+    /// Immagine JPEG della pagina chiesta con `capture_preview` (vuota se non riuscita).
+    Preview {
+        tab: TabId,
+        jpeg: Vec<u8>,
+    },
     /// Renderer or browser process failed (§3.12): the UI shows the "tab crashed" page.
     Crashed {
         tab: TabId,
@@ -360,17 +365,29 @@ return c}):Promise.resolve({brands:br,mobile:false,platform:'Windows'})}};
 Object.defineProperty(Navigator.prototype,'userAgentData',{get:function(){return proxy},configurable:true});
 }}catch(e){}
 var post=function(o){try{window.ipc.postMessage(JSON.stringify(o))}catch(e){}};
-var loc=function(){post({t:'loc',href:location.href,title:document.title})};
-['pushState','replaceState'].forEach(function(k){var f=history[k];history[k]=function(){var r=f.apply(this,arguments);setTimeout(loc,0);return r}});
-addEventListener('popstate',loc);addEventListener('hashchange',loc);
-addEventListener('DOMContentLoaded',loc);
+var loc=function(k){post({t:'loc',href:location.href,title:document.title,k:k,top:window===window.top})};
+[['pushState','push'],['replaceState','replace']].forEach(function(m){var f=history[m[0]];history[m[0]]=function(){var a=location.href;var r=f.apply(this,arguments);
+if(location.href!==a||m[1]==='push')post({t:'loc',href:location.href,title:document.title,k:m[1],top:window===window.top});setTimeout(function(){loc('')},0);return r}});
+addEventListener('popstate',function(){loc('pop')});addEventListener('hashchange',function(){loc('pop')});
+addEventListener('DOMContentLoaded',function(){loc('dom')});
 var seen={};var scan=function(){var c={},i={},n=0;var all=document.querySelectorAll('[class],[id]');
 for(var k=0;k<all.length&&n<4000;k++){var e=all[k];if(e.id&&!seen['#'+e.id]){seen['#'+e.id]=1;i[e.id]=1;n++}
 var cl=e.classList;if(cl)for(var j=0;j<cl.length;j++){if(!seen['.'+cl[j]]){seen['.'+cl[j]]=1;c[cl[j]]=1;n++}}}
 if(n)post({t:'cls',classes:Object.keys(c),ids:Object.keys(i)})};
 addEventListener('DOMContentLoaded',scan);addEventListener('load',function(){setTimeout(scan,1200)});
-var dirty=false;
-document.addEventListener('input',function(){if(!dirty){dirty=true;post({t:'dirty',v:true})}},true);
+var dirty=false,odd=false,inner=null,wasPw=new WeakSet(),wait=0;
+document.addEventListener('input',function(e){var x=e.target;if(!(x instanceof HTMLInputElement||x instanceof HTMLTextAreaElement||x instanceof HTMLSelectElement))odd=true;
+if(!dirty){dirty=true;post({t:'dirty',v:true})}},true);
+document.addEventListener('focusin',function(e){if(e.target&&e.target.type==='password')wasPw.add(e.target)},true);
+if(window===window.top)document.addEventListener('scroll',function(e){if(e.target!==document&&e.target.scrollHeight>e.target.clientHeight+200)inner=e.target;
+clearTimeout(wait);wait=setTimeout(function(){post({t:'scroll',x:scrollX,y:scrollY})},600)},{capture:true,passive:true});
+var path=function(e){var p=[];while(e&&e.nodeType===1&&p.length<14){if(e.id&&document.querySelectorAll('#'+CSS.escape(e.id)).length===1){p.unshift('#'+CSS.escape(e.id));break}
+var n=1,s=e;while((s=s.previousElementSibling))n++;p.unshift(e.tagName.toLowerCase()+':nth-child('+n+')');e=e.parentElement}return p.join('>')};
+var secret=/pass|pwd|\bpin\b|otp|cvv|cvc|csc|card|carta|iban|secret|segret|token|codice|code|ssn|fiscal|one-time|cc-/i;
+var luhn=function(s){if(!/^\d{12,19}$/.test(s))return false;for(var i=s.length-1,k=0,t=0;i>=0;i--,k++){var d=+s[i];if(k%2){d*=2;if(d>9)d-=9}t+=d}return t%10===0};
+var hidden=function(e){var t=(e.type||'').toLowerCase();if(t==='password'||t==='hidden'||t==='file'||wasPw.has(e))return true;
+var lab=e.labels&&e.labels[0]?e.labels[0].textContent:'';
+return secret.test([e.name,e.id,e.getAttribute('autocomplete'),e.placeholder,e.getAttribute('aria-label'),lab].join(' '))||luhn(String(e.value).replace(/[\s-]/g,''))};
 document.addEventListener('submit',function(){dirty=false;post({t:'dirty',v:false})},true);
 var top=window===window.top;
 var cred=function(){if(!top)return;var p=document.querySelector('input[type=password]');if(!p||!p.value)return;
@@ -388,7 +405,15 @@ var track=function(st){try{var ts=st.getTracks();live+=ts.length;if(!mediaOn&&li
 ts.forEach(function(t){t.addEventListener('ended',function(){live--;if(live<=0&&mediaOn){mediaOn=false;live=0;post({t:'media',v:false})}})})}catch(e){}return st};
 if(navigator.mediaDevices){['getUserMedia','getDisplayMedia'].forEach(function(k){var f=navigator.mediaDevices[k];
 if(f){navigator.mediaDevices[k]=function(){return f.apply(this,arguments).then(track)}}})}
-window.__chrustState=function(){return {x:scrollX,y:scrollY,dirty:dirty}};
+window.__chrustState=function(){var f=[],lost=odd,sens=false,all=document.querySelectorAll('input,textarea,select');
+for(var i=0;i<all.length&&i<2000;i++){var e=all[i],t=(e.type||'').toLowerCase(),box=t==='checkbox'||t==='radio';
+if(/^(submit|button|reset|image)$/.test(t))continue;var ac=(e.getAttribute('autocomplete')||'');
+if((t==='password'||/cc-|one-time/.test(ac)||luhn(String(e.value).replace(/[\s-]/g,'')))&&e.offsetParent!==null)sens=true;
+var changed=box?e.checked!==e.defaultChecked:e.tagName==='SELECT'?Array.prototype.some.call(e.options,function(o){return o.selected!==o.defaultSelected}):e.value!==e.defaultValue;
+if(!changed||t==='hidden')continue;if(hidden(e)||f.length>=60||String(e.value).length>4000||e.multiple){lost=true;continue}
+f.push([path(e),box?'check':'value',box?(e.checked?'1':'0'):e.value])}
+var n=inner&&inner.isConnected&&inner.scrollTop>0?[path(inner),inner.scrollTop,inner.scrollLeft]:null;
+return {x:scrollX,y:scrollY,dirty:dirty,href:location.href,inner:n,fields:f,lossless:!lost,sensitive:sens}};
 var gh=/(^|\.)(google\.[a-z.]+|youtube\.com)$/.test(location.hostname);
 if(top&&gh){var acct=function(){var n='',e='',lab='';
 var a=document.querySelector('a[aria-label*="Account Google:"],a[aria-label*="Google Account:"],a[aria-label*="Compte Google"],a[aria-label*="Google-Konto"],a[aria-label*="Cuenta de Google"]');
@@ -405,6 +430,24 @@ while((m=re.exec(x))&&es.length<5){var t=(m[1].match(/<title>([\s\S]*?)<\/title>
 post({t:'gmail',unread:parseInt(c,10)||0,items:es})}).catch(function(){})};
 addEventListener('load',function(){setTimeout(feed,2500)});setInterval(feed,120000)}
 })();"#;
+
+/// Contenuto intero di un flusso COM in memoria.
+fn read_stream(stream: &windows::Win32::System::Com::IStream) -> windows::core::Result<Vec<u8>> {
+    use windows::Win32::System::Com::{STREAM_SEEK_END, STREAM_SEEK_SET};
+    let mut len = 0u64;
+    // SAFETY: flusso COM valido; `len` e il buffer sono scrivibili per la lunghezza indicata.
+    unsafe {
+        stream.Seek(0, STREAM_SEEK_END, Some(&mut len))?;
+        stream.Seek(0, STREAM_SEEK_SET, None)?;
+        let mut data = vec![0u8; usize::try_from(len).unwrap_or(0).min(16 * 1024 * 1024)];
+        let mut read = 0u32;
+        stream
+            .Read(data.as_mut_ptr().cast(), data.len() as u32, Some(&mut read))
+            .ok()?;
+        data.truncate(read as usize);
+        Ok(data)
+    }
+}
 
 /// Cosa comporta la fine di un processo WebView2 per la scheda `tab`. I processi di servizio
 /// (GPU, rete, utilita') vengono riavviati da WebView2 e non toccano la pagina.
@@ -441,6 +484,10 @@ struct Tab {
     trimmed: bool,
     /// Ritaglio attuale della WebView (bounds, buchi locali) sotto i popup egui.
     clip: (Option<PxRect>, Vec<PxRect>),
+    /// Attiva per la pagina ma non mostrata: sotto si vede cio' che disegna egui.
+    covered: bool,
+    /// Lasciata dall'utente ma ancora attiva fino a qui, per fotografarla.
+    linger: Option<std::time::Instant>,
 }
 
 pub struct Engine {
@@ -954,6 +1001,8 @@ impl Engine {
                 hidden_since: None,
                 trimmed: false,
                 clip: (None, Vec::new()),
+                covered: false,
+                linger: None,
             },
         );
         Ok(())
@@ -1881,6 +1930,9 @@ impl Engine {
                     if !tab.visible && tab.view.set_visible(true).is_ok() {
                         tab.visible = true;
                     }
+                    if tab.linger.take().is_some() {
+                        tab.covered = false;
+                    }
                     tab.hidden_since = None;
                     tab.trimmed = false;
                     // In primo piano: livello normale (basso solo con Ultra-Risparmio).
@@ -1890,6 +1942,12 @@ impl Engine {
                     }
                 }
                 None => {
+                    if tab.linger.is_some_and(|t| std::time::Instant::now() < t) {
+                        continue;
+                    }
+                    if tab.linger.take().is_some() {
+                        tab.covered = false;
+                    }
                     if tab.visible && tab.view.set_visible(false).is_ok() {
                         tab.visible = false;
                     }
@@ -1912,7 +1970,11 @@ impl Engine {
             let Some(b) = tab.bounds.filter(|_| tab.visible) else {
                 continue;
             };
-            let local = local_holes(b, holes);
+            let local = if tab.covered {
+                local_holes(b, &[b])
+            } else {
+                local_holes(b, holes)
+            };
             let want = (Some(b), local);
             if tab.clip == want {
                 continue;
@@ -1921,6 +1983,72 @@ impl Engine {
                 tab.clip = want;
             }
         }
+    }
+
+    pub fn visible_tabs(&self) -> Vec<TabId> {
+        self.tabs
+            .iter()
+            .filter(|(_, t)| t.visible && t.linger.is_none())
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    /// Nasconde la pagina senza fermarla (`true`) o la mostra: al suo posto si vede egui.
+    pub fn set_covered(&mut self, id: TabId, on: bool) {
+        let Some(tab) = self.tabs.get_mut(&id) else {
+            return;
+        };
+        tab.covered = on;
+        // subito, prima che la WebView diventi visibile: nessun lampo bianco
+        if on && let Some(b) = tab.bounds {
+            let want = (Some(b), local_holes(b, &[b]));
+            if tab.clip != want && set_view_region(&tab.view, b, &want.1) {
+                tab.clip = want;
+            }
+        }
+    }
+
+    /// Tiene viva (ma coperta) per `time` una scheda che si sta lasciando.
+    pub fn linger(&mut self, id: TabId, time: std::time::Duration) {
+        if let Some(t) = self.tabs.get_mut(&id) {
+            t.linger = Some(std::time::Instant::now() + time);
+        }
+        self.set_covered(id, true);
+    }
+
+    pub fn end_linger(&mut self, id: TabId) {
+        if let Some(t) = self.tabs.get_mut(&id).filter(|t| t.linger.is_some()) {
+            t.linger = Some(std::time::Instant::now());
+        }
+    }
+
+    /// Fotografa la pagina; il risultato arriva come `EngineEvent::Preview`.
+    pub fn capture_preview(&self, id: TabId) -> Result<(), EngineError> {
+        use webview2_com::CapturePreviewCompletedHandler;
+        use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG;
+        let core = self.tab(id)?.view.webview();
+        // SAFETY: crea un flusso in memoria vuoto, senza parametri di ingresso.
+        let stream = unsafe { windows::Win32::UI::Shell::SHCreateMemStream(None) }
+            .ok_or_else(|| EngineError::Capture("flusso in memoria non creato".into()))?;
+        let (ev, wk, image) = (self.events.clone(), self.waker.clone(), stream.clone());
+        let done = CapturePreviewCompletedHandler::create(Box::new(move |hr| {
+            let jpeg = match hr {
+                Ok(()) => read_stream(&image).unwrap_or_default(),
+                Err(_) => Vec::new(),
+            };
+            Self::push(&ev, &wk, EngineEvent::Preview { tab: id, jpeg });
+            Ok(())
+        }));
+        // SAFETY: interfaccia valida posseduta dalla WebView; flusso e gestore restano vivi
+        // finche' WebView2 li usa (conteggio dei riferimenti COM).
+        unsafe {
+            core.CapturePreview(
+                COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG,
+                &stream,
+                &done,
+            )
+        }
+        .map_err(|e| EngineError::Capture(e.to_string()))
     }
 
     fn tab(&self, id: TabId) -> Result<&Tab, EngineError> {

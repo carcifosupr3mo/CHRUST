@@ -13,6 +13,7 @@ mod resources;
 mod selftest;
 mod setup_ui;
 mod single_instance;
+mod snapshot;
 mod startup;
 mod tray;
 mod update_guard;

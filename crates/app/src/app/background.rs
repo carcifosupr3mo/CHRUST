@@ -17,6 +17,9 @@ const MESSAGING_HOSTS: [&str; 8] = [
     "mail.google.com",
 ];
 
+/// Attesa massima delle fotografie delle pagine prima di uscire.
+const QUIT_LIMIT: std::time::Duration = std::time::Duration::from_millis(500);
+
 /// Passaggi di `ui()` forzati a finestra nascosta all'avvio con Windows, per creare le WebView.
 const BOOT_HIDDEN_PASSES: u32 = 40;
 
@@ -27,6 +30,8 @@ pub(super) struct BgState {
     in_tray: bool,
     /// "Esci" esplicito: la chiusura non va intercettata.
     quitting: bool,
+    /// Uscita chiesta: si chiude quando le pagine aperte sono state fotografate, o a quest'ora.
+    quit_by: Option<std::time::Instant>,
     boot_passes: u32,
     /// Scheda dell'ultima notifica di sistema, per aprirla al clic.
     last_notified: Option<TabId>,
@@ -103,14 +108,23 @@ impl BrowserApp {
         }
 
         // X della finestra / Alt+F4: nella tray, salvo "Esci" o tray assente
-        if ctx.input(|i| i.viewport().close_requested())
-            && !self.bg.quitting
-            && self.feat.settings.close_to_tray
-            && self.test.is_none()
-            && self.tray_ready()
+        if ctx.input(|i| i.viewport().close_requested()) && !self.bg.quitting && self.test.is_none()
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.hide_to_tray(ctx);
+            if self.feat.settings.close_to_tray && self.tray_ready() {
+                self.hide_to_tray(ctx);
+            } else {
+                self.quit(ctx);
+            }
+        }
+        if let Some(limit) = self.bg.quit_by {
+            if self.snapshots_done(limit) {
+                self.bg.quit_by = None;
+                self.save_session();
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            }
         }
 
         let events: Vec<TrayEvent> = self
@@ -169,6 +183,7 @@ impl BrowserApp {
             return;
         }
         self.bg.in_tray = true;
+        self.snapshot_visible();
         self.save_session();
         match self.hwnd {
             Some(h) => crate::winstyle::show_window(h, false),
@@ -206,9 +221,14 @@ impl BrowserApp {
 
     /// Uscita vera (menu "Esci" o tray).
     pub(super) fn quit(&mut self, ctx: &egui::Context) {
+        if self.bg.quit_by.is_some() {
+            return;
+        }
         self.bg.quitting = true;
+        self.snapshot_visible();
         self.save_session();
-        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        self.bg.quit_by = Some(std::time::Instant::now() + QUIT_LIMIT);
+        ctx.request_repaint();
     }
 
     /// Notifica di sistema se c'e' la tray, altrimenti avviso nella finestra.

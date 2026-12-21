@@ -186,6 +186,8 @@ pub struct Settings {
     pub update_guard: bool,
     /// Dopo tre avvii interrotti Chrust parte senza aggiunte (userscript, regole, estensioni).
     pub safe_mode_auto: bool,
+    /// Ibernazione invisibile: immagine della pagina subito al clic, campi e scorrimento salvati.
+    pub hibernate_previews: bool,
     /// Con una foto come sfondo della Home, tutta l'interfaccia ne prende i colori.
     pub theme_from_wallpaper: bool,
     /// Suggerimenti live Google Autocomplete nella barra indirizzi: opt-in (GDPR/LPD), perche'
@@ -304,6 +306,7 @@ impl Default for Settings {
             auto_update: true,
             update_guard: true,
             safe_mode_auto: true,
+            hibernate_previews: true,
             theme_from_wallpaper: true,
             suggest_google: false,
             https_only: true,

@@ -702,6 +702,8 @@ impl BrowserApp {
     }
 
     fn clear_data(&mut self, parts: &str) {
+        // le immagini delle pagine sono dati di navigazione come la cronologia
+        self.snapshots.clear();
         let mut done = Vec::new();
         for p in parts.split(',') {
             match p {
@@ -952,6 +954,12 @@ impl BrowserApp {
             }
             "update_guard" => st.update_guard = flag,
             "safe_mode_auto" => st.safe_mode_auto = flag,
+            "hibernate_previews" => {
+                st.hibernate_previews = flag;
+                if !flag {
+                    self.snapshots.clear();
+                }
+            }
             "start_with_windows" => self.set_start_with_windows(flag),
             "onboarded" => st.onboarded = flag,
             "autoplay_media" => {

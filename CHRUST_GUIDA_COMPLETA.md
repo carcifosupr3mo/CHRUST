@@ -178,7 +178,7 @@ Chrust alleggerisce le schede che non usi.
 |---|---|
 | Attiva | in uso |
 | Congelata | ferma, si risveglia quasi subito |
-| Ibernata | chiusa in memoria (0 MB); si ricarica quando la apri |
+| Ibernata | chiusa in memoria (0 MB); al clic la rivedi subito com'era, mentre si ricarica |
 
 ### Profili
 
@@ -190,6 +190,7 @@ Chrust alleggerisce le schede che non usi.
 
 **Non vengono ibernate** le schede visibili, con audio, con microfono o camera, con un modulo compilato a metà, con un download in corso o nei domini esclusi. Quelle fissate vengono solo congelate.
 
+- **Ibernazione invisibile:** prima di chiudere una pagina Chrust ne conserva l'immagine, il punto in cui eri, i campi compilati e la cronologia indietro/avanti. Mai password, carte, codici o campi nascosti. I file sono cifrati, restano sul PC, occupano al massimo 64 MB e si cancellano da soli dopo 14 giorni. Si spegne in Schede e Prestazioni.
 - **Ultra-Risparmio RAM:** automatico sui PC con 8 GB o meno.
 - **Passaggio del mouse:** una scheda ibernata si prepara prima del clic (non in Ultra).
 - **Monitor risorse:** **Maiusc+Esc**.
@@ -407,7 +408,7 @@ Compila versioni buone e difettose e aggiorna davvero copie temporanee di Chrust
 - Una scheda spostata in una nuova finestra viene ricaricata.
 - Le schede delle finestre aggiuntive non vengono ripristinate, ed "Esci" chiude solo quella finestra.
 - Cambiando workspace si perdono i cookie di sessione.
-- Una scheda ibernata non conserva la cronologia indietro/avanti.
+- Le pagine a scorrimento infinito possono non tornare esattamente nello stesso punto dopo l'ibernazione.
 - "Solo HTTPS" non conserva i dati di un modulo inviato a un sito `http`, e non tocca le porte non standard (es. `:8080`).
 - Il blocco pubblicità è escluso su alcune app Google, per non romperle.
 - Il menu del clic destro di Chrust c'è solo sulle immagini.

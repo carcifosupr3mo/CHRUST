@@ -2347,6 +2347,21 @@ impl Shell {
             let focused = split_on && model.split.as_ref().is_some_and(|s| s.focus == pane);
             let body = self.pane_frame(ui, card, &t, pane, split_on, focused, model, c, out);
             rects.push((id, body));
+            if let Some(image) = self.previews.get(&id) {
+                // larga quanto il riquadro, allineata in alto come la pagina
+                let size = image.resolution_vec2();
+                let shown = (body.height() * size.x / (body.width() * size.y).max(1.0)).min(1.0);
+                let rect = Rect::from_min_size(
+                    body.min,
+                    Vec2::new(
+                        body.width(),
+                        body.width() * size.y / size.x.max(1.0) * shown,
+                    ),
+                );
+                let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, shown));
+                ui.painter_at(body)
+                    .image(image.id(), rect, uv, egui::Color32::WHITE);
+            }
             if t.crashed {
                 super::crash_page(ui, body, &t, c, out);
             } else if let Some(page) = t.native_page() {
