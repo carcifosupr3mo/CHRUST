@@ -357,7 +357,7 @@ fn main() -> anyhow::Result<()> {
     #[cfg(feature = "update-test")]
     updater::simulate_fault("avvio", &paths);
 
-    if !cli.selftest && !cli.new_window {
+    if (!cli.selftest || selftest_dir().is_some()) && !cli.new_window {
         // durante la prova di un aggiornamento decide il sorvegliante, non la modalita' sicura
         let automatic = !update_guard::on_trial()
             && common::settings::Settings::load(&paths.settings())
@@ -483,7 +483,7 @@ fn main() -> anyhow::Result<()> {
     }
     // chiusa normalmente dall'utente: la nuova versione ha funzionato
     update_guard::confirm(&paths);
-    if !cli.selftest && !cli.new_window {
+    if (!cli.selftest || selftest_dir().is_some()) && !cli.new_window {
         startup::succeeded(&paths);
     }
     reaper::finish(&paths);

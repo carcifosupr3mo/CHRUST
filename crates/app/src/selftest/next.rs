@@ -50,6 +50,7 @@ pub(super) fn drive_group(t: &mut SelfTest, app: &mut BrowserApp, group: &str) {
         "crash" => crashes(t, app),
         "identita" => identity::drive(t, app),
         "estensioni" => extensions::drive(t, app),
+        "sicura" => safe_mode(t, app),
         "estensioni_vere" => extensions::drive_real(t, app),
         "sincronia" => sync::drive(t, app),
         "assistente" => assistant::drive(t, app),
@@ -82,6 +83,63 @@ fn until(t: &mut SelfTest, done: bool, name: &str, detail: String) -> bool {
 
 fn loaded(app: &BrowserApp, id: TabId, title: &str) -> bool {
     title_of(app, id) == title && app.model.tab(id).is_some_and(|x| !x.loading)
+}
+
+/// Avvio dopo tre avvii interrotti, su un profilo che ha estensioni, script e regole
+/// (`scripts/prova_estensioni.py`): niente di tutto cio' deve girare, e nulla va perso.
+fn safe_mode(t: &mut SelfTest, app: &mut BrowserApp) {
+    let id = t.memo.tab;
+    match t.step {
+        0 => {
+            t.check(
+                "modalita_sicura_automatica",
+                crate::startup::safe_mode() && app.shell.has_info_bar("safe_mode"),
+                "",
+            );
+            t.check(
+                "estensioni_in_pausa",
+                !app.engine.extensions_on() && !app.exts.list.is_empty(),
+                format!("{} installate", app.exts.list.len()),
+            );
+            t.check(
+                "script_in_pausa",
+                app.feat.script_count == 0
+                    && std::fs::read_dir(app.paths.userscripts()).is_ok_and(|d| d.count() > 0),
+                "",
+            );
+            t.check(
+                "regole_in_pausa",
+                !app.auto.rules.is_empty() && app.feat.settings.rules,
+                format!("{} regole conservate", app.auto.rules.len()),
+            );
+            let u = t.fixtures.url("/link.html");
+            t.memo.tab = app.open_url(&u, false);
+            t.next();
+        }
+        1 => {
+            if app.model.tab(id).is_none_or(|x| x.loading) || !t.settled(50) {
+                return;
+            }
+            let _ = app.engine.eval_cb(
+                id,
+                "document.querySelectorAll('.darkreader').length+' '+document.documentElement.getAttribute('data-prova')",
+                7_702,
+            );
+            t.next();
+        }
+        _ => {
+            let Some((_, _, a)) = app.res.evals.iter().rfind(|e| e.1 == 7_702).cloned() else {
+                return;
+            };
+            t.check("pagina_intatta", a.contains("0 null"), a);
+            t.check(
+                "nessuna_regola_scattata",
+                app.auto.log.is_empty() && app.model.tab(id).is_some_and(|x| !x.muted),
+                "",
+            );
+            t.finish();
+        }
+    }
 }
 
 fn crashes(t: &mut SelfTest, app: &mut BrowserApp) {

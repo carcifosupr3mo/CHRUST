@@ -3,7 +3,8 @@
 1. l'estensione "Sonda" prova una per una le API e le confronta con l'elenco pubblicato;
 2. se si indica una cartella con estensioni vere scompattate (una sottocartella ciascuna:
    Dark Reader, uBlock Origin Lite, Vimium), le installa, chiude Chrust, lo riapre sullo stesso
-   profilo e controlla che funzionino dalla prima pagina.
+   profilo e controlla che funzionino dalla prima pagina;
+3. simula tre avvii interrotti: la modalita' sicura deve fermare estensioni, script e regole.
 
 Uso:  python scripts/prova_estensioni.py <Chrust.exe> [cartella con le estensioni]
 """
@@ -15,6 +16,16 @@ import shutil
 import subprocess
 import sys
 import tempfile
+SCRIPT = """// ==UserScript==
+// @name prova
+// @match *://*/*
+// ==/UserScript==
+document.documentElement.setAttribute('data-prova', '1');
+"""
+RULE = {
+    "id": "muta", "name": "Silenzia tutto", "enabled": True,
+    "when": {"tipo": "site", "domains": []}, "then": [{"tipo": "mute"}],
+}
 
 
 def group(exe, name, env):
@@ -47,6 +58,12 @@ def main():
         for when in ("installazione", "dopo il riavvio"):
             print(when, end=" - ")
             ok &= group(exe, "estensioni_vere", env)
+        # tre avvii interrotti: modalita' sicura, senza estensioni, script e regole
+        (profile / "avvio.txt").write_text("3")
+        (profile / "userscripts" / "prova.user.js").write_text(SCRIPT)
+        (profile / "rules.json").write_text(json.dumps([RULE]))
+        print("dopo tre avvii interrotti", end=" - ")
+        ok &= group(exe, "sicura", env)
         shutil.rmtree(profile, ignore_errors=True)
     sys.exit(0 if ok else 1)
 

@@ -158,18 +158,21 @@ impl BrowserApp {
         self.model.identities.extend(temp);
     }
 
+    /// Cartella in cui WebView2 tiene cookie e dati dell'identita'.
+    pub(crate) fn identity_data(&self, id: &str) -> std::path::PathBuf {
+        self.paths
+            .profile_dir("Personale")
+            .join("EBWebView")
+            .join(format!("WV2Profile_{id}"))
+    }
+
     /// Elimina l'identita' con i suoi cookie e dati. Serve una sua scheda viva per chiederlo a
     /// WebView2: senza, si avvisa invece di lasciare dati orfani sul disco.
     fn delete_identity(&mut self, id: &str) -> bool {
         if !self.feat.settings.identities.iter().any(|i| i.id == id) {
             return false;
         }
-        let used_once = self
-            .paths
-            .profile_dir("Personale")
-            .join("EBWebView")
-            .join(id)
-            .exists();
+        let used_once = self.identity_data(id).exists();
         if let Err(e) = self.engine.delete_profile(id)
             && used_once
         {

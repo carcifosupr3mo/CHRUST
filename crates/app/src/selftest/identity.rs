@@ -237,13 +237,39 @@ pub(super) fn drive(t: &mut SelfTest, app: &mut BrowserApp) {
             }
             if until(t, ok, "di_nuovo_identita_lavoro", String::new()) {
                 let id = identity_of(app, b);
+                let data = app.identity_data(&id);
+                t.check("dati_dell_identita_sul_disco", data.is_dir(), "");
+                // senza una sua scheda viva i cookie non si possono eliminare: si dice, e
+                // l'identita' resta invece di sparire lasciandoli sul disco
+                app.engine.close_tab(b);
                 app.cmd("identity_delete", &id);
                 t.check(
-                    "eliminare_un_identita_chiude_le_sue_schede",
-                    app.model.identities.is_empty() && app.model.tab(b).is_none(),
+                    "eliminazione_a_meta_rifiutata",
+                    !app.model.identities.is_empty() && data.is_dir() && app.shell.notice.is_some(),
                     "",
                 );
+                t.memo.text = id;
+                app.apply(Action::Recover(b));
             }
+        }
+        14 => {
+            if !app.engine.has_tab(b) || !t.settled(25) {
+                return;
+            }
+            let id = t.memo.text.clone();
+            app.cmd("identity_delete", &id);
+            t.check(
+                "eliminare_un_identita_chiude_le_sue_schede",
+                app.model.identities.is_empty() && app.model.tab(b).is_none(),
+                "",
+            );
+            t.next();
+        }
+        15 => {
+            let id = t.memo.text.clone();
+            let left = std::fs::read_dir(app.identity_data(&id).join("Network"))
+                .is_ok_and(|d| d.count() > 0);
+            until(t, !left, "cookie_eliminati_dal_disco", String::new());
         }
         _ => {
             if t.settled(20) {
