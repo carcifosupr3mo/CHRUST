@@ -5,6 +5,7 @@
 pub mod a11y;
 pub mod actions;
 pub mod appearance;
+pub mod command;
 pub mod glyphs;
 pub mod google;
 pub mod icons;
@@ -18,6 +19,7 @@ pub mod palette;
 pub mod settings_page;
 pub mod sheet;
 pub mod shell;
+pub mod shortcuts;
 pub mod suggest;
 pub mod theme;
 pub mod widgets;

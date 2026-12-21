@@ -49,7 +49,6 @@
 - Verifica visiva fatta sulle due immagini panoramiche e sui popover del selftest; i 60 PNG di `ui_spec\` non sono stati confrontati uno a uno.
 - L'installazione utente in `%LOCALAPPDATA%\Programs\Chrust` non era presente: non reinstallata.
 ## v1.1.0
-- Rimappatura scorciatoie: solo per i tasti gestiti dalla shell egui; i tasti catturati dalla pagina WebView mantengono i valori di default.
 - Cambio cartella download: effettivo per le schede create dopo la modifica.
 - Con finestre molto strette (< ~750 px logici con pannello destro aperto) Impostazioni e pagine native vanno a capo/compattano i controlli.
 - Google Autocomplete invia il testo digitato a suggestqueries.google.com: disattivabile in Impostazioni > Privacy.
@@ -115,3 +114,6 @@
 - L'archivio non e' cifrato: lo legge chi usa il tuo account Windows o un programma avviato da te.
 - Le esclusioni si basano su un elenco e sul contenuto della pagina: un sito privato che non sembra tale (un portale interno con dominio pubblico) va escluso a mano.
 - Le pagine che cambiano contenuto senza cambiare indirizzo vengono ricordate com'erano dopo i primi 8 secondi, al massimo una volta al giorno.
+## Centro di comando
+- Le frasi sono in italiano e seguono schemi fissi ("apri X in vista divisa nel workspace Y e poi ..."); un nome sbagliato non produce nulla.
+- Con il cursore in un riquadro di un altro sito (editor incorporati) Ctrl+B e Ctrl+K vanno alla pagina anche se li' non si sta scrivendo.

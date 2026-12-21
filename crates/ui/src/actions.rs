@@ -50,6 +50,8 @@ pub enum Action {
     /// Mostra la scheda nel secondo riquadro della vista divisa.
     OpenInSplit(TabId),
     DuplicateTab(TabId),
+    /// Piano del centro di comando, gia' mostrato in anteprima.
+    RunPlan(Vec<crate::command::Step>),
     /// Riapre la pagina con un'altra identita' ("" = quella del workspace, "new" = temporanea);
     /// `beside`: in una nuova scheda affiancata, lasciando questa com'e'.
     ReopenAs {
@@ -233,80 +235,12 @@ pub enum ZoomOp {
     Reset,
 }
 
-/// Maps a Windows virtual-key press (from the page, `AcceleratorKeyPressed`) to an action.
-/// UI-only shortcuts (`Ctrl+K`, `Ctrl+F`, `Ctrl+L`) are returned as `Special`.
+/// Effetto di una scorciatoia (`crate::shortcuts`): un'azione per l'app o un pannello della finestra.
 #[derive(Debug, Clone, PartialEq)]
 pub enum KeyOutcome {
     Do(Action),
     OpenPalette,
     OpenFind,
-}
-
-pub fn action_for_vk(vk: u32, ctrl: bool, shift: bool, alt: bool) -> Option<KeyOutcome> {
-    use KeyOutcome::*;
-    let letter = |c: char| vk == c as u32;
-    let digit = (0x31..=0x39).contains(&vk);
-    Some(match (ctrl, shift, alt) {
-        (true, false, false) if letter('T') => Do(Action::NewTab),
-        (true, false, false) if letter('N') => Do(Action::NewWindow),
-        (true, false, false) if letter('W') => Do(Action::CloseActive),
-        (true, false, false) if letter('L') => Do(Action::FocusUrlBar),
-        (true, false, false) if letter('K') => OpenPalette,
-        (true, false, false) if letter('F') => OpenFind,
-        (true, false, false) if letter('R') => Do(Action::Reload { hard: false }),
-        (true, false, false) if vk == 0x74 => Do(Action::Reload { hard: true }),
-        (true, false, false) if vk == 0x09 => Do(Action::NextTab),
-        (true, false, true) if digit => Do(Action::WorkspaceNth((vk - 0x30) as usize)),
-        (true, false, false) if digit => Do(Action::NthTab((vk - 0x30) as usize)),
-        (true, false, false) if vk == 0xBB => Do(Action::Zoom(ZoomOp::In)),
-        (true, false, false) if vk == 0xBD => Do(Action::Zoom(ZoomOp::Out)),
-        (true, false, false) if vk == 0x30 => Do(Action::Zoom(ZoomOp::Reset)),
-        (true, false, false) if letter('B') => Do(Action::GoogleToggleSidebar),
-        (true, false, false) if letter('H') => Do(Action::OpenPage(NativePage::History)),
-        (true, false, false) if letter('J') => Do(Action::OpenPage(NativePage::Downloads)),
-        (true, false, false) if letter('D') => Do(Action::BookmarkToggle),
-        (true, true, false) if letter('O') => Do(Action::OpenPage(NativePage::Bookmarks)),
-        (true, true, false) if letter('B') => Do(Action::ToggleBookmarksBar),
-        (true, true, false) if letter('L') => Do(Action::OpenPage(NativePage::Passwords)),
-        (true, true, false) if letter('T') => Do(Action::ReopenTab),
-        (true, true, false) if letter('S') => Do(Action::ToggleSplit),
-        (true, true, false) if letter('V') => Do(Action::ToggleLayout),
-        (true, true, false) if vk == 0x09 => Do(Action::PrevTab),
-        (false, false, true) if vk == 0x25 => Do(Action::Back),
-        (false, false, true) if vk == 0x27 => Do(Action::Forward),
-        (false, false, true) if letter('D') => Do(Action::FocusUrlBar),
-        (false, false, false) if vk == 0x74 => Do(Action::Reload { hard: false }),
-        (false, false, false) if vk == 0x75 => Do(Action::FocusUrlBar),
-        (false, false, false) if vk == 0x7A => Do(Action::ToggleFullscreen),
-        (false, false, false) if vk == 0x7B => Do(Action::DevTools),
-        _ => return None,
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn maps_core_shortcuts() {
-        assert_eq!(
-            action_for_vk('T' as u32, true, false, false),
-            Some(KeyOutcome::Do(Action::NewTab))
-        );
-        assert_eq!(
-            action_for_vk('T' as u32, true, true, false),
-            Some(KeyOutcome::Do(Action::ReopenTab))
-        );
-        assert_eq!(
-            action_for_vk('K' as u32, true, false, false),
-            Some(KeyOutcome::OpenPalette)
-        );
-        assert_eq!(
-            action_for_vk(0x39, true, false, false),
-            Some(KeyOutcome::Do(Action::NthTab(9)))
-        );
-        assert_eq!(action_for_vk('C' as u32, true, false, false), None);
-    }
 }
 
 /// Voci del menu immagine (`menu-contestuale-immagine.png`).

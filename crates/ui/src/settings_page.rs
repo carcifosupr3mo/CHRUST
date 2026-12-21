@@ -44,60 +44,38 @@ pub struct SettingsView {
     pub message: Option<String>,
 }
 
-/// (id, etichetta, combinazione predefinita).
-pub const SHORTCUTS: &[(&str, &str, &str)] = &[
-    ("new_tab", "Nuova scheda", "Ctrl+T"),
-    ("new_window", "Nuova finestra", "Ctrl+N"),
-    ("close_tab", "Chiudi scheda", "Ctrl+W"),
-    ("reopen_tab", "Riapri scheda chiusa", "Ctrl+Maiusc+T"),
-    ("reload", "Ricarica", "Ctrl+R"),
-    ("back", "Indietro", "Alt+ArrowLeft"),
-    ("forward", "Avanti", "Alt+ArrowRight"),
-    ("next_tab", "Scheda successiva", "Ctrl+Tab"),
-    ("prev_tab", "Scheda precedente", "Ctrl+Maiusc+Tab"),
-    ("focus_url", "Barra indirizzi", "Ctrl+L"),
-    ("palette", "Palette comandi", "Ctrl+K"),
-    ("find", "Trova nella pagina", "Ctrl+F"),
-    ("history", "Cronologia", "Ctrl+H"),
-    ("downloads", "Download", "Ctrl+J"),
-    ("bookmarks", "Segnalibri", "Ctrl+Maiusc+O"),
-    ("bookmark_add", "Aggiungi ai segnalibri", "Ctrl+D"),
-    ("bookmarks_bar", "Barra dei segnalibri", "Ctrl+Maiusc+B"),
-    ("passwords", "Password", "Ctrl+Maiusc+L"),
-    ("google_panel", "Pannello Google", "Ctrl+B"),
-    ("split", "Vista divisa", "Ctrl+Maiusc+S"),
-    ("settings", "Impostazioni", "Ctrl+Comma"),
-    ("fullscreen", "Schermo intero", "F11"),
+pub use crate::shortcuts::{SHORTCUTS, effective_binding, parse_binding};
+
+/// Impostazioni che si accendono e spengono, raggiungibili dal centro di comando:
+/// (chiave in `Settings`, etichetta).
+pub const SWITCHES: &[(&str, &str)] = &[
+    ("ask_download_path", "Chiedi dove salvare ogni file"),
+    ("auto_update", "Controlla automaticamente gli aggiornamenti"),
+    (
+        "update_guard",
+        "Torna indietro se un aggiornamento non parte",
+    ),
+    ("safe_mode_auto", "Modalita' sicura dopo tre avvii falliti"),
+    ("notifications", "Notifiche di sistema"),
+    ("close_to_tray", "Resta attivo nell'area di notifica"),
+    ("start_with_windows", "Avvia con Windows"),
+    ("ultra_ram", "Modalita' Ultra-Risparmio RAM"),
+    ("hw_accel", "Usa accelerazione grafica quando disponibile"),
+    ("autoplay_media", "Riproduci audio e video senza clic"),
+    ("protect_audio", "Proteggi schede con audio"),
+    ("protect_pinned", "Proteggi schede fissate"),
+    ("hibernate_previews", "Ibernazione invisibile"),
+    ("adblock_enabled", "Blocco annunci globale"),
+    ("suggest_google", "Suggerimenti Google"),
+    ("https_only", "Solo HTTPS"),
+    ("keep_sessions", "Conserva gli accessi cambiando Workspace"),
+    ("vault_save_prompt", "Proponi di salvare le password"),
+    ("timeline", "Registra le istantanee"),
 ];
 
-/// Combinazione effettiva (personalizzata oppure predefinita).
-pub fn effective_binding(st: &Settings, id: &str) -> String {
-    st.shortcuts
-        .iter()
-        .find(|s| s.action == id)
-        .map(|s| s.keys.clone())
-        .or_else(|| {
-            SHORTCUTS
-                .iter()
-                .find(|s| s.0 == id)
-                .map(|s| s.2.to_string())
-        })
-        .unwrap_or_default()
-}
-
-/// "Ctrl+Maiusc+T" -> (modificatori, tasto).
-pub fn parse_binding(text: &str) -> Option<(Modifiers, Key)> {
-    let mut m = Modifiers::NONE;
-    let mut key = None;
-    for part in text.split('+').map(str::trim) {
-        match part.to_ascii_lowercase().as_str() {
-            "ctrl" | "cmd" => m |= Modifiers::COMMAND,
-            "alt" => m |= Modifiers::ALT,
-            "maiusc" | "shift" => m |= Modifiers::SHIFT,
-            _ => key = Key::from_name(part),
-        }
-    }
-    key.map(|k| (m, k))
+/// Titolo e parole chiave di ogni sezione.
+pub fn sections() -> impl Iterator<Item = (&'static str, &'static str)> {
+    CATS.iter().map(|c| (c.1, c.3))
 }
 
 fn format_binding(m: Modifiers, key: Key) -> String {
@@ -119,6 +97,7 @@ fn pretty_binding(s: &str) -> String {
     s.replace("ArrowLeft", "Sinistra")
         .replace("ArrowRight", "Destra")
         .replace("Comma", ",")
+        .replace("Escape", "Esc")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -1,0 +1,350 @@
+//! L'unica tabella delle scorciatoie: vale quando la tastiera e' nella finestra (egui) e quando
+//! e' dentro una pagina (WebView2, tasti virtuali di Windows), comprese quelle personalizzate.
+
+use crate::actions::{Action, KeyOutcome, ZoomOp};
+use crate::model::NativePage;
+use common::settings::Settings;
+use egui::{Key, Modifiers};
+
+/// Scorciatoie che l'utente puo' cambiare: (id, etichetta, combinazione predefinita).
+pub const SHORTCUTS: &[(&str, &str, &str)] = &[
+    ("new_tab", "Nuova scheda", "Ctrl+T"),
+    ("new_window", "Nuova finestra", "Ctrl+N"),
+    ("close_tab", "Chiudi scheda", "Ctrl+W"),
+    ("reopen_tab", "Riapri scheda chiusa", "Ctrl+Maiusc+T"),
+    ("reload", "Ricarica", "Ctrl+R"),
+    ("back", "Indietro", "Alt+ArrowLeft"),
+    ("forward", "Avanti", "Alt+ArrowRight"),
+    ("next_tab", "Scheda successiva", "Ctrl+Tab"),
+    ("prev_tab", "Scheda precedente", "Ctrl+Maiusc+Tab"),
+    ("focus_url", "Barra indirizzi", "Ctrl+L"),
+    ("palette", "Centro di comando", "Ctrl+K"),
+    ("find", "Trova nella pagina", "Ctrl+F"),
+    ("history", "Cronologia", "Ctrl+H"),
+    ("downloads", "Download", "Ctrl+J"),
+    ("bookmarks", "Segnalibri", "Ctrl+Maiusc+O"),
+    ("bookmark_add", "Aggiungi ai segnalibri", "Ctrl+D"),
+    ("bookmarks_bar", "Barra dei segnalibri", "Ctrl+Maiusc+B"),
+    ("passwords", "Password", "Ctrl+Maiusc+L"),
+    ("google_panel", "Pannello Google", "Ctrl+B"),
+    ("split", "Vista divisa", "Ctrl+Maiusc+S"),
+    (
+        "tab_layout",
+        "Schede in orizzontale o in verticale",
+        "Ctrl+Maiusc+V",
+    ),
+    ("settings", "Impostazioni", "Ctrl+Comma"),
+    ("monitor", "Monitor risorse", "Maiusc+Escape"),
+    ("fullscreen", "Schermo intero", "F11"),
+];
+
+/// Combinazioni fisse, in piu' rispetto a quelle sopra.
+const FIXED: &[(&str, &str)] = &[
+    ("focus_url", "Alt+D"),
+    ("focus_url", "F6"),
+    ("reload", "F5"),
+    ("hard_reload", "Ctrl+F5"),
+    ("devtools", "F12"),
+    ("zoom_in", "Ctrl+Plus"),
+    ("zoom_in", "Ctrl+Equals"),
+    ("zoom_out", "Ctrl+Minus"),
+    ("zoom_reset", "Ctrl+0"),
+];
+
+/// Nei testi (editor web) queste combinazioni servono alla pagina: grassetto e collegamento.
+const EDITOR_KEYS: [(Modifiers, Key); 2] =
+    [(Modifiers::COMMAND, Key::B), (Modifiers::COMMAND, Key::K)];
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Binding {
+    pub id: String,
+    pub mods: Modifiers,
+    pub key: Key,
+}
+
+impl Binding {
+    /// Mentre si scrive in un editor della pagina la combinazione resta alla pagina.
+    pub fn yields_to_editor(&self) -> bool {
+        EDITOR_KEYS.contains(&(self.mods, self.key))
+    }
+}
+
+pub fn parse_binding(text: &str) -> Option<(Modifiers, Key)> {
+    let mut m = Modifiers::NONE;
+    let mut key = None;
+    for part in text.split('+').map(str::trim) {
+        match part.to_ascii_lowercase().as_str() {
+            "ctrl" | "cmd" => m |= Modifiers::COMMAND,
+            "alt" => m |= Modifiers::ALT,
+            "maiusc" | "shift" => m |= Modifiers::SHIFT,
+            _ => key = Key::from_name(part),
+        }
+    }
+    key.map(|k| (m, k))
+}
+
+/// Combinazione effettiva (personalizzata oppure predefinita).
+pub fn effective_binding(st: &Settings, id: &str) -> String {
+    st.shortcuts
+        .iter()
+        .find(|s| s.action == id)
+        .map(|s| s.keys.clone())
+        .or_else(|| {
+            SHORTCUTS
+                .iter()
+                .find(|s| s.0 == id)
+                .map(|s| s.2.to_string())
+        })
+        .unwrap_or_default()
+}
+
+/// Tutte le combinazioni attive: personalizzabili, fisse, schede 1-9 e workspace 1-9. A parita'
+/// di combinazione vince la prima, cioe' quella scelta dall'utente.
+pub fn bindings(st: &Settings) -> Vec<Binding> {
+    let mut out: Vec<Binding> = Vec::new();
+    let mut add = |id: &str, keys: &str| {
+        if let Some((mods, key)) = parse_binding(keys)
+            && !out.iter().any(|b| b.mods == mods && b.key == key)
+        {
+            out.push(Binding {
+                id: id.to_string(),
+                mods,
+                key,
+            });
+        }
+    };
+    for (id, _, _) in SHORTCUTS {
+        add(id, &effective_binding(st, id));
+    }
+    for (id, keys) in FIXED {
+        add(id, keys);
+    }
+    for n in 1..=9 {
+        add(&format!("tab_{n}"), &format!("Ctrl+{n}"));
+        add(&format!("ws_{n}"), &format!("Ctrl+Alt+{n}"));
+    }
+    out
+}
+
+/// Cosa fa una scorciatoia.
+pub fn outcome(id: &str) -> Option<KeyOutcome> {
+    use KeyOutcome::Do;
+    if let Some(n) = id.strip_prefix("tab_").and_then(|n| n.parse().ok()) {
+        return Some(Do(Action::NthTab(n)));
+    }
+    if let Some(n) = id.strip_prefix("ws_").and_then(|n| n.parse().ok()) {
+        return Some(Do(Action::WorkspaceNth(n)));
+    }
+    Some(match id {
+        "new_tab" => Do(Action::NewTab),
+        "new_window" => Do(Action::NewWindow),
+        "close_tab" => Do(Action::CloseActive),
+        "reopen_tab" => Do(Action::ReopenTab),
+        "reload" => Do(Action::Reload { hard: false }),
+        "hard_reload" => Do(Action::Reload { hard: true }),
+        "back" => Do(Action::Back),
+        "forward" => Do(Action::Forward),
+        "next_tab" => Do(Action::NextTab),
+        "prev_tab" => Do(Action::PrevTab),
+        "focus_url" => Do(Action::FocusUrlBar),
+        "history" => Do(Action::OpenPage(NativePage::History)),
+        "downloads" => Do(Action::OpenPage(NativePage::Downloads)),
+        "bookmarks" => Do(Action::OpenPage(NativePage::Bookmarks)),
+        "bookmark_add" => Do(Action::BookmarkToggle),
+        "bookmarks_bar" => Do(Action::ToggleBookmarksBar),
+        "passwords" => Do(Action::OpenPage(NativePage::Passwords)),
+        "google_panel" => Do(Action::GoogleToggleSidebar),
+        "split" => Do(Action::ToggleSplit),
+        "tab_layout" => Do(Action::ToggleLayout),
+        "settings" => Do(Action::OpenPage(NativePage::Settings)),
+        "monitor" => Do(Action::OpenMonitor),
+        "fullscreen" => Do(Action::ToggleFullscreen),
+        "devtools" => Do(Action::DevTools),
+        "zoom_in" => Do(Action::Zoom(ZoomOp::In)),
+        "zoom_out" => Do(Action::Zoom(ZoomOp::Out)),
+        "zoom_reset" => Do(Action::Zoom(ZoomOp::Reset)),
+        "palette" => KeyOutcome::OpenPalette,
+        "find" => KeyOutcome::OpenFind,
+        _ => return None,
+    })
+}
+
+/// Tasto virtuale di Windows corrispondente al tasto egui (tastiera e tastierino).
+pub fn virtual_keys(key: Key) -> Vec<u32> {
+    let name = key.name();
+    let mut chars = name.chars();
+    if let (Some(c), None) = (chars.next(), chars.next())
+        && c.is_ascii_alphanumeric()
+    {
+        return vec![c.to_ascii_uppercase() as u32];
+    }
+    if let Some(n) = name.strip_prefix('F').and_then(|n| n.parse::<u32>().ok())
+        && (1..=24).contains(&n)
+    {
+        return vec![0x6F + n];
+    }
+    match key {
+        Key::Tab => vec![0x09],
+        Key::Enter => vec![0x0D],
+        Key::Escape => vec![0x1B],
+        Key::Space => vec![0x20],
+        Key::PageUp => vec![0x21],
+        Key::PageDown => vec![0x22],
+        Key::End => vec![0x23],
+        Key::Home => vec![0x24],
+        Key::ArrowLeft => vec![0x25],
+        Key::ArrowUp => vec![0x26],
+        Key::ArrowRight => vec![0x27],
+        Key::ArrowDown => vec![0x28],
+        Key::Insert => vec![0x2D],
+        Key::Delete => vec![0x2E],
+        Key::Backspace => vec![0x08],
+        Key::Plus | Key::Equals => vec![0xBB, 0x6B],
+        Key::Comma => vec![0xBC],
+        Key::Minus => vec![0xBD, 0x6D],
+        Key::Period => vec![0xBE],
+        _ => Vec::new(),
+    }
+}
+
+/// Scorciatoia corrispondente a un tasto premuto dentro una pagina.
+pub fn from_page(
+    list: &[Binding],
+    vk: u32,
+    ctrl: bool,
+    shift: bool,
+    alt: bool,
+) -> Option<&Binding> {
+    list.iter().find(|b| {
+        b.mods.command == ctrl
+            && b.mods.shift == shift
+            && b.mods.alt == alt
+            && virtual_keys(b.key).contains(&vk)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use common::settings::ShortcutDef;
+
+    /// Confronto completo: ogni combinazione fa la stessa cosa dalla finestra e dalla pagina.
+    #[test]
+    fn every_shortcut_works_the_same_in_window_and_page() {
+        let list = bindings(&Settings::default());
+        assert!(list.len() >= SHORTCUTS.len() + 9 + 9 + 8);
+        for b in &list {
+            let vks = virtual_keys(b.key);
+            assert!(!vks.is_empty(), "{b:?}: nessun tasto di Windows");
+            for vk in vks {
+                let p = from_page(&list, vk, b.mods.command, b.mods.shift, b.mods.alt);
+                let p = p.unwrap_or_else(|| panic!("{b:?} non funziona dalla pagina"));
+                assert_eq!(outcome(&p.id), outcome(&b.id), "{b:?} / {p:?}");
+            }
+            assert!(outcome(&b.id).is_some(), "{b:?} senza azione");
+            // un tasto semplice non puo' togliere lettere a chi scrive
+            assert!(
+                b.mods.command
+                    || b.mods.alt
+                    || b.key.name().starts_with('F')
+                    || b.key == Key::Escape,
+                "{b:?}"
+            );
+        }
+        for (id, label, keys) in SHORTCUTS {
+            assert!(parse_binding(keys).is_some(), "{id}: {keys}");
+            assert!(!label.is_empty());
+            assert!(
+                list.iter()
+                    .any(|b| b.id == *id && Some((b.mods, b.key)) == parse_binding(keys)),
+                "{id}: combinazione gia' occupata"
+            );
+        }
+    }
+
+    /// Quelle che prima funzionavano solo dalla finestra.
+    #[test]
+    fn shortcuts_that_were_lost_inside_pages() {
+        let list = bindings(&Settings::default());
+        let page = |vk: u32, c, s, a| from_page(&list, vk, c, s, a).and_then(|b| outcome(&b.id));
+        use KeyOutcome::Do;
+        let open = |p| Some(Do(Action::OpenPage(p)));
+        assert_eq!(
+            page('N' as u32, true, false, false),
+            Some(Do(Action::NewWindow))
+        );
+        assert_eq!(page(0xBC, true, false, false), open(NativePage::Settings));
+        assert_eq!(
+            page('O' as u32, true, true, false),
+            open(NativePage::Bookmarks)
+        );
+        assert_eq!(
+            page('L' as u32, true, true, false),
+            open(NativePage::Passwords)
+        );
+        assert_eq!(
+            page('V' as u32, true, true, false),
+            Some(Do(Action::ToggleLayout))
+        );
+        assert_eq!(
+            page(0x1B, false, true, false),
+            Some(Do(Action::OpenMonitor))
+        );
+        // alla pagina restano copia, incolla, stampa ed Esc
+        for vk in ['C', 'V', 'X', 'A', 'Z', 'P', 'S'] {
+            assert_eq!(page(vk as u32, true, false, false), None, "{vk}");
+        }
+        assert_eq!(page(0x1B, false, false, false), None);
+    }
+
+    #[test]
+    fn custom_shortcuts_also_work_inside_pages() {
+        let st = Settings {
+            shortcuts: vec![
+                ShortcutDef {
+                    action: "history".into(),
+                    keys: "Ctrl+Maiusc+Y".into(),
+                },
+                // chi sceglie una combinazione gia' usata altrove la prende
+                ShortcutDef {
+                    action: "new_window".into(),
+                    keys: "Ctrl+Minus".into(),
+                },
+            ],
+            ..Default::default()
+        };
+        let list = bindings(&st);
+        let id = |vk, c, s, a| from_page(&list, vk, c, s, a).map(|b| b.id.as_str());
+        assert_eq!(id('Y' as u32, true, true, false), Some("history"));
+        assert_eq!(id('H' as u32, true, false, false), None);
+        assert_eq!(id(0xBD, true, false, false), Some("new_window"));
+    }
+
+    #[test]
+    fn editors_keep_bold_and_link() {
+        let list = bindings(&Settings::default());
+        let yields: Vec<&str> = list
+            .iter()
+            .filter(|b| b.yields_to_editor())
+            .map(|b| b.id.as_str())
+            .collect();
+        assert_eq!(yields, ["palette", "google_panel"]);
+    }
+
+    /// La tabella della guida elenca le stesse combinazioni del programma.
+    #[test]
+    fn the_guide_lists_every_configurable_shortcut() {
+        let guide = include_str!("../../../CHRUST_GUIDA_COMPLETA.md");
+        for (id, label, keys) in SHORTCUTS {
+            let shown = keys
+                .replace("ArrowLeft", "←")
+                .replace("ArrowRight", "→")
+                .replace("Comma", "virgola")
+                .replace("Escape", "Esc");
+            assert!(
+                guide.contains(&shown),
+                "{id} ({label}): {shown} manca nella guida"
+            );
+        }
+    }
+}

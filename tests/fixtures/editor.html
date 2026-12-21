@@ -1,0 +1,8 @@
+<!doctype html>
+<html lang="it"><head><meta charset="utf-8"><title>Fixture Editor</title></head>
+<body style="font-family:Segoe UI,sans-serif;padding:24px">
+<h1>Editor</h1>
+<input id="riga" value="campo semplice">
+<div id="editor" contenteditable="true" style="border:1px solid #888;padding:12px;min-height:80px">Testo</div>
+<script>var visti=[];addEventListener('keydown',function(e){if(e.ctrlKey&&e.key.length===1)visti.push(e.key.toLowerCase())})</script>
+</body></html>

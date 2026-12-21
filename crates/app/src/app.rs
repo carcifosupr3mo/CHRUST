@@ -16,6 +16,7 @@ use ui::monitor::{ResRow, ResourceInfo};
 use ui::{Shell, ShellOutput};
 
 mod background;
+mod center;
 mod ext;
 mod gweb;
 mod identity;
@@ -176,6 +177,7 @@ pub struct BrowserApp {
     pub(crate) tasks: tools::Tasks,
     pub(crate) timeline: timeline::TimelineState,
     pub(crate) recall: recall::Recall,
+    center: center::CenterState,
 }
 
 /// Funzionamento regolare dopo il quale un avvio e' considerato riuscito.
@@ -371,6 +373,7 @@ impl BrowserApp {
             tasks: Default::default(),
             timeline: Default::default(),
             recall: Default::default(),
+            center: Default::default(),
         };
         app.init_background();
         app.shell.onboarding.open =
@@ -387,6 +390,7 @@ impl BrowserApp {
         if let Some(e) = app.feat.settings_error.take() {
             app.shell.notice = Some(format!("settings.toml non valido (uso i default): {e}"));
         }
+        app.apply_shortcuts();
         app.apply_resource_settings();
         crate::library::set_auto_lock_minutes(app.feat.settings.vault_lock_minutes);
         if app.test.is_none() && !secondary {
@@ -758,6 +762,30 @@ impl BrowserApp {
         }
     }
 
+    /// Le pagine lasciano al browser le stesse combinazioni della finestra.
+    pub(crate) fn apply_shortcuts(&mut self) {
+        let list = ui::shortcuts::bindings(&self.feat.settings);
+        let reserved = list
+            .iter()
+            .flat_map(|b| {
+                ui::shortcuts::virtual_keys(b.key)
+                    .into_iter()
+                    .map(|vk| engine::Reserved {
+                        key: engine::KeyPress {
+                            vk,
+                            mods: engine::Mods {
+                                ctrl: b.mods.command,
+                                shift: b.mods.shift,
+                                alt: b.mods.alt,
+                            },
+                        },
+                        yields_to_editor: b.yields_to_editor(),
+                    })
+            })
+            .collect();
+        self.engine.set_reserved_keys(reserved);
+    }
+
     // ---- helpers ---------------------------------------------------------------------
 
     pub fn open_url(&mut self, url: &str, background: bool) -> TabId {
@@ -816,6 +844,7 @@ impl BrowserApp {
                     if let Some(t) = self.model.tab_mut(tab) {
                         t.loading = loading;
                         if loading {
+                            self.engine.set_editing(tab, false);
                             t.blocked = 0;
                             self.engine.reset_blocked(tab);
                         }
@@ -1175,7 +1204,7 @@ impl BrowserApp {
         // un messaggio tardivo della pagina precedente non deve proteggere la nuova
         let same_doc = matches!(
             v["t"].as_str(),
-            Some("dirty" | "media" | "scroll" | "restored")
+            Some("dirty" | "media" | "scroll" | "restored" | "edit")
         ) && self.trusted_top_url(tab, source).is_some();
         let Some(t) = self.model.tab_mut(tab) else {
             return;
@@ -1271,6 +1300,10 @@ impl BrowserApp {
                 t.scroll = (at("x"), at("y"));
                 self.session_dirty = true;
                 self.page_settled(tab);
+            }
+            Some("edit") if same_doc => {
+                self.engine
+                    .set_editing(tab, v["v"].as_bool().unwrap_or(false));
             }
             Some("restored") if same_doc => self.reveal(tab),
             Some("dirty") if same_doc => t.dirty = v["v"].as_bool().unwrap_or(false),
@@ -1700,6 +1733,7 @@ impl BrowserApp {
             Action::DuplicateTab(id) => {
                 self.model.duplicate(id);
             }
+            Action::RunPlan(steps) => self.run_plan(&steps),
             Action::ReopenAs {
                 tab,
                 identity,

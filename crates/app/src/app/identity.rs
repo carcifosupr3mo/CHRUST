@@ -17,7 +17,7 @@ impl BrowserApp {
         }
     }
 
-    fn new_temp_identity(&mut self) -> String {
+    pub(super) fn new_temp_identity(&mut self) -> String {
         let n = self
             .model
             .identities

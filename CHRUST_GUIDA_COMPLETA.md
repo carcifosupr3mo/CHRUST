@@ -153,6 +153,21 @@ In Impostazioni → Privacy → "Scorciatoie della barra indirizzi" scrivi una p
 - **Con ricerca:** metti `%s` dove va il testo, per esempio `wiki` → `https://it.wikipedia.org/w/index.php?search=%s`. Poi scrivi `wiki Roma`.
 - Se usi la stessa parola di una scorciatoia integrata, vince la tua.
 
+### Centro di comando (Ctrl+K)
+Una sola ricerca su schede di tutti i workspace, segnalibri, cronologia, memoria personale, download, impostazioni e azioni. Invio apre, Ctrl+Invio in una nuova scheda, Maiusc+Invio in vista divisa.
+
+Capisce anche frasi, che puoi unire con "e poi". Prima di premere Invio vedi l'elenco di ciò che farà, e dopo puoi premere **Annulla**.
+
+| Scrivi | Cosa fa |
+|---|---|
+| `apri GitHub in vista divisa nel workspace Lavoro` | passa a Lavoro e affianca GitHub |
+| `apri gmail come Cliente Rossi` | apre Gmail con quell'identità |
+| `apri example.com in una scheda temporanea` | senza lasciare tracce |
+| `silenzia la scheda e poi sposta nel gruppo Musica` | due azioni in fila |
+| `chiudi le altre schede` / `iberna le schede inattive` | |
+| `attiva solo https` / `disattiva blocco annunci globale` | cambia un'impostazione |
+| `zoom 125%` | |
+
 ## 6. Sicurezza e privacy
 
 | Protezione | Cosa fa |
@@ -260,7 +275,7 @@ Sincronizza segnalibri, cronologia (90 giorni), permessi, impostazioni, tema, pa
 | Ctrl+1…9 | vai a una scheda |
 | Ctrl+Alt+1…9 | vai a un workspace |
 | Ctrl+L, Alt+D, F6 | barra indirizzi |
-| Ctrl+K | palette comandi |
+| Ctrl+K | centro di comando |
 | Ctrl+F | cerca nella pagina |
 | Ctrl+R, F5 | ricarica |
 | Ctrl+F5 | ricarica completa |
@@ -280,7 +295,7 @@ Sincronizza segnalibri, cronologia (90 giorni), permessi, impostazioni, tema, pa
 | F11 | schermo intero |
 | F12 | strumenti per sviluppatori |
 
-Alcune si possono cambiare in Impostazioni, ma la modifica non vale quando il cursore è dentro la pagina.
+Molte si possono cambiare in Impostazioni e valgono ovunque, anche con il cursore dentro la pagina. Mentre scrivi in un editor, Ctrl+B e Ctrl+K restano alla pagina.
 
 ## 13. Tutte le impostazioni
 

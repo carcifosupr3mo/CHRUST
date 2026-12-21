@@ -5,12 +5,13 @@ mod popups;
 
 pub(crate) use chrome::avatar;
 
-use crate::actions::{Action, KeyOutcome, ZoomOp, action_for_vk};
+use crate::actions::{Action, KeyOutcome};
 use crate::icons;
-use crate::model::{Model, NativePage, SplitDir, TabId, TabLayout, TabModel};
+use crate::model::{Model, SplitDir, TabId, TabLayout, TabModel};
 use crate::palette::{self, Palette};
+use crate::shortcuts::{self, Binding};
 use crate::theme::{self, Palette as Colors};
-use egui::{Align2, CornerRadius, FontId, Key, Modifiers, Pos2, Rect, Sense, Stroke, Vec2, pos2};
+use egui::{Align2, CornerRadius, FontId, Key, Pos2, Rect, Sense, Stroke, Vec2, pos2};
 
 const R: u8 = 3;
 const SPLIT_GAP: f32 = 6.0;
@@ -63,6 +64,10 @@ pub fn fmt_bytes(b: u64) -> String {
         format!("{:.1} GB", f / MB / 1024.0)
     };
     s.replace('.', ",")
+}
+
+fn is_key_down(e: &egui::Event) -> bool {
+    matches!(e, egui::Event::Key { pressed: true, .. })
 }
 
 /// Avviso con pulsanti sotto la barra degli strumenti: la pagina scende, non viene coperta.
@@ -318,7 +323,27 @@ impl Shell {
         self.refocus_next = true;
     }
 
-    /// Reacts to a key press coming from inside a page (UI-only shortcuts).
+    /// Selftest: primo risultato del centro di comando per il testo attuale.
+    pub fn first_result(&self, model: &Model) -> Option<Action> {
+        let sources = palette::Sources {
+            model,
+            st: &self.settings.st,
+            bookmarks: &self.data.bookmarks,
+            downloads: &self.data.downloads,
+            feed: &self.palette.feed,
+        };
+        palette::results(&sources, &self.palette.query)
+            .into_iter()
+            .next()
+            .map(|i| i.action)
+    }
+
+    /// Combinazioni attive (predefinite e scelte dall'utente), per finestra e pagine.
+    pub fn bindings(&self) -> Vec<Binding> {
+        shortcuts::bindings(&self.settings.st)
+    }
+
+    /// Tasto premuto dentro una pagina: stessa tabella della finestra.
     pub fn handle_page_key(
         &mut self,
         vk: u32,
@@ -326,7 +351,22 @@ impl Shell {
         shift: bool,
         alt: bool,
     ) -> Option<Action> {
-        match action_for_vk(vk, ctrl, shift, alt)? {
+        let list = self.bindings();
+        let id = shortcuts::from_page(&list, vk, ctrl, shift, alt)?
+            .id
+            .clone();
+        self.run_shortcut(&id)
+    }
+
+    /// Esegue cio' che riguarda la finestra o restituisce l'azione per l'app.
+    fn run_shortcut(&mut self, id: &str) -> Option<Action> {
+        if id == "monitor" {
+            self.close_popovers();
+            self.monitor_open = !self.monitor_open;
+            self.refocus_next = true;
+            return None;
+        }
+        match shortcuts::outcome(id)? {
             KeyOutcome::Do(a) => Some(a),
             KeyOutcome::OpenPalette => {
                 self.close_popovers();
@@ -367,106 +407,24 @@ impl Shell {
     }
 
     fn consume_shortcuts(&mut self, ui: &egui::Ui, out: &mut Vec<Action>) {
-        use crate::settings_page::{SHORTCUTS, effective_binding, parse_binding};
-        if self.settings_state.capturing() {
+        if self.settings_state.capturing() || !ui.input(|i| i.events.iter().any(is_key_down)) {
             return;
         }
-        let c = Modifiers::COMMAND;
-        let ca = Modifiers::COMMAND | Modifiers::ALT;
-        let st = &self.settings.st;
-        // scorciatoie configurabili: prima quelle con piu' modificatori
-        let mut bound: Vec<(&str, Modifiers, Key)> = SHORTCUTS
-            .iter()
-            .filter_map(|(id, _, _)| {
-                parse_binding(&effective_binding(st, id)).map(|(m, k)| (*id, m, k))
-            })
-            .collect();
-        bound.sort_by_key(|(_, m, _)| {
+        let mut list = self.bindings();
+        // prima quelle con piu' modificatori: `consume_key` ignora i modificatori in eccesso
+        list.sort_by_key(|b| {
+            let m = b.mods;
             std::cmp::Reverse(usize::from(m.command) + usize::from(m.alt) + usize::from(m.shift))
         });
-        let mut fired: Vec<&str> = Vec::new();
-        ui.input_mut(|i| {
-            for (id, m, key) in &bound {
-                if i.consume_key(*m, *key) {
-                    fired.push(id);
-                }
-            }
-            let mut k = |m: Modifiers, key: Key, a: Action| {
-                if i.consume_key(m, key) {
-                    out.push(a);
-                }
-            };
-            for (n, key) in [
-                Key::Num1,
-                Key::Num2,
-                Key::Num3,
-                Key::Num4,
-                Key::Num5,
-                Key::Num6,
-                Key::Num7,
-                Key::Num8,
-                Key::Num9,
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                k(ca, key, Action::WorkspaceNth(n + 1));
-            }
-            k(Modifiers::NONE, Key::F5, Action::Reload { hard: false });
-            k(c, Key::F5, Action::Reload { hard: true });
-            k(Modifiers::NONE, Key::F12, Action::DevTools);
-            k(c, Key::Plus, Action::Zoom(ZoomOp::In));
-            k(c, Key::Equals, Action::Zoom(ZoomOp::In));
-            k(c, Key::Minus, Action::Zoom(ZoomOp::Out));
-            k(c, Key::Num0, Action::Zoom(ZoomOp::Reset));
-            k(Modifiers::NONE, Key::F6, Action::FocusUrlBar);
-            k(Modifiers::ALT, Key::D, Action::FocusUrlBar);
-            for (n, key) in [
-                Key::Num1,
-                Key::Num2,
-                Key::Num3,
-                Key::Num4,
-                Key::Num5,
-                Key::Num6,
-                Key::Num7,
-                Key::Num8,
-                Key::Num9,
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                k(c, key, Action::NthTab(n + 1));
-            }
+        let fired: Vec<String> = ui.input_mut(|i| {
+            list.iter()
+                .filter(|b| i.consume_key(b.mods, b.key))
+                .map(|b| b.id.clone())
+                .collect()
         });
         for id in fired {
-            match id {
-                "new_tab" => out.push(Action::NewTab),
-                "new_window" => out.push(Action::NewWindow),
-                "close_tab" => out.push(Action::CloseActive),
-                "reopen_tab" => out.push(Action::ReopenTab),
-                "reload" => out.push(Action::Reload { hard: false }),
-                "back" => out.push(Action::Back),
-                "forward" => out.push(Action::Forward),
-                "next_tab" => out.push(Action::NextTab),
-                "prev_tab" => out.push(Action::PrevTab),
-                "focus_url" => out.push(Action::FocusUrlBar),
-                "history" => out.push(Action::OpenPage(NativePage::History)),
-                "downloads" => out.push(Action::OpenPage(NativePage::Downloads)),
-                "bookmarks" => out.push(Action::OpenPage(NativePage::Bookmarks)),
-                "bookmark_add" => out.push(Action::BookmarkToggle),
-                "bookmarks_bar" => out.push(Action::ToggleBookmarksBar),
-                "passwords" => out.push(Action::OpenPage(NativePage::Passwords)),
-                "google_panel" => out.push(Action::GoogleToggleSidebar),
-                "split" => out.push(Action::ToggleSplit),
-                "settings" => out.push(Action::OpenPage(NativePage::Settings)),
-                "fullscreen" => out.push(Action::ToggleFullscreen),
-                "palette" => {
-                    self.close_popovers();
-                    self.palette.show();
-                    self.refocus_next = true;
-                }
-                "find" => self.open_find(),
-                _ => {}
+            if let Some(a) = self.run_shortcut(&id) {
+                out.push(a);
             }
         }
     }
@@ -498,10 +456,6 @@ impl Shell {
             self.consume_shortcuts(ui, &mut out.actions);
         }
 
-        if !modal && ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Escape)) {
-            self.close_popovers();
-            self.monitor_open = !self.monitor_open;
-        }
         if !modal && ui.input(|i| i.key_pressed(Key::Escape)) {
             if self.pop != popups::Pop::None {
                 self.close_popovers();
@@ -1163,7 +1117,21 @@ impl Shell {
     }
 
     fn palette_ui(&mut self, ui: &mut egui::Ui, model: &Model, c: &Colors, out: &mut ShellOutput) {
-        let results = palette::results(model, &self.palette.query);
+        if self.palette.asked != self.palette.query {
+            self.palette.asked.clone_from(&self.palette.query);
+            out.actions
+                .push(Action::cmd("center_query", self.palette.query.clone()));
+        }
+        let results = palette::results(
+            &palette::Sources {
+                model,
+                st: &self.settings.st,
+                bookmarks: &self.data.bookmarks,
+                downloads: &self.data.downloads,
+                feed: &self.palette.feed,
+            },
+            &self.palette.query,
+        );
         if !results.is_empty() {
             self.palette.selected = self.palette.selected.min(results.len() - 1);
         }
@@ -1182,7 +1150,7 @@ impl Shell {
             self.palette.selected -= 1;
         }
         let mut chosen: Option<usize> = None;
-        let width = 580.0_f32.min(ui.ctx().content_rect().width() - 32.0);
+        let width = 660.0_f32.min(ui.ctx().content_rect().width() - 32.0);
         egui::Window::new("palette")
             .title_bar(false)
             .resizable(false)
@@ -1204,7 +1172,9 @@ impl Shell {
                         egui::TextEdit::singleline(&mut self.palette.query)
                             .frame(egui::Frame::NONE)
                             .font(FontId::proportional(15.0))
-                            .hint_text("Schede, comandi, ricerca")
+                            .hint_text(
+                                "Cerca ovunque o scrivi un comando: apri GitHub in vista divisa",
+                            )
                             .desired_width(width - 60.0),
                     );
                     if self.palette.just_opened {
@@ -1220,9 +1190,16 @@ impl Shell {
                 ui.add_space(4.0);
                 for (i, item) in results.iter().enumerate() {
                     let sel = i == self.palette.selected;
-                    let (rect, resp) =
-                        ui.allocate_exact_size(Vec2::new(width - 28.0, 30.0), Sense::click());
-                    crate::a11y::choice(&resp, &item.label, sel);
+                    let tall = item.kind == palette::Kind::Plan && item.label.len() > 60;
+                    let (rect, resp) = ui.allocate_exact_size(
+                        Vec2::new(width - 28.0, if tall { 44.0 } else { 30.0 }),
+                        Sense::click(),
+                    );
+                    crate::a11y::choice(
+                        &resp,
+                        &format!("{}: {}", item.kind.label(), item.label),
+                        sel,
+                    );
                     if sel || resp.hovered() {
                         ui.painter().rect_filled(
                             rect,
@@ -1235,26 +1212,42 @@ impl Shell {
                         );
                     }
                     let p = ui.painter();
-                    let g = p.layout_no_wrap(
+                    let plan = item.kind == palette::Kind::Plan;
+                    p.text(
+                        pos2(rect.left() + 10.0, rect.center().y),
+                        Align2::LEFT_CENTER,
+                        item.kind.label(),
+                        FontId::proportional(10.8),
+                        if plan { c.accent } else { c.text_dim },
+                    );
+                    let hint: String = item.hint.chars().take(28).collect();
+                    let hint = p.layout_no_wrap(hint, FontId::proportional(11.2), c.text_dim);
+                    let text = Rect::from_min_max(
+                        pos2(rect.left() + 88.0, rect.top()),
+                        pos2(rect.right() - hint.size().x - 20.0, rect.bottom()),
+                    );
+                    let mut job = egui::text::LayoutJob::simple(
                         item.label.clone(),
                         FontId::proportional(13.2),
-                        if sel { c.accent } else { c.text },
+                        if sel || plan { c.accent } else { c.text },
+                        text.width().max(40.0),
                     );
-                    p.with_clip_rect(rect.shrink2(Vec2::new(8.0, 0.0))).galley(
-                        pos2(rect.left() + 10.0, rect.center().y - g.size().y / 2.0),
+                    // il piano si legge per intero, il resto sta su una riga
+                    job.wrap.max_rows = if plan { 2 } else { 1 };
+                    let g = p.layout_job(job);
+                    p.galley(
+                        pos2(text.left(), rect.center().y - g.size().y / 2.0),
                         g,
                         c.text,
                     );
-                    let hint: String = item.hint.chars().take(30).collect();
-                    if !hint.is_empty() {
-                        p.text(
-                            pos2(rect.right() - 10.0, rect.center().y),
-                            Align2::RIGHT_CENTER,
-                            hint,
-                            FontId::proportional(11.2),
-                            c.text_dim,
-                        );
-                    }
+                    p.galley(
+                        pos2(
+                            rect.right() - 10.0 - hint.size().x,
+                            rect.center().y - hint.size().y / 2.0,
+                        ),
+                        hint,
+                        c.text_dim,
+                    );
                     if resp.clicked() {
                         chosen = Some(i);
                     }
@@ -1266,11 +1259,15 @@ impl Shell {
         if let Some(i) = chosen {
             let mut action = results[i].action.clone();
             if let Action::Navigate { new_tab, split, .. } = &mut action {
-                *new_tab = mods.command;
+                *new_tab |= mods.command;
                 *split = mods.shift;
             }
             self.palette.close();
-            out.actions.push(action);
+            if action == Action::cmd("open_find", "") {
+                self.open_find();
+            } else {
+                out.actions.push(action);
+            }
         }
     }
 

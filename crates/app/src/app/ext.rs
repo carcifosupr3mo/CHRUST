@@ -406,6 +406,9 @@ impl BrowserApp {
                 self.shell.show_settings_section(arg);
                 self.apply(Action::OpenPage(ui::model::NativePage::Settings));
             }
+            "center_query" => self.center_query(arg),
+            "center_undo" => self.center_undo(),
+            "go_tab" => self.go_to_tab(arg),
             "restart_normal" => {
                 crate::startup::succeeded(&self.paths);
                 self.save_session();
@@ -659,6 +662,7 @@ impl BrowserApp {
             "shortcut_reset" => {
                 self.feat.settings.shortcuts.clear();
                 self.feat.save();
+                self.apply_shortcuts();
                 self.refresh_settings_view();
             }
             "home_site_save" => {
@@ -766,6 +770,7 @@ impl BrowserApp {
                 }
             }
             self.feat.save();
+            self.apply_shortcuts();
             self.refresh_settings_view();
             return;
         }
@@ -972,6 +977,7 @@ impl BrowserApp {
             }
             "update_guard" => st.update_guard = flag,
             "safe_mode_auto" => st.safe_mode_auto = flag,
+            "timeline" => st.timeline = flag,
             "keep_sessions" => {
                 st.keep_sessions = flag;
                 if !flag {

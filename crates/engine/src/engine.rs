@@ -1,7 +1,7 @@
 //! Tab/WebView registry living on the main thread.
 
 use crate::EngineError;
-use crate::keys::{KeyPress, Mods, is_browser_shortcut};
+use crate::keys::{KeyPress, Mods, Reserved, is_reserved};
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -385,6 +385,12 @@ if(window===window.top)document.addEventListener('scroll',function(e){if(e.targe
 clearTimeout(wait);wait=setTimeout(function(){post({t:'scroll',x:scrollX,y:scrollY})},600)},{capture:true,passive:true});
 var path=function(e){var p=[];while(e&&e.nodeType===1&&p.length<14){if(e.id&&document.querySelectorAll('#'+CSS.escape(e.id)).length===1){p.unshift('#'+CSS.escape(e.id));break}
 var n=1,s=e;while((s=s.previousElementSibling))n++;p.unshift(e.tagName.toLowerCase()+':nth-child('+n+')');e=e.parentElement}return p.join('>')};
+var was=false;var editor=function(){var x=document.activeElement;
+try{while(x&&x.tagName==='IFRAME'&&x.contentDocument)x=x.contentDocument.activeElement}catch(e){}
+var v=!!x&&(x.isContentEditable||x.tagName==='TEXTAREA'||x.tagName==='IFRAME'||(x.ownerDocument&&x.ownerDocument.designMode==='on'));
+if(v!==was){was=v;post({t:'edit',v:v})}};
+if(window===window.top){['focusin','focusout'].forEach(function(k){document.addEventListener(k,function(){setTimeout(editor,0)},true)});
+addEventListener('blur',function(){setTimeout(editor,30)})}
 var secret=/pass|pwd|\bpin\b|otp|cvv|cvc|csc|card|carta|iban|secret|segret|token|codice|code|ssn|fiscal|one-time|cc-/i;
 var luhn=function(s){if(!/^\d{12,19}$/.test(s))return false;for(var i=s.length-1,k=0,t=0;i>=0;i--,k++){var d=+s[i];if(k%2){d*=2;if(d>9)d-=9}t+=d}return t%10===0};
 var hidden=function(e){var t=(e.type||'').toLowerCase();if(t==='password'||t==='hidden'||t==='file'||wasPw.has(e))return true;
@@ -533,6 +539,10 @@ pub struct Engine {
     download_reasons: Rc<RefCell<HashMap<String, &'static str>>>,
     /// Cartella dati WebView2 (marker delle migrazioni per profilo).
     data_dir: PathBuf,
+    /// Combinazioni di tasti che spettano al browser anche dentro le pagine.
+    reserved_keys: Rc<RefCell<Vec<Reserved>>>,
+    /// Schede in cui si sta scrivendo in un editor della pagina.
+    editing: Rc<RefCell<std::collections::HashSet<TabId>>>,
     /// "Solo HTTPS".
     https: Rc<HttpsGuard>,
     /// Protezione dal tracciamento di WebView2: 1 base, 2 bilanciata, 3 rigorosa.
@@ -763,6 +773,8 @@ impl Engine {
             download_requests: Rc::new(RefCell::new(HashMap::new())),
             next_download: Rc::new(std::cell::Cell::new(1)),
             ask_download_path: Rc::new(std::cell::Cell::new(false)),
+            reserved_keys: Default::default(),
+            editing: Default::default(),
             https: Rc::new(HttpsGuard::default()),
             tracking_level: std::cell::Cell::new(2),
             reserved_downloads: Rc::new(RefCell::new(std::collections::HashSet::new())),
@@ -1873,8 +1885,9 @@ impl Engine {
         use webview2_com::AcceleratorKeyPressedEventHandler;
         use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN;
         use windows::Win32::UI::Input::KeyboardAndMouse::{
-            GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT,
+            GetKeyState, VK_CONTROL, VK_MENU, VK_RMENU, VK_SHIFT,
         };
+        let (reserved, editing) = (self.reserved_keys.clone(), self.editing.clone());
         let (ev, wk) = (self.events.clone(), self.waker.clone());
         let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
             let Some(args) = args else { return Ok(()) };
@@ -1899,7 +1912,12 @@ impl Engine {
             if (kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
                 || kind
                     == webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN)
-                && is_browser_shortcut(key)
+                && is_reserved(
+                    &reserved.borrow(),
+                    key,
+                    editing.borrow().contains(&id),
+                    down(VK_RMENU.0),
+                )
             {
                 // SAFETY: same live `args` object as above.
                 unsafe { args.SetHandled(true)? };
@@ -1987,6 +2005,19 @@ impl Engine {
             if set_view_region(&tab.view, b, &want.1) {
                 tab.clip = want;
             }
+        }
+    }
+
+    pub fn set_reserved_keys(&self, list: Vec<Reserved>) {
+        *self.reserved_keys.borrow_mut() = list;
+    }
+
+    /// La pagina segnala che il cursore e' (o non e' piu') in un editor di testo.
+    pub fn set_editing(&self, id: TabId, on: bool) {
+        if on {
+            self.editing.borrow_mut().insert(id);
+        } else {
+            self.editing.borrow_mut().remove(&id);
         }
     }
 
@@ -2126,6 +2157,60 @@ impl Engine {
             .map_err(|e| EngineError::Com(e.to_string()))?;
         }
         Ok(())
+    }
+
+    /// Selftest: preme davvero una combinazione, ma solo se la finestra in primo piano e' di
+    /// questo processo (mai tasti ad altri programmi). Restituisce false se non lo e'.
+    pub fn debug_key(&self, id: TabId, ctrl: bool, shift: bool, alt: bool, vk: u16) -> bool {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{
+            INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
+            SendInput, VIRTUAL_KEY, VK_CONTROL, VK_MENU, VK_SHIFT,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GA_ROOT, GetAncestor, GetForegroundWindow, GetWindowThreadProcessId,
+            SetForegroundWindow,
+        };
+        let Ok(tab) = self.tab(id) else { return false };
+        let mut hwnd = windows::Win32::Foundation::HWND::default();
+        // SAFETY: controller valido; le funzioni di finestra accettano qualunque HWND.
+        let ours = unsafe {
+            if tab.view.controller().ParentWindow(&mut hwnd).is_err() {
+                return false;
+            }
+            let _ = SetForegroundWindow(GetAncestor(hwnd, GA_ROOT));
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid));
+            pid == std::process::id()
+        };
+        if !ours || self.focus(id).is_err() {
+            return false;
+        }
+        let mut keys: Vec<u16> = Vec::new();
+        for (on, k) in [(ctrl, VK_CONTROL), (shift, VK_SHIFT), (alt, VK_MENU)] {
+            if on {
+                keys.push(k.0);
+            }
+        }
+        keys.push(vk);
+        let event = |k: u16, up: bool| INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(k),
+                    dwFlags: if up {
+                        KEYEVENTF_KEYUP
+                    } else {
+                        KEYBD_EVENT_FLAGS(0)
+                    },
+                    ..Default::default()
+                },
+            },
+        };
+        let mut list: Vec<INPUT> = keys.iter().map(|k| event(*k, false)).collect();
+        list.extend(keys.iter().rev().map(|k| event(*k, true)));
+        // SAFETY: elenco di INPUT ben formati, con la dimensione corretta della struttura.
+        let sent = unsafe { SendInput(&list, size_of::<INPUT>() as i32) };
+        sent as usize == list.len()
     }
 
     /// Selftest: termina il renderer che ospita soltanto riquadri di `host`, come un crash.
@@ -2522,6 +2607,7 @@ impl Engine {
     /// Destroys the WebView of a tab (drop closes the controller).
     pub fn close_tab(&mut self, id: TabId) -> bool {
         self.notifications.borrow_mut().remove(&id);
+        self.editing.borrow_mut().remove(&id);
         if let Some(p) = self.permission_requests.borrow_mut().remove(&id) {
             finish_permission(p, None);
         }

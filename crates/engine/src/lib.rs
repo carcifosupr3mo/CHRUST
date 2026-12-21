@@ -7,6 +7,8 @@ pub mod capture;
 pub mod engine;
 pub mod keys;
 
+pub use keys::{KeyPress, Mods, Reserved};
+
 pub use engine::{
     Engine, EngineEvent, FilterStats, PxRect, RamPolicy, RequestFilter, TabId, TabOptions,
     browser_args, https_upgrade, is_risky_download,

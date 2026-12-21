@@ -1984,7 +1984,7 @@ impl Shell {
                 if menu_row(
                     ui,
                     Some(Glyph::Search),
-                    "Palette comandi",
+                    "Centro di comando",
                     "Ctrl+K",
                     false,
                     c,
