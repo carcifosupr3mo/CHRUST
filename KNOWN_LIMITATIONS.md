@@ -111,3 +111,7 @@
 - Le istantanee contengono indirizzi e titoli in chiaro, come la cronologia nello stesso database.
 - Le pagine si ricaricano dal sito: se il contenuto e' cambiato, torna quello di oggi. Moduli compilati e accessi scaduti non tornano.
 - Le finestre aggiuntive si registrano solo mentre la finestra principale e' aperta (o al suo avvio successivo).
+## Memoria personale
+- L'archivio non e' cifrato: lo legge chi usa il tuo account Windows o un programma avviato da te.
+- Le esclusioni si basano su un elenco e sul contenuto della pagina: un sito privato che non sembra tale (un portale interno con dominio pubblico) va escluso a mano.
+- Le pagine che cambiano contenuto senza cambiare indirizzo vengono ricordate com'erano dopo i primi 8 secondi, al massimo una volta al giorno.

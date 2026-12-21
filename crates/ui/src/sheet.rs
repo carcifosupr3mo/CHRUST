@@ -576,12 +576,15 @@ mod tests {
         *s.value(Tool::Timeline, "nome", "uno") = "scritto".into();
         assert_eq!(s.value(Tool::Timeline, "nome", "uno"), "scritto");
         assert_eq!(s.value(Tool::Timeline, "nome", "due"), "due");
+        // stesso id in un'altra pagina: un altro campo
+        assert_eq!(s.value(Tool::Memory, "nome", ""), "");
     }
 
     #[test]
     fn form_buttons_carry_the_fields_of_their_page() {
         let mut s = SheetState::default();
         s.debug_set(Tool::Timeline, "q", "ciao \"mondo\"");
+        s.debug_set(Tool::Memory, "altro", "x");
         let mut out = Vec::new();
         s.fire(
             Tool::Timeline,
@@ -595,5 +598,6 @@ mod tests {
         assert_eq!(name, "cerca");
         assert_eq!(v["q"], "ciao \"mondo\"");
         assert_eq!(v["arg"], "7");
+        assert!(v.get("altro").is_none());
     }
 }

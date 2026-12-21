@@ -23,15 +23,24 @@ pub enum NativePage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Tool {
     Timeline,
+    Memory,
 }
 
 /// (strumento, indirizzo, titolo, descrizione breve)
-pub const TOOLS: [(Tool, &str, &str, &str); 1] = [(
-    Tool::Timeline,
-    "chrust://timeline",
-    "Macchina del tempo",
-    "Torna a com'era il browser: schede, gruppi, finestre",
-)];
+pub const TOOLS: [(Tool, &str, &str, &str); 2] = [
+    (
+        Tool::Timeline,
+        "chrust://timeline",
+        "Macchina del tempo",
+        "Torna a com'era il browser: schede, gruppi, finestre",
+    ),
+    (
+        Tool::Memory,
+        "chrust://memory",
+        "Memoria personale",
+        "Ritrova una pagina ricordando di cosa parlava",
+    ),
+];
 
 impl Tool {
     fn entry(self) -> &'static (Tool, &'static str, &'static str, &'static str) {

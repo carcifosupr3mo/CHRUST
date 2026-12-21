@@ -69,7 +69,7 @@ Da "App installate" di Windows, oppure con `Chrust.exe --uninstall`. Ti viene ch
 | `--safe-mode` | parte senza script, stili personali, regole ed estensioni |
 
 ### Dove stanno i dati
-In `%LOCALAPPDATA%\Chrust`: impostazioni (`settings.toml`), tema (`theme.toml`), sessione, cronologia, segnalibri, archivio password, sfondi e log.
+In `%LOCALAPPDATA%\Chrust`: impostazioni (`settings.toml`), tema (`theme.toml`), sessione, cronologia, segnalibri e istantanee (`Chrust.db`), memoria personale (`memoria.db`, se accesa), archivio password, immagini cifrate delle schede (`thumbnails`), copie di sicurezza (`backup`), sfondi e log.
 
 ## 3. Come è fatta la finestra
 
@@ -117,6 +117,14 @@ Nel menu principale. Chrust ricorda com'erano finestre, workspace, schede e grup
 - Se chiudi molte schede di fila compare una barra con **Riaprile tutte**.
 - Ogni ripristino si può annullare.
 - Funziona anche dopo un riavvio. Le schede temporanee non vengono mai registrate.
+
+### Memoria personale
+Ritrova una pagina ricordando solo di cosa parlava, per esempio "ricetta lievito madre". È **spenta** finché non la accendi dalla sua pagina nel menu.
+
+- Conserva sul PC il testo delle pagine che leggi per almeno 8 secondi. Niente viene inviato altrove.
+- Non entrano mai schede temporanee, pagine con password o pagamenti, posta, chat, banche e i siti che escludi tu.
+- **L'archivio non è cifrato:** chi usa il tuo account Windows può leggerlo.
+- Si cancella con la cronologia. Spazio e durata si scelgono dalla pagina.
 
 ### Sessione
 Alla riapertura ritrovi le schede. Solo quella attiva viene caricata subito, le altre quando le apri.

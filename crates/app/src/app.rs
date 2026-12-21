@@ -19,6 +19,7 @@ mod background;
 mod ext;
 mod gweb;
 mod identity;
+mod recall;
 mod timeline;
 mod tools;
 mod update;
@@ -174,6 +175,7 @@ pub struct BrowserApp {
     pub(crate) keepers: Vec<TabId>,
     pub(crate) tasks: tools::Tasks,
     pub(crate) timeline: timeline::TimelineState,
+    pub(crate) recall: recall::Recall,
 }
 
 /// Funzionamento regolare dopo il quale un avvio e' considerato riuscito.
@@ -368,6 +370,7 @@ impl BrowserApp {
             keepers: Vec::new(),
             tasks: Default::default(),
             timeline: Default::default(),
+            recall: Default::default(),
         };
         app.init_background();
         app.shell.onboarding.open =
@@ -848,6 +851,9 @@ impl BrowserApp {
                     if let Some(t) = self.model.tab_mut(tab) {
                         t.blocked = count;
                     }
+                }
+                EngineEvent::Eval { tab, tag, json } if tag == tools::TAG_MEMORY => {
+                    self.memory_page(tab, &json);
                 }
                 EngineEvent::Eval { tab, tag, json } => {
                     self.res.evals.push((tab, tag, json));
@@ -1933,6 +1939,17 @@ impl BrowserApp {
                 }
             }
             other => {
+                // la memoria personale segue le cancellazioni della cronologia
+                match &other {
+                    Action::HistoryClear => self.memory_clear(),
+                    Action::HistoryDelete(id) => {
+                        let url = self.lib.data.history.iter().find(|h| h.id == *id);
+                        if let Some(url) = url.map(|h| h.url.clone()) {
+                            self.memory_forget_url(&url);
+                        }
+                    }
+                    _ => {}
+                }
                 let (url, title) = self
                     .model
                     .tab(focused)
@@ -2734,6 +2751,7 @@ impl eframe::App for BrowserApp {
         }
         if polled {
             self.timeline_tick();
+            self.memory_tick();
         }
         if polled && self.test.is_none() {
             self.run_policy();

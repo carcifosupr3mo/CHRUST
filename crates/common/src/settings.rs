@@ -235,6 +235,13 @@ pub struct Settings {
     pub hibernate_previews: bool,
     /// Macchina del tempo: istantanee di finestre, workspace e schede quando cambiano.
     pub timeline: bool,
+    /// Memoria personale: indice locale del testo delle pagine lette. Spenta finche' l'utente
+    /// non la accende dalla sua pagina.
+    pub memory: bool,
+    pub memory_mb: u32,
+    pub memory_days: u32,
+    /// Siti che non entrano mai nella memoria (con i loro sottodomini).
+    pub memory_excluded: Vec<String>,
     /// Con una foto come sfondo della Home, tutta l'interfaccia ne prende i colori.
     pub theme_from_wallpaper: bool,
     /// Suggerimenti live Google Autocomplete nella barra indirizzi: opt-in (GDPR/LPD), perche'
@@ -357,6 +364,10 @@ impl Default for Settings {
             safe_mode_auto: true,
             hibernate_previews: true,
             timeline: true,
+            memory: false,
+            memory_mb: 200,
+            memory_days: 365,
+            memory_excluded: vec![],
             theme_from_wallpaper: true,
             suggest_google: false,
             https_only: true,

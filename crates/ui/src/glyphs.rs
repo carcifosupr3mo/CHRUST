@@ -71,6 +71,7 @@ pub fn tool_glyph(t: crate::model::Tool) -> Glyph {
     use crate::model::Tool;
     match t {
         Tool::Timeline => Glyph::History,
+        Tool::Memory => Glyph::Book,
     }
 }
 

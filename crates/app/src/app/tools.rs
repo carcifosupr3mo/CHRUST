@@ -7,7 +7,10 @@ use storage::Db;
 use ui::model::{NativePage, Tool};
 use ui::sheet::Sheet;
 
-type Finish = Box<dyn FnOnce(&mut BrowserApp) + Send>;
+pub(super) type Finish = Box<dyn FnOnce(&mut BrowserApp) + Send>;
+
+/// Etichetta delle risposte di `Engine::eval_cb` destinate alla memoria personale.
+pub(super) const TAG_MEMORY: u64 = 9_001;
 
 pub(crate) struct Tasks {
     tx: Sender<Finish>,
@@ -44,6 +47,15 @@ impl BrowserApp {
         });
     }
 
+    /// Consegna un risultato al thread della finestra da qualunque altro thread.
+    pub(super) fn answer(&self) -> impl Fn(Finish) + Send + 'static {
+        let (tx, ctx) = (self.tasks.tx.clone(), self.ctx.clone());
+        move |f| {
+            let _ = tx.send(f);
+            ctx.request_repaint();
+        }
+    }
+
     pub(super) fn run_finished_tasks(&mut self) {
         while let Ok(f) = self.tasks.rx.try_recv() {
             f(self);
@@ -78,6 +90,7 @@ impl BrowserApp {
     fn tool_sheet(&mut self, tool: Tool) -> Sheet {
         match tool {
             Tool::Timeline => self.timeline_sheet(),
+            Tool::Memory => self.memory_sheet(),
         }
     }
 
@@ -85,6 +98,7 @@ impl BrowserApp {
     pub(super) fn tool_opened(&mut self, tool: Tool) {
         match tool {
             Tool::Timeline => self.timeline_reload(),
+            Tool::Memory => self.memory_opened(),
         }
         self.tool_changed(tool);
     }
@@ -93,6 +107,7 @@ impl BrowserApp {
     pub(super) fn tool_command(&mut self, name: &str, arg: &str) -> bool {
         match name.split('_').next().unwrap_or("") {
             "time" => self.timeline_command(name, arg),
+            "memory" => self.memory_command(name, arg),
             _ => return false,
         }
         true
