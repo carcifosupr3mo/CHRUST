@@ -104,6 +104,7 @@ fn favicon(p: &egui::Painter, rect: Rect, t: &TabModel, c: &Colors, dim: f32) {
             Some(NativePage::Bookmarks) => Glyph::Bookmarks,
             Some(NativePage::Passwords) => Glyph::Key,
             Some(NativePage::Settings) => Glyph::Gear,
+            Some(NativePage::Reader) => Glyph::Book,
             Some(NativePage::Tool(t)) => glyphs::tool_glyph(t),
             _ => Glyph::Sparkle,
         };
@@ -1180,7 +1181,10 @@ impl Shell {
         let (blocked, shield_off) = active
             .as_ref()
             .map_or((0, false), |t| (t.blocked, t.shield_off));
-        let native = active.as_ref().is_some_and(|t| t.is_native());
+        // anche una copia salvata: niente lucchetto, non c'e' nessuna connessione
+        let native = active
+            .as_ref()
+            .is_some_and(|t| t.is_native() || t.url.starts_with("chrust://"));
         // lente per le pagine native / durante la modifica, lucchetto altrimenti
         let lead = Rect::from_center_size(pos2(omni.left() + 17.0, cy), Vec2::splat(18.0));
         if native || (self.url_editing && !secure) {
@@ -2635,6 +2639,14 @@ impl Shell {
                             c,
                             &mut out.actions,
                         );
+                    }
+                    NativePage::Reader => {
+                        let doc = t
+                            .url
+                            .strip_prefix(crate::model::READER_URL)
+                            .and_then(|u| self.readers.get(u));
+                        self.reader
+                            .show(ui, body, doc, &self.settings.st, c, &mut out.actions);
                     }
                     NativePage::Tool(tool) => {
                         let empty = crate::sheet::Sheet::default();

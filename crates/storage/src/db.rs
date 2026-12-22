@@ -63,7 +63,7 @@ pub struct Db {
     pub(crate) conn: Connection,
 }
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 fn new_uuid() -> String {
     // 128 random bits from the OS-seeded hasher: unique enough for record ids.
@@ -156,6 +156,7 @@ impl Db {
                         tabs INTEGER NOT NULL, windows INTEGER NOT NULL, summary TEXT NOT NULL, body TEXT NOT NULL);
                      CREATE INDEX timeline_at ON timeline(at DESC);",
                 )?,
+                3 => tx.execute_batch(crate::archive::SCHEMA)?,
                 _ => {}
             }
             v += 1;

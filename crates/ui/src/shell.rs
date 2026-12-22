@@ -197,6 +197,11 @@ pub struct Shell {
     /// Contenuto delle pagine degli strumenti, preparato dall'app.
     pub sheets: std::collections::HashMap<crate::model::Tool, crate::sheet::Sheet>,
     pub sheet_images: std::collections::HashMap<String, egui::TextureHandle>,
+    /// Testi aperti in modalita' lettura, per identificativo.
+    pub readers: std::collections::HashMap<String, crate::reader::Doc>,
+    pub reader: crate::reader::ReaderState,
+    /// Barra fissa sopra la pagina attiva (copie salvate).
+    pub page_bar: Option<InfoBar>,
     /// Presente solo nella finestra di un'app: niente schede ne' barre del browser.
     pub app_bar: Option<AppBar>,
     pub sheet_state: crate::sheet::SheetState,
@@ -289,6 +294,9 @@ impl Shell {
             sheets: Default::default(),
             sheet_images: Default::default(),
             app_bar: None,
+            readers: Default::default(),
+            reader: Default::default(),
+            page_bar: None,
             sheet_state: Default::default(),
             previews: Default::default(),
             fill_options: Vec::new(),
@@ -573,6 +581,27 @@ impl Shell {
                             .inner_margin(egui::Margin::symmetric(12, 5)),
                     )
                     .show(ui, |ui| self.notice_bar(ui, &bar, &colors, &mut out));
+            }
+
+            if let Some(bar) = &self.page_bar {
+                egui::Panel::top("page_bar")
+                    .show_separator_line(false)
+                    .frame(
+                        egui::Frame::new()
+                            .fill(colors.surface)
+                            .stroke(Stroke::new(1.0, colors.border))
+                            .inner_margin(egui::Margin::symmetric(12, 5)),
+                    )
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(egui::RichText::new(&bar.text).size(12.5).color(colors.text));
+                            for (label, action) in &bar.buttons {
+                                if ui.button(label).clicked() {
+                                    out.actions.push(action.clone());
+                                }
+                            }
+                        });
+                    });
             }
 
             // 3. sidebar sinistra solo se l'utente attiva le schede verticali (in orizzontale sono già nella top bar)

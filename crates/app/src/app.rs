@@ -15,6 +15,7 @@ use ui::model::{Model, NEWTAB_URL, TabState};
 use ui::monitor::{ResRow, ResourceInfo};
 use ui::{Shell, ShellOutput};
 
+mod archive;
 mod automation;
 mod background;
 mod center;
@@ -30,6 +31,7 @@ mod tools;
 mod update;
 mod waking;
 mod webapps;
+pub(crate) use archive::copy_file;
 pub(crate) use webapps::LINKS_JS;
 
 struct PendingLogin {
@@ -167,6 +169,7 @@ pub struct BrowserApp {
     /// Scheda ibernata da preparare al prossimo `sync_views`.
     prewarm: Option<TabId>,
     pub(crate) webapps: webapps::WebApps,
+    pub(crate) archive: archive::Archive,
     /// Identita' eliminate di cui restano da cancellare i dati (serve una pagina di appoggio).
     wipes: Vec<identity::Wipe>,
     wipe_after: Option<u32>,
@@ -421,6 +424,7 @@ impl BrowserApp {
             exts: Default::default(),
             image_tab: 0,
             webapps: Default::default(),
+            archive: Default::default(),
             wipes: Vec::new(),
             wipe_after: None,
             helpers: 0,
@@ -885,6 +889,8 @@ impl BrowserApp {
                     if let Some(t) = self.model.tab_mut(tab)
                         && !url.is_empty()
                         && !url.starts_with("about:blank")
+                        // l'indirizzo di una copia e' quello di Chrust, non il file
+                        && !t.url.starts_with(ui::model::COPY_URL)
                     {
                         if !t.is_temporary() {
                             self.lib.record_visit(&url, &t.title);
@@ -898,6 +904,7 @@ impl BrowserApp {
                         self.site_opened(tab, &url);
                     }
                 }
+                EngineEvent::OfflineLink { url } => self.offline_link(&url),
                 EngineEvent::Reroute { tab, url } => self.reroute(tab, &url),
                 EngineEvent::Title { tab, title } => {
                     if let Some(t) = self.model.tab_mut(tab) {
@@ -1036,8 +1043,16 @@ impl BrowserApp {
                     if let Err(e) = &result {
                         tracing::warn!("DevTools {tag} nella scheda {tab}: {e}");
                     }
-                    if tag == webapps::TAG_ICON {
-                        self.app_icon(tab, result.as_deref().unwrap_or(""));
+                    match tag {
+                        webapps::TAG_ICON => self.app_icon(tab, result.as_deref().unwrap_or("")),
+                        archive::TAG_TEXT..=archive::TAG_READ => {
+                            self.archive_reply(tab, tag, result);
+                        }
+                        // risposte chieste dal selftest
+                        1.. if self.test.is_some() => {
+                            self.res.evals.push((tab, tag, result.unwrap_or_default()));
+                        }
+                        _ => {}
                     }
                 }
                 EngineEvent::Extensions { profile, list } => {
@@ -2705,11 +2720,28 @@ impl BrowserApp {
             DarkMode::Off if !self.feat.dark_for(&host) && !self.auto.dark.contains(&host) => None,
             _ => Some(true),
         };
-        let opts = TabOptions {
-            profile: self.profile_of(t),
-            private: t.is_temporary(),
-            dark,
+        let copy = t.url.strip_prefix(ui::model::COPY_URL).map(|uid| {
+            archive::copy_file(&self.paths, uid)
+                .filter(|f| f.is_file())
+                .and_then(|f| url::Url::from_file_path(f).ok())
+                .map_or_else(|| "about:blank".to_string(), |u| u.to_string())
+        });
+        let opts = match copy {
+            // niente cookie, script o rete: una copia non puo' parlare con nessuno
+            Some(_) => TabOptions {
+                profile: "archivio".into(),
+                private: true,
+                offline: true,
+                dark: None,
+            },
+            None => TabOptions {
+                profile: self.profile_of(t),
+                private: t.is_temporary(),
+                dark,
+                offline: false,
+            },
         };
+        let url = copy.unwrap_or(url);
         if let Err(e) = self.engine.create_tab(id, frame, &url, px, &opts) {
             tracing::error!("cannot create WebView: {e}");
             return false;
@@ -2979,6 +3011,9 @@ impl eframe::App for BrowserApp {
             }
         }
         self.app_window_tick();
+        self.copy_bar_tick();
+        self.archive_tick();
+        self.refresh_readers();
         let holes = overlay_rects(&ctx);
         if holes != self.overlay_holes {
             // le aree chiuse spariscono dall'elenco al frame successivo

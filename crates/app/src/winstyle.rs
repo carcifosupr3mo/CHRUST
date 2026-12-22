@@ -13,6 +13,11 @@ pub fn install_fonts(ctx: &egui::Context) {
     for (name, file, family) in [
         ("segoeui", "segoeui.ttf", FontFamily::Proportional),
         ("consolas", "consola.ttf", FontFamily::Monospace),
+        (
+            "georgia",
+            "georgia.ttf",
+            FontFamily::Name(ui::reader::SERIF.into()),
+        ),
     ] {
         match std::fs::read(fonts_dir.join(file)) {
             Ok(bytes) => {

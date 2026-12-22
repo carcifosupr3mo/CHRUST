@@ -29,6 +29,8 @@ pub struct TabOptions {
     pub private: bool,
     /// `Some(true)` asks sites for their dark theme, `Some(false)` light, `None` follows the OS.
     pub dark: Option<bool>,
+    /// Copia salvata: niente script, niente rete, nessuno script di Chrust.
+    pub offline: bool,
 }
 
 /// Rectangle in physical pixels, relative to the main window client area.
@@ -65,6 +67,10 @@ pub enum EngineEvent {
         loading: bool,
     },
     /// A page asked for a new window (`target=_blank`, `window.open`).
+    /// Clic su un collegamento dentro una copia salvata: fermato, decide l'utente.
+    OfflineLink {
+        url: String,
+    },
     NewTab {
         from: TabId,
         url: String,
@@ -912,15 +918,19 @@ impl Engine {
             .with_devtools(true)
             .with_autoplay(self.ram.autoplay)
             .with_visible(false)
-            .with_bounds(bounds.to_wry())
-            .with_initialization_script(INIT_SCRIPT);
+            .with_bounds(bounds.to_wry());
+        if opts.offline {
+            builder = builder.with_javascript_disabled();
+        } else {
+            builder = builder.with_initialization_script(INIT_SCRIPT);
+        }
         tracing::info!(
             "tab {id}: {} extra scripts, profilo {:?}, {}",
             self.extra_scripts.len(),
             opts.profile,
             url.split(['?', '#']).next().unwrap_or("")
         );
-        for script in &self.extra_scripts {
+        for script in self.extra_scripts.iter().filter(|_| !opts.offline) {
             builder = builder.with_initialization_script(script.clone());
         }
         if !opts.profile.is_empty() {
@@ -983,7 +993,12 @@ impl Engine {
             Self::push(&e2, &w2, EngineEvent::Title { tab: id, title });
         });
         let (e3, w3) = (ev.clone(), wk.clone());
+        let offline = opts.offline;
         builder = builder.with_new_window_req_handler(move |url, features| {
+            if offline {
+                Self::push(&e3, &w3, EngineEvent::OfflineLink { url });
+                return NewWindowResponse::Deny;
+            }
             // finestra popup vera (window.open con dimensioni: accessi aziendali, SSO, pagamenti):
             // si apre come popup di WebView2 e mantiene il legame con la pagina che l'ha aperta
             if features.size.is_some() || features.position.is_some() {
@@ -1036,7 +1051,16 @@ impl Engine {
         });
         let (e7, w7, guard) = (ev.clone(), wk.clone(), self.https.clone());
         let (routes, profile) = (self.routes.clone(), opts.profile.clone());
+        let own = offline.then(|| url.to_string());
         builder = builder.with_navigation_handler(move |url| {
+            if let Some(own) = &own {
+                let here = |u: &str| u.split('#').next().unwrap_or(u).to_lowercase();
+                if here(&url) == here(own) {
+                    return true;
+                }
+                Self::push(&e7, &w7, EngineEvent::OfflineLink { url });
+                return false;
+            }
             if routes.intercept(id, &profile, &url) {
                 Self::push(&e7, &w7, EngineEvent::Reroute { tab: id, url });
                 return false;
@@ -1083,7 +1107,7 @@ impl Engine {
         let view = builder.build_as_child(parent)?;
         tracing::info!("tab {id:?}: WebView pronta");
         let blocked = Rc::new(std::cell::Cell::new(0u32));
-        self.install_filter_hook(id, &view, blocked.clone());
+        self.install_filter_hook(id, &view, blocked.clone(), opts.offline);
         self.install_accelerator_hook(id, &view);
         self.install_com_hooks(id, &view);
         self.install_download_guard(id, &view);
@@ -1109,6 +1133,16 @@ impl Engine {
                 linger: None,
             },
         );
+        if opts.offline {
+            // secondo sbarramento, dentro il motore: per questa pagina la rete non esiste
+            self.devtools(id, "Network.enable", "{}", 0)?;
+            self.devtools(
+                id,
+                "Network.emulateNetworkConditions",
+                r#"{"offline":true,"latency":0,"downloadThroughput":0,"uploadThroughput":0}"#,
+                0,
+            )?;
+        }
         Ok(())
     }
 
@@ -1607,7 +1641,13 @@ impl Engine {
     }
 
     /// Network request filter (ad blocking + Sec-CH-UA Chrust Client Hints): `WebResourceRequested` on every request.
-    fn install_filter_hook(&self, id: TabId, view: &WebView, blocked: Rc<std::cell::Cell<u32>>) {
+    fn install_filter_hook(
+        &self,
+        id: TabId,
+        view: &WebView,
+        blocked: Rc<std::cell::Cell<u32>>,
+        offline: bool,
+    ) {
         use webview2_com::Microsoft::Web::WebView2::Win32::*;
         use webview2_com::{WebResourceRequestedEventHandler, take_pwstr};
         use windows::Win32::System::Com::IStream;
@@ -1645,12 +1685,22 @@ impl Engine {
                         );
                     }
                 }
-                let Some(filter) = &filter else {
-                    return Ok(());
-                };
                 let mut uri = PWSTR::null();
                 request.Uri(&mut uri)?;
                 let url = take_pwstr(uri);
+                if offline && !url.to_ascii_lowercase().starts_with("file:") {
+                    let resp = env.CreateWebResourceResponse(
+                        None::<&IStream>,
+                        403,
+                        w!("Offline"),
+                        w!(""),
+                    )?;
+                    args.SetResponse(&resp)?;
+                    return Ok(());
+                }
+                let Some(filter) = &filter else {
+                    return Ok(());
+                };
                 let mut ctx = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
                 args.ResourceContext(&mut ctx)?;
                 let mut src = PWSTR::null();

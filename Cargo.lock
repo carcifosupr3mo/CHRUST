@@ -286,6 +286,7 @@ dependencies = [
  "tracing",
  "ui",
  "ureq",
+ "url",
  "vault",
  "windows",
  "zeroize",

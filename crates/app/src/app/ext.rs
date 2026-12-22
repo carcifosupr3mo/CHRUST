@@ -983,6 +983,12 @@ impl BrowserApp {
             "rules" => self.rules_command("rule_enabled", value),
             "extensions" => self.extensions_command("ext_enabled", value),
             "web_apps" => self.apps_command("app_enabled", value),
+            "archive" => self.archive_command("archive_enabled", value),
+            "reader_font" if ["sans", "serif", "mono"].contains(&value) => {
+                st.reader_font = value.into();
+            }
+            "reader_size" => st.reader_size = value.parse().unwrap_or(18).clamp(12, 32),
+            "reader_width" => st.reader_width = value.parse().unwrap_or(720).clamp(400, 1400),
             "keep_sessions" => {
                 st.keep_sessions = flag;
                 if !flag {

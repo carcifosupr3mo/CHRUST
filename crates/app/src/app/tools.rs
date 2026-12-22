@@ -115,6 +115,7 @@ impl BrowserApp {
             Tool::Sync => self.sync_sheet(),
             Tool::Extensions => self.extensions_sheet(),
             Tool::Apps => self.apps_sheet(),
+            Tool::Archive => self.archive_sheet(),
         }
     }
 
@@ -125,6 +126,7 @@ impl BrowserApp {
             Tool::Memory => self.memory_opened(),
             Tool::Rules | Tool::Extensions | Tool::Apps => {}
             Tool::Sync => self.sync_opened(),
+            Tool::Archive => self.archive_reload(),
         }
         self.tool_changed(tool);
     }
@@ -138,6 +140,7 @@ impl BrowserApp {
             "sync" => self.sync_command(name, arg),
             "ext" => self.extensions_command(name, arg),
             "app" => self.apps_command(name, arg),
+            "archive" => self.archive_command(name, arg),
             _ => return false,
         }
         true

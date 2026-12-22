@@ -22,6 +22,7 @@ pub enum Kind {
     Bookmark,
     History,
     Memory,
+    Archive,
     Download,
     Search,
 }
@@ -37,6 +38,7 @@ impl Kind {
             Kind::Bookmark => "Segnalibro",
             Kind::History => "Cronologia",
             Kind::Memory => "Memoria",
+            Kind::Archive => "Archivio",
             Kind::Download => "Download",
             Kind::Search => "Cerca",
         }
@@ -59,6 +61,8 @@ pub struct Feed {
     pub history: Vec<(String, String)>,
     /// (titolo, indirizzo, estratto)
     pub memory: Vec<(String, String, String)>,
+    /// Pagine salvate: (identificativo, titolo, estratto, data)
+    pub archive: Vec<(String, String, String, String)>,
 }
 
 pub struct Sources<'a> {
@@ -392,6 +396,14 @@ pub fn results(s: &Sources<'_>, query: &str) -> Vec<Item> {
                 action: open(url),
             });
         }
+        for (uid, title, excerpt, when) in s.feed.archive.iter().take(4) {
+            out.push(Item {
+                kind: Kind::Archive,
+                label: format!("{title} — {}", excerpt.replace(['[', ']', '\n'], " ")),
+                hint: when.clone(),
+                action: Action::cmd("archive_read", format!("{uid}\t{q}")),
+            });
+        }
         for (title, url, excerpt) in s.feed.memory.iter().take(4) {
             out.push(Item {
                 kind: Kind::Memory,
@@ -523,6 +535,12 @@ mod tests {
                 "https://appunti.example/".into(),
                 "il linguaggio [rust]".into(),
             )],
+            archive: vec![(
+                "u1".into(),
+                "Salvata".into(),
+                "guida a [rust]".into(),
+                "ieri".into(),
+            )],
         };
         let bookmarks = [BookmarkItem {
             id: "1".into(),
@@ -550,6 +568,7 @@ mod tests {
             Kind::Download,
             Kind::History,
             Kind::Memory,
+            Kind::Archive,
             Kind::Search,
         ] {
             assert!(r.iter().any(|i| i.kind == k), "{k:?} manca");

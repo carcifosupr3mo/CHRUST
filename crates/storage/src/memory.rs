@@ -30,7 +30,7 @@ pub struct Memory {
 }
 
 /// Parole cercate -> espressione FTS5: tutte presenti, l'ultima anche incompleta.
-fn match_expr(query: &str, any: bool) -> Option<String> {
+pub(crate) fn match_expr(query: &str, any: bool) -> Option<String> {
     let words: Vec<String> = query
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| w.chars().count() > 1 || w.chars().all(|c| c.is_ascii_digit()))

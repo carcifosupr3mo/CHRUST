@@ -281,6 +281,13 @@ pub struct Settings {
     pub extensions: bool,
     /// Siti come app nel menu Start.
     pub web_apps: bool,
+    /// Pagine salvate per intero (`archive\\`).
+    pub archive: bool,
+    /// Modalita' lettura: "sans", "serif" o "mono".
+    pub reader_font: String,
+    pub reader_size: u8,
+    /// Larghezza della colonna di testo.
+    pub reader_width: u16,
     /// Motore risorse predittivo: prepara la scheda che probabilmente verra' aperta.
     pub predictor: bool,
     /// Regole automatiche (`rules.json`).
@@ -416,6 +423,10 @@ impl Default for Settings {
             timeline: true,
             extensions: true,
             web_apps: true,
+            archive: true,
+            reader_font: "serif".into(),
+            reader_size: 18,
+            reader_width: 720,
             predictor: true,
             rules: true,
             memory: false,

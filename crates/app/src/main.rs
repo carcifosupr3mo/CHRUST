@@ -16,6 +16,7 @@ mod setup_ui;
 mod single_instance;
 mod snapshot;
 mod startup;
+mod textdiff;
 mod tray;
 mod update_guard;
 mod updater;

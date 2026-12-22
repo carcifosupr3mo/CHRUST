@@ -15,6 +15,8 @@ pub enum NativePage {
     Passwords,
     Google,
     Settings,
+    /// Modalita' lettura (`crate::reader`): l'indirizzo dice quale testo.
+    Reader,
     /// Pagine descritte dall'app come elenco di schede (`crate::sheet`).
     Tool(Tool),
 }
@@ -28,10 +30,16 @@ pub enum Tool {
     Sync,
     Extensions,
     Apps,
+    Archive,
 }
 
+/// Copia completa di una pagina salvata: `chrust://copia/<uid>` (una WebView isolata).
+pub const COPY_URL: &str = "chrust://copia/";
+/// Testo di una pagina in modalita' lettura: `chrust://lettura/<uid>` (pagina nativa).
+pub const READER_URL: &str = "chrust://lettura/";
+
 /// (strumento, indirizzo, titolo, descrizione breve)
-pub const TOOLS: [(Tool, &str, &str, &str); 6] = [
+pub const TOOLS: [(Tool, &str, &str, &str); 7] = [
     (
         Tool::Timeline,
         "chrust://timeline",
@@ -68,6 +76,12 @@ pub const TOOLS: [(Tool, &str, &str, &str); 6] = [
         "Siti come app",
         "Un sito nel menu Start, con finestra e accessi suoi",
     ),
+    (
+        Tool::Archive,
+        "chrust://archive",
+        "Archivio",
+        "Pagine salvate per intero, da leggere anche senza Internet",
+    ),
 ];
 
 impl Tool {
@@ -97,6 +111,9 @@ impl NativePage {
         if let Some(t) = TOOLS.iter().find(|t| t.1 == url) {
             return Some(Self::Tool(t.0));
         }
+        if url.starts_with(READER_URL) {
+            return Some(Self::Reader);
+        }
         match url {
             "" | "chrust://newtab" => Some(Self::NewTab),
             "chrust://history" => Some(Self::History),
@@ -118,6 +135,7 @@ impl NativePage {
             Self::Passwords => "chrust://passwords",
             Self::Google => "chrust://google",
             Self::Settings => "chrust://settings",
+            Self::Reader => READER_URL,
             Self::Tool(t) => t.url(),
         }
     }
@@ -131,6 +149,7 @@ impl NativePage {
             Self::Passwords => "Password",
             Self::Google => "Account Google",
             Self::Settings => "Impostazioni",
+            Self::Reader => "Lettura",
             Self::Tool(t) => t.title(),
         }
     }
@@ -524,7 +543,10 @@ impl TabModel {
     pub fn display_title(&self) -> String {
         if !self.custom_title.is_empty() {
             self.custom_title.clone()
-        } else if let Some(p) = self.native_page() {
+        } else if let Some(p) = self
+            .native_page()
+            .filter(|p| *p != NativePage::Reader || self.title.is_empty())
+        {
             p.title().into()
         } else if self.title.is_empty() {
             self.url.clone()

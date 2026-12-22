@@ -16,6 +16,7 @@ pub mod omnibox;
 pub mod onboarding;
 pub mod pages;
 pub mod palette;
+pub mod reader;
 pub mod settings_page;
 pub mod sheet;
 pub mod shell;

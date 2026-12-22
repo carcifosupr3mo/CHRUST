@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<title>Fixture Archivio</title>
+<style>body{font-family:sans-serif;max-width:640px;margin:2em auto}nav{background:#eee;padding:1em}</style>
+</head>
+<body>
+<nav>Menu del sito: Home, Prezzi, Contatti</nav>
+<article>
+<h1>Condizioni del servizio</h1>
+<p>Questa pagina descrive le condizioni del servizio di prova, scritte per esteso in modo che il testo sia abbastanza lungo da essere riconosciuto come contenuto principale della pagina.</p>
+<h2>Prezzo e durata</h2>
+<p id="prezzo">Il prezzo e di 9 euro al mese, senza obbligo di durata.</p>
+<img src="/photo.png" alt="Una foto" width="120">
+<ul><li>Recesso in ogni momento</li><li>Rimborso entro trenta giorni</li></ul>
+<blockquote>Il cliente ha sempre ragione, tranne quando sbaglia.</blockquote>
+<p>Per saperne di piu si puo leggere <a href="/page1.html">un'altra pagina</a> dello stesso sito, che pero richiede una connessione.</p>
+<p><input value="" id="campo"></p>
+</article>
+<footer>Piede della pagina</footer>
+<script>
+document.cookie = 'visita=si;path=/';
+document.getElementById('campo').value = 'segreto-digitato';
+document.body.insertAdjacentHTML('beforeend', '<i class="giro"></i>');
+</script>
+</body>
+</html>

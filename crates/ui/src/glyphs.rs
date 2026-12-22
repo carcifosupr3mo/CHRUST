@@ -76,6 +76,7 @@ pub fn tool_glyph(t: crate::model::Tool) -> Glyph {
         Tool::Sync => Glyph::Sync,
         Tool::Extensions => Glyph::Puzzle,
         Tool::Apps => Glyph::Window,
+        Tool::Archive => Glyph::Doc,
     }
 }
 

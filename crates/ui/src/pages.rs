@@ -281,6 +281,7 @@ impl PagesState {
             NativePage::NewTab
             | NativePage::Google
             | NativePage::Settings
+            | NativePage::Reader
             | NativePage::Tool(_) => {}
         }
     }

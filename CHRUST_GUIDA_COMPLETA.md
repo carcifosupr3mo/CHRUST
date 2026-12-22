@@ -291,6 +291,13 @@ In alto resta sempre scritto l'indirizzo vero. Se esci dal sito compare "Sito es
 
 Per togliere un'app usa **Rimuovi** (gli accessi restano nella sua identita') o **Rimuovi con i dati** (cancella anche cookie e accessi). Con l'interruttore spento i collegamenti aprono il sito in una scheda normale.
 
+### Archivio e modalità lettura
+
+- **F9** apre la modalità lettura: solo il testo, con carattere, misura e larghezza a scelta. Seleziona del testo e premi **Evidenzia**.
+- **Ctrl+Maiusc+E** salva la pagina intera nell'archivio, con data e indirizzo. Si ritrova da Ctrl+K scrivendo parole della pagina, anche senza Internet.
+- In `chrust://archive` puoi leggere una pagina salvata, aprirne la **copia completa** (isolata: niente script, niente rete, niente cookie), vedere **cosa è cambiato** tra due versioni della stessa pagina ed eliminarla.
+- Un collegamento dentro una copia non si apre da solo: prima compare l'avviso che porta su Internet.
+
 ### Estensioni
 Menu → **Estensioni**, o l'icona del puzzle. Chrust usa estensioni Chromium **scompattate**: scarica il file .zip dal sito dell'autore, estrailo e scegli la cartella che contiene `manifest.json`.
 
@@ -320,6 +327,8 @@ Menu → **Estensioni**, o l'icona del puzzle. Chrust usa estensioni Chromium **
 | Ctrl+H | cronologia |
 | Ctrl+J | download |
 | Ctrl+D | aggiungi ai segnalibri |
+| Ctrl+Maiusc+E | salva la pagina nell'archivio |
+| F9 | modalità lettura |
 | Ctrl+Maiusc+O | segnalibri |
 | Ctrl+Maiusc+B | barra dei segnalibri |
 | Ctrl+Maiusc+L | password |

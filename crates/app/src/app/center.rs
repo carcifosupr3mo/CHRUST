@@ -47,6 +47,18 @@ impl BrowserApp {
                 }
             },
         );
+        let (text, asked) = (q.clone(), q.clone());
+        self.query(
+            move |db| db.archive_find(&text, 6),
+            move |app, rows| {
+                if let Some(f) = app.center_feed(&asked) {
+                    f.archive = rows
+                        .into_iter()
+                        .map(|r| (r.uid, r.title, r.excerpt, super::tools::when(r.at)))
+                        .collect();
+                }
+            },
+        );
         if self.feat.settings.memory {
             let text = q.clone();
             self.with_memory(

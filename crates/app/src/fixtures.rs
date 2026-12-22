@@ -78,6 +78,21 @@ pub fn order(who: &str, js: &str) {
     }
 }
 
+/// Richieste arrivate dall'ultima `take_hits`.
+static HITS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+static OFFLINE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn take_hits() -> Vec<String> {
+    HITS.lock()
+        .map(|mut h| std::mem::take(&mut *h))
+        .unwrap_or_default()
+}
+
+/// Il server chiude ogni connessione senza rispondere, come un sito sparito.
+pub fn set_offline(on: bool) {
+    OFFLINE.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// `/nota?...` e `/ordine`: risposta breve, mai in cache.
 fn serve_talk(s: &mut TcpStream, target: &str) -> bool {
     let body = if let Some(text) = target.strip_prefix("/nota?") {
@@ -115,6 +130,14 @@ fn serve(mut s: TcpStream, dir: &Path) {
         .next()
         .and_then(|l| l.split_whitespace().nth(1))
         .unwrap_or("/");
+    if let Ok(mut h) = HITS.lock()
+        && h.len() < 1000
+    {
+        h.push(target.to_string());
+    }
+    if OFFLINE.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
     if serve_talk(&mut s, target) {
         return;
     }

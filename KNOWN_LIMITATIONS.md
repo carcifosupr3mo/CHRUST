@@ -152,3 +152,11 @@
 - Nella finestra di un'app non ci sono palette, archivio password da sbloccare, estensioni da gestire: si usano dalla finestra principale.
 - Se cambi un'impostazione che richiede il riavvio (accelerazione, estensioni) mentre un'app e' aperta, vale solo dopo aver chiuso anche le app.
 - Le app non si sincronizzano tra PC. Se l'icona non si puo' leggere dal sito, si usa quella di Chrust.
+
+## Archivio e lettura
+- La copia contiene cio' che la pagina ha gia' caricato: immagini che compaiono solo scorrendo e video possono mancare. Scorri la pagina prima di salvarla.
+- Copia massima 96 MB. Le copie e il loro testo restano in chiaro sul disco, come i file scaricati: per una pagina riservata valuta se salvarla.
+- Il testo da leggere si sceglie con regole semplici (articolo, contenuto principale, blocco con piu' testo): su alcuni siti puo' comprendere menu o saltare parti. Immagini, tabelle complesse e link non compaiono nella lettura; ci sono nella copia completa.
+- Il confronto e' tra i testi, un paragrafo alla volta: non segnala immagini o aspetto cambiati.
+- Le pagine archiviate non si sincronizzano e non entrano nella copia automatica prima di un aggiornamento (restano pero' dove sono).
+- Cancellare la cronologia non tocca l'archivio: le pagine salvate si eliminano da `chrust://archive`.

@@ -2,12 +2,14 @@
 #![forbid(unsafe_code)]
 
 mod actor;
+mod archive;
 mod copy;
 mod db;
 mod memory;
 mod timeline;
 
 pub use actor::Storage;
+pub use archive::{ArchiveDoc, ArchiveRow};
 pub use copy::{copy_database, restore_database};
 pub use db::{BookmarkRow, Db, DownloadRow, HistoryRow, ImportedBookmark, ImportedVisit, now_ms};
 pub use memory::{Memory, MemoryHit, MemoryStats};
