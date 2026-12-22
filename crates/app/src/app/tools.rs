@@ -118,6 +118,7 @@ impl BrowserApp {
             Tool::Archive => self.archive_sheet(),
             Tool::Projects => self.projects_sheet(),
             Tool::Macros => self.macros_sheet(),
+            Tool::Sites => self.sites_sheet(),
         }
     }
 
@@ -130,6 +131,7 @@ impl BrowserApp {
             Tool::Sync => self.sync_opened(),
             Tool::Archive => self.archive_reload(),
             Tool::Projects => self.project_reload(),
+            Tool::Sites => self.sites_opened(),
         }
         self.tool_changed(tool);
     }
@@ -149,6 +151,7 @@ impl BrowserApp {
             "project" => self.projects_command(name, arg),
             "macro" => self.macros_command(name, arg),
             "shield" => self.shield_command(name, arg),
+            "site" => self.sites_command(name, arg),
             _ => return false,
         }
         true

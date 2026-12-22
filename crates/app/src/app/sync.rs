@@ -105,7 +105,8 @@ impl BrowserApp {
                 out.insert(format!("ws:{}", w.id), t);
             }
         }
-        for i in &st.identities {
+        let shared = |i: &&IdentityDef| !i.id.starts_with(IdentityDef::SITE);
+        for i in st.identities.iter().filter(shared) {
             if let Some(t) = to_text(i) {
                 out.insert(format!("identity:{}", i.id), t);
             }

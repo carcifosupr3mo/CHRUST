@@ -125,7 +125,7 @@ fn marks_of(json: &str) -> Vec<(usize, usize)> {
     serde_json::from_str(json).unwrap_or_default()
 }
 
-pub(crate) fn mb(bytes: i64) -> String {
+pub(super) fn mb(bytes: i64) -> String {
     if bytes < 1024 * 1024 {
         format!("{} KB", (bytes + 1023) / 1024)
     } else {

@@ -182,3 +182,10 @@
 - Se la password sta in un riquadro (iframe), si giudica l'indirizzo della pagina che lo contiene.
 - "Prima volta" si basa sulla cronologia: con meno di 30 pagine in cronologia, o dopo averla cancellata, l'avviso e' meno preciso.
 - I falsi allarmi noti del set di prova sono `titter.com` e `revolt.tv`: basta approvarli una volta.
+
+## Siti usa e getta
+- Un sito a tempo non condivide gli accessi con gli altri: "Accedi con Google" va rifatto dentro quel sito.
+- Se da una scheda usa e getta segui un collegamento verso un altro sito, anche quello resta in quell'identita' e non ritrova i tuoi accessi: aprilo in una scheda nuova.
+- La pulizia del profilo comune conosce gli indirizzi presenti in cronologia: se l'hai cancellata, dati di sottodomini mai piu' visitati possono restare. La durata scelta dopo elimina invece tutto.
+- I dati di un tracker salvati visitando altri siti non si toccano: appartengono a quei siti.
+- Le durate valgono solo su questo PC e non si sincronizzano. Le scadenze si controllano mentre Chrust e' aperto.

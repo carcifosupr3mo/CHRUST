@@ -85,6 +85,9 @@ impl IdentityDef {
     /// Prefisso delle identita' temporanee, che non finiscono mai su disco.
     pub const TEMP: &'static str = "tmp-";
 
+    /// Prefisso delle identita' nate per un sito usa e getta: valgono solo su questo PC.
+    pub const SITE: &'static str = "id-sito";
+
     pub fn new(name: &str, color: [u8; 3]) -> Self {
         Self {
             id: format!("id-{}", &crate::new_uid()[..12]),
@@ -283,6 +286,8 @@ pub struct Settings {
     pub web_apps: bool,
     /// Registratore di azioni.
     pub macros: bool,
+    /// Siti usa e getta (`chrust://sites`).
+    pub disposable_sites: bool,
     /// Progetti: schede, note e materiale insieme.
     pub projects: bool,
     /// Pagine salvate per intero (`archive\\`).
@@ -432,6 +437,7 @@ impl Default for Settings {
             extensions: true,
             web_apps: true,
             macros: true,
+            disposable_sites: true,
             projects: true,
             archive: true,
             reader_font: "serif".into(),

@@ -78,6 +78,7 @@ pub const SWITCHES: &[(&str, &str)] = &[
     ("archive", "Archivio delle pagine"),
     ("projects", "Progetti"),
     ("macros", "Registratore di azioni"),
+    ("disposable_sites", "Siti usa e getta"),
     ("predictor", "Prepara le schede probabili"),
 ];
 

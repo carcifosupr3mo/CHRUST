@@ -14,8 +14,8 @@ pub use extensions::ExtensionInfo;
 pub use keys::{KeyPress, Mods, Reserved};
 
 pub use engine::{
-    Engine, EngineEvent, FilterStats, PxRect, RamPolicy, RequestFilter, TabId, TabOptions,
-    browser_args, https_upgrade, is_risky_download,
+    ANY_TEMPORARY, Engine, EngineEvent, FilterStats, PxRect, RamPolicy, RequestFilter, TabId,
+    TabOptions, browser_args, https_upgrade, is_risky_download,
 };
 
 #[derive(Debug, thiserror::Error)]

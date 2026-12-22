@@ -198,6 +198,12 @@ pub enum EngineEvent {
         tag: u64,
         result: Result<String, String>,
     },
+    /// Risposta a `Engine::ask_permissions`: (tipo, consentito).
+    Permissions {
+        tab: TabId,
+        origin: String,
+        list: Vec<(i32, bool)>,
+    },
     /// Esito di `Engine::add_extension`.
     ExtensionAdded {
         profile: String,
@@ -221,6 +227,9 @@ pub enum EngineEvent {
         host: String,
     },
 }
+
+/// Al posto di un profilo in `Engine::set_routes`: va bene qualunque identita' temporanea.
+pub const ANY_TEMPORARY: &str = "tmp-*";
 
 /// Siti da aprire in un profilo preciso, condivisi con i gestori di navigazione.
 #[derive(Default)]
@@ -255,6 +264,7 @@ impl Routes {
         let wanted = self.domain_of(&host);
         let stop = wanted.as_ref().is_some_and(|(domain, want)| {
             want != profile
+                && !(want == ANY_TEMPORARY && profile.starts_with("tmp-"))
                 && self.domain_of(&before).map(|b| b.0).as_ref() != Some(domain)
                 && !self.allowed.borrow_mut().remove(&(tab, url.to_string()))
         });
@@ -2803,6 +2813,94 @@ impl Engine {
 
     pub fn profile_of(&self, id: TabId) -> Option<&str> {
         self.tabs.get(&id).map(|t| t.profile.as_str())
+    }
+
+    fn permissions_of(
+        &self,
+        id: TabId,
+    ) -> Result<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Profile4, EngineError>
+    {
+        use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_13;
+        use windows::core::Interface;
+        let core = self.tab(id)?.view.webview();
+        // SAFETY: interfacce COM valide possedute dalla WebView, sul thread che le ha create.
+        unsafe {
+            core.cast::<ICoreWebView2_13>()
+                .and_then(|c| c.Profile())
+                .and_then(|p| p.cast())
+        }
+        .map_err(|e| EngineError::Com(e.to_string()))
+    }
+
+    /// Permessi concessi o negati a `origin` nel profilo della scheda: arriva `Permissions`.
+    pub fn ask_permissions(&self, id: TabId, origin: &str) -> Result<(), EngineError> {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_STATE,
+            COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+        };
+        use webview2_com::{GetNonDefaultPermissionSettingsCompletedHandler, take_pwstr};
+        use windows::core::PWSTR;
+        let p4 = self.permissions_of(id)?;
+        let (sink, wanted) = (self.sink(), origin.trim_end_matches('/').to_string());
+        let handler =
+            GetNonDefaultPermissionSettingsCompletedHandler::create(Box::new(move |hr, list| {
+                let mut found = Vec::new();
+                if let Some(list) = list.filter(|_| hr.is_ok()) {
+                    let mut n = 0u32;
+                    // SAFETY: raccolta viva durante la risposta; le stringhe le libera take_pwstr.
+                    unsafe {
+                        list.Count(&mut n)?;
+                        for i in 0..n {
+                            let s = list.GetValueAtIndex(i)?;
+                            let mut kind = COREWEBVIEW2_PERMISSION_KIND::default();
+                            let mut state = COREWEBVIEW2_PERMISSION_STATE::default();
+                            s.PermissionKind(&mut kind)?;
+                            s.PermissionState(&mut state)?;
+                            let mut o = PWSTR::null();
+                            s.PermissionOrigin(&mut o)?;
+                            if take_pwstr(o).trim_end_matches('/') == wanted {
+                                found.push((kind.0, state == COREWEBVIEW2_PERMISSION_STATE_ALLOW));
+                            }
+                        }
+                    }
+                }
+                sink(EngineEvent::Permissions {
+                    tab: id,
+                    origin: wanted.clone(),
+                    list: found,
+                });
+                Ok(())
+            }));
+        // SAFETY: interfaccia e gestore validi.
+        unsafe { p4.GetNonDefaultPermissionSettings(&handler) }
+            .map_err(|e| EngineError::Com(e.to_string()))
+    }
+
+    /// Imposta un permesso per l'origine di `url`: `None` = torna a chiedere.
+    pub fn set_permission(
+        &self,
+        id: TabId,
+        url: &str,
+        kind: i32,
+        allow: Option<bool>,
+    ) -> Result<(), EngineError> {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            COREWEBVIEW2_PERMISSION_KIND, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+            COREWEBVIEW2_PERMISSION_STATE_DEFAULT, COREWEBVIEW2_PERMISSION_STATE_DENY,
+        };
+        use webview2_com::SetPermissionStateCompletedHandler;
+        use windows::core::HSTRING;
+        let p4 = self.permissions_of(id)?;
+        let origin = HSTRING::from(url.splitn(4, '/').take(3).collect::<Vec<_>>().join("/"));
+        let state = match allow {
+            Some(true) => COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+            Some(false) => COREWEBVIEW2_PERMISSION_STATE_DENY,
+            None => COREWEBVIEW2_PERMISSION_STATE_DEFAULT,
+        };
+        let done = SetPermissionStateCompletedHandler::create(Box::new(|_| Ok(())));
+        // SAFETY: interfaccia, stringa e gestore validi per la chiamata.
+        unsafe { p4.SetPermissionState(COREWEBVIEW2_PERMISSION_KIND(kind), &origin, state, &done) }
+            .map_err(|e| EngineError::Com(e.to_string()))
     }
 
     /// Il frame in corso gira dentro una chiamata di WebView2: ora non si puo' creare una pagina.

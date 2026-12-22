@@ -992,6 +992,7 @@ impl BrowserApp {
             "archive" => self.archive_command("archive_enabled", value),
             "projects" => self.projects_command("project_enabled", value),
             "macros" => self.macros_command("macro_enabled", value),
+            "disposable_sites" => self.sites_command("site_enabled", value),
             "reader_font" if ["sans", "serif", "mono"].contains(&value) => {
                 st.reader_font = value.into();
             }

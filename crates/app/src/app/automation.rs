@@ -136,7 +136,7 @@ impl BrowserApp {
 
     /// I siti con una destinazione propria vanno fermati prima che la pagina parta nel posto
     /// sbagliato: il motore conosce solo dominio e profilo atteso, decide poi `route_for`.
-    fn apply_routes(&mut self) {
+    pub(super) fn apply_routes(&mut self) {
         let mut routes = Vec::new();
         if self.rules_on() {
             for r in self.auto.rules.iter().filter(|r| r.enabled && !r.trial) {
@@ -152,6 +152,8 @@ impl BrowserApp {
                 }
             }
         }
+        // la scelta fatta per il sito vale piu' di una regola
+        routes.splice(0..0, self.disposable_routes());
         self.engine.set_routes(routes);
     }
 
@@ -211,7 +213,13 @@ impl BrowserApp {
     /// Identita' e workspace voluti dalle regole per `url`, se diversi da quelli della scheda.
     /// Le schede temporanee non vengono mai spostate altrove.
     pub(super) fn route_for(&mut self, tab: TabId, url: &str) -> Option<Route> {
-        if !self.rules_on() || !url.starts_with("http") {
+        if !url.starts_with("http") {
+            return None;
+        }
+        if self.keep_of(&host_of(url)).is_some() {
+            return self.disposable_route(tab, url);
+        }
+        if !self.rules_on() {
             return None;
         }
         let t = self.model.tab(tab)?;

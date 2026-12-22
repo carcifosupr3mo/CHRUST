@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="it">
+<head><meta charset="utf-8"><title>Fixture Memoria</title></head>
+<body>
+<h1>Che cosa ricordo di te?</h1>
+<p id="esito"></p>
+<script>
+// dice che cosa ha trovato delle visite di prima, poi lascia di nuovo le sue tracce
+(async () => {
+  const trovato = [];
+  if (/ricordo=si/.test(document.cookie)) trovato.push('c');
+  if (localStorage.ricordo) trovato.push('l');
+  const db = await new Promise((ok, no) => {
+    const r = indexedDB.open('ricordi', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('note');
+    r.onsuccess = () => ok(r.result); r.onerror = no;
+  });
+  const letto = await new Promise(ok => { const q = db.transaction('note').objectStore('note').get('uno'); q.onsuccess = () => ok(q.result) });
+  if (letto) trovato.push('d');
+  document.cookie = 'ricordo=si;max-age=864000;path=/';
+  localStorage.ricordo = 'si';
+  await new Promise(ok => { const x = db.transaction('note', 'readwrite'); x.objectStore('note').put('si', 'uno'); x.oncomplete = ok });
+  db.close();
+  const testo = trovato.join(' ') || 'niente';
+  document.getElementById('esito').textContent = testo;
+  fetch('/nota?' + encodeURIComponent(location.hostname.split('.')[0] + ': ' + testo));
+})();
+</script>
+</body>
+</html>

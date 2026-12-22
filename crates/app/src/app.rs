@@ -28,6 +28,7 @@ mod predictor;
 mod projects;
 mod recall;
 mod shield;
+mod sites;
 pub(crate) mod sync;
 mod timeline;
 mod tools;
@@ -36,6 +37,7 @@ mod waking;
 mod webapps;
 pub(crate) use archive::copy_file;
 pub(crate) use macros::Phase;
+pub(crate) use sites::Keep;
 pub(crate) use webapps::LINKS_JS;
 
 struct PendingLogin {
@@ -177,6 +179,7 @@ pub struct BrowserApp {
     pub(crate) projects: projects::Projects,
     pub(crate) macros: macros::Macros,
     pub(crate) shield: shield::Shield,
+    pub(crate) sites: sites::Sites,
     /// Identita' eliminate di cui restano da cancellare i dati (serve una pagina di appoggio).
     wipes: Vec<identity::Wipe>,
     wipe_after: Option<u32>,
@@ -435,6 +438,7 @@ impl BrowserApp {
             projects: Default::default(),
             macros: Default::default(),
             shield: Default::default(),
+            sites: Default::default(),
             wipes: Vec::new(),
             wipe_after: None,
             helpers: 0,
@@ -463,6 +467,7 @@ impl BrowserApp {
         app.load_projects();
         app.load_macros();
         app.load_shield();
+        app.load_sites();
         app.apply_resource_settings();
         crate::library::set_auto_lock_minutes(app.feat.settings.vault_lock_minutes);
         if app.test.is_none() && !secondary {
@@ -1062,6 +1067,9 @@ impl BrowserApp {
                     match tag {
                         macros::TAG_STEP => self.macro_reply(tab, result),
                         webapps::TAG_ICON => self.app_icon(tab, result.as_deref().unwrap_or("")),
+                        sites::TAG_COOKIES..=sites::TAG_CLEAN => {
+                            self.sites_reply(tab, tag, &result);
+                        }
                         archive::TAG_TEXT..=archive::TAG_READ => {
                             self.archive_reply(tab, tag, result);
                         }
@@ -1071,6 +1079,9 @@ impl BrowserApp {
                         }
                         _ => {}
                     }
+                }
+                EngineEvent::Permissions { tab, origin, list } => {
+                    self.site_permissions(tab, &origin, list);
                 }
                 EngineEvent::Extensions { profile, list } => {
                     self.extensions_listed(&profile, &list);
@@ -1471,6 +1482,9 @@ impl BrowserApp {
                 let Some(url) = self.trusted_top_url(tab, source) else {
                     return;
                 };
+                if temporary && v["pass"].as_str().is_some_and(|p| !p.is_empty()) {
+                    self.site_login(tab);
+                }
                 if !is_secure_context(&url) || temporary {
                     return;
                 }
@@ -1731,7 +1745,11 @@ impl BrowserApp {
                 self.model.open(NEWTAB_URL, false);
                 self.shell.request_url_focus();
             }
-            Action::CloseTab(id) => self.close_tab(id),
+            Action::CloseTab(id) => {
+                if !self.site_hold(id) {
+                    self.close_tab(id);
+                }
+            }
             Action::NewWindow => {
                 self.open_new_window(NEWTAB_URL, None);
             }
@@ -1742,7 +1760,11 @@ impl BrowserApp {
                 self.shell.notice = Some(format!("{host} aperto senza HTTPS fino alla chiusura"));
             }
             Action::DetachTab(id) => self.detach_tab(id),
-            Action::CloseActive => self.close_tab(focused),
+            Action::CloseActive => {
+                if !self.site_hold(focused) {
+                    self.close_tab(focused);
+                }
+            }
             Action::ReopenTab => {
                 self.model.reopen_closed();
             }
@@ -2819,6 +2841,7 @@ impl BrowserApp {
     fn sync_views(&mut self, frame: &eframe::Frame) {
         let out = std::mem::take(&mut self.last_output);
         self.run_wipes(frame);
+        self.sites_tick(frame);
         // dentro una chiamata di WebView2 non si creano pagine: la preparazione aspetta
         let prewarm = match self.prewarm {
             Some(_) if self.engine.busy() => None,

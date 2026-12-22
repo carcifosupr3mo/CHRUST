@@ -79,6 +79,7 @@ pub fn tool_glyph(t: crate::model::Tool) -> Glyph {
         Tool::Archive => Glyph::Doc,
         Tool::Projects => Glyph::Briefcase,
         Tool::Macros => Glyph::Swap,
+        Tool::Sites => Glyph::Globe,
     }
 }
 

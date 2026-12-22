@@ -267,6 +267,28 @@ impl Db {
             .optional()?)
     }
 
+    /// Origini (`schema://host:porta`) del sito presenti in cronologia.
+    pub fn history_origins(&self, site: &str) -> Result<Vec<String>> {
+        let mut out = std::collections::BTreeSet::new();
+        let mut st = self
+            .conn
+            .prepare_cached("SELECT url FROM history WHERE instr(url, ?1) > 0")?;
+        let mut rows = st.query([site])?;
+        while let Some(r) = rows.next()? {
+            let url: String = r.get(0)?;
+            let Some((scheme, rest)) = url.split_once("://") else {
+                continue;
+            };
+            let place = rest.split(['/', '?', '#']).next().unwrap_or("");
+            let host = place.split(':').next().unwrap_or("");
+            let mine = host == site || host.strip_suffix(site).is_some_and(|h| h.ends_with('.'));
+            if mine && matches!(scheme, "http" | "https") && out.len() < 200 {
+                out.insert(format!("{scheme}://{place}"));
+            }
+        }
+        Ok(out.into_iter().collect())
+    }
+
     /// Il sito (dominio registrabile) era gia' stato visitato prima di `before`?
     pub fn history_knows(&self, site: &str, before: i64) -> Result<bool> {
         if site.is_empty() {
@@ -760,6 +782,16 @@ mod tests {
         assert!(!db.history_knows("falsa.example", 500).unwrap());
         assert!(!db.history_knows("anca.example", 500).unwrap());
         assert!(!db.history_knows("", 500).unwrap());
+        db.history_visit("http://m.banca.example:8080/x", "D", 5)
+            .unwrap();
+        assert_eq!(
+            db.history_origins("banca.example").unwrap(),
+            ["http://m.banca.example:8080", "https://www.banca.example"]
+        );
+        assert_eq!(
+            db.history_origins("falsa.example").unwrap(),
+            ["https://falsa.example"]
+        );
     }
 
     #[test]

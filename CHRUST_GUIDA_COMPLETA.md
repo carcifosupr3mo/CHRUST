@@ -329,6 +329,16 @@ Quando una pagina chiede una password, Chrust controlla se il suo indirizzo imit
 - Se è solo la prima volta che visiti il sito, o la connessione non è cifrata, compare una riga di avviso.
 - Il controllo avviene solo su questo PC e si aggiunge a SmartScreen. Si spegne in Impostazioni, "Navigazione sicura", dove puoi anche dimenticare i siti approvati.
 
+### Siti usa e getta
+
+In `chrust://sites` vedi il sito aperto per ultimo: tracker bloccati, cookie, dati salvati e permessi, ognuno revocabile con un clic. Lì scegli anche quanto a lungo può ricordarsi di te:
+
+- **Fino alla chiusura della scheda**: chiusa la scheda non resta nulla.
+- **1, 7, 30 o 90 giorni**: alla scadenza spariscono cookie, accessi e dati. L'ultimo giorno compare un avviso, da cui puoi rinnovare.
+- **Ricorda sempre**: come tutti gli altri.
+
+Quando scegli una durata, ciò che il sito aveva già lasciato viene eliminato e devi rifare l'accesso. Gli altri siti non si toccano mai.
+
 ### Estensioni
 Menu → **Estensioni**, o l'icona del puzzle. Chrust usa estensioni Chromium **scompattate**: scarica il file .zip dal sito dell'autore, estrailo e scegli la cartella che contiene `manifest.json`.
 
