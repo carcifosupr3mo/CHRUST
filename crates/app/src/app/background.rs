@@ -111,7 +111,10 @@ impl BrowserApp {
         if ctx.input(|i| i.viewport().close_requested()) && !self.bg.quitting && self.test.is_none()
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            if self.feat.settings.close_to_tray && self.tray_ready() {
+            if self.feat.settings.close_to_tray
+                && self.tray_ready()
+                && crate::webapps::current().is_none()
+            {
                 self.hide_to_tray(ctx);
             } else {
                 self.quit(ctx);
@@ -236,6 +239,23 @@ impl BrowserApp {
 
     /// Notifica di sistema se c'e' la tray, altrimenti avviso nella finestra.
     pub(super) fn notify_system(&mut self, title: &str, body: &str, tab: Option<TabId>) {
+        if let Some(app) = crate::webapps::current() {
+            let done = self.answer();
+            let clicked = move || {
+                done(Box::new(move |a: &mut Self| {
+                    let ctx = a.ctx.clone();
+                    a.show_window(&ctx);
+                    if let Some(t) = tab {
+                        a.engine.click_notification(t);
+                    }
+                }));
+            };
+            if let Err(e) = crate::webapps::toast(&app.id, title, body, clicked) {
+                tracing::warn!("notifica dell'app non mostrata: {e}");
+                self.shell.notice = Some(format!("{title}: {body}"));
+            }
+            return;
+        }
         match &self.bg.tray {
             Some(t) if t.ensure_shown() => {
                 t.notify(title, body);

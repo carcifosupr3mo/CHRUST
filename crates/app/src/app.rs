@@ -29,6 +29,8 @@ mod timeline;
 mod tools;
 mod update;
 mod waking;
+mod webapps;
+pub(crate) use webapps::LINKS_JS;
 
 struct PendingLogin {
     url: String,
@@ -164,6 +166,12 @@ pub struct BrowserApp {
     hover: Option<(TabId, std::time::Instant)>,
     /// Scheda ibernata da preparare al prossimo `sync_views`.
     prewarm: Option<TabId>,
+    pub(crate) webapps: webapps::WebApps,
+    /// Identita' eliminate di cui restano da cancellare i dati (serve una pagina di appoggio).
+    wipes: Vec<identity::Wipe>,
+    wipe_after: Option<u32>,
+    /// Pagine di appoggio create finora: ognuna ha un numero suo.
+    helpers: u64,
     /// Schede preparate al passaggio del mouse (selftest e diagnostica).
     pub prewarmed: u32,
     /// Selftest: scheda "sotto il mouse" simulata.
@@ -271,20 +279,32 @@ impl BrowserApp {
             wake_ctx.request_repaint()
         });
         crate::mark_startup("motore WebView");
-        if crate::is_secondary_window() {
-            // stesso ambiente WebView2 della finestra che ha aperto questa
-            engine.set_browser_args(std::env::var("CHRUST_ENGINE_ARGS").ok());
-        }
-        engine.set_extensions(if crate::is_secondary_window() {
-            std::env::var("CHRUST_ENGINE_EXTENSIONS").is_ok_and(|v| v == "1")
-        } else {
-            feat.settings.extensions && !crate::startup::safe_mode()
+        // stesso ambiente WebView2 delle finestre gia' aperte su questo profilo: quella che ha
+        // aperto questa oppure, per le app avviate dal menu Start, il motore gia' in funzione
+        let from_opener = std::env::var("CHRUST_ENGINE_ARGS")
+            .ok()
+            .filter(|_| crate::is_secondary_window())
+            .map(|a| {
+                let ext = std::env::var("CHRUST_ENGINE_EXTENSIONS").is_ok_and(|v| v == "1");
+                (a, ext)
+            });
+        let shared = from_opener.or_else(|| crate::reaper::running(&paths));
+        engine.set_extensions(match &shared {
+            Some((_, ext)) => *ext,
+            None => feat.settings.extensions && !crate::startup::safe_mode(),
         });
+        if let Some((args, _)) = shared {
+            engine.set_browser_args(Some(args));
+        }
         crate::EXTENSIONS.store(engine.extensions_on(), std::sync::atomic::Ordering::Relaxed);
         let wake_ctx = ctx.clone();
         feat.start_adblock_worker(&paths, move || wake_ctx.request_repaint());
         engine.set_filter(std::sync::Arc::new(BlockFilter(feat.adblock.clone())));
-        engine.set_extra_scripts(feat.extra_scripts(&paths));
+        let mut scripts = feat.extra_scripts(&paths);
+        if crate::webapps::current().is_some() {
+            scripts.push(webapps::LINKS_JS.to_string());
+        }
+        engine.set_extra_scripts(scripts);
         let wake_ctx = ctx.clone();
         let res = Resources::new(move || wake_ctx.request_repaint());
         if test.is_none() && apply_low_ram_default(&mut feat.settings, res.ram_gb) {
@@ -400,6 +420,10 @@ impl BrowserApp {
             sync: Default::default(),
             exts: Default::default(),
             image_tab: 0,
+            webapps: Default::default(),
+            wipes: Vec::new(),
+            wipe_after: None,
+            helpers: 0,
         };
         app.init_background();
         app.shell.onboarding.open =
@@ -421,6 +445,7 @@ impl BrowserApp {
         app.load_rules();
         app.load_extensions();
         app.load_habits();
+        app.load_webapps();
         app.apply_resource_settings();
         crate::library::set_auto_lock_minutes(app.feat.settings.vault_lock_minutes);
         if app.test.is_none() && !secondary {
@@ -443,7 +468,7 @@ impl BrowserApp {
         if app.model.tabs.is_empty() {
             app.model.open(NEWTAB_URL, false);
         }
-        if secondary {
+        if secondary && crate::webapps::current().is_none() {
             app.timeline.window_uid = common::new_uid();
             app.publish_window(false);
         }
@@ -819,6 +844,10 @@ impl BrowserApp {
     // ---- helpers ---------------------------------------------------------------------
 
     pub fn open_url(&mut self, url: &str, background: bool) -> TabId {
+        // la finestra di un'app ha una pagina sola: il resto si apre altrove
+        if !self.model.tabs.is_empty() && self.app_new_tab(url) {
+            return self.model.active;
+        }
         self.session_dirty = true;
         self.model.open(url, background)
     }
@@ -1006,6 +1035,9 @@ impl BrowserApp {
                 EngineEvent::DevTools { tab, tag, result } => {
                     if let Err(e) = &result {
                         tracing::warn!("DevTools {tag} nella scheda {tab}: {e}");
+                    }
+                    if tag == webapps::TAG_ICON {
+                        self.app_icon(tab, result.as_deref().unwrap_or(""));
                     }
                 }
                 EngineEvent::Extensions { profile, list } => {
@@ -2688,7 +2720,11 @@ impl BrowserApp {
         if self.engine.tab_count() == 1
             && let Some(pid) = self.engine.browser_pid()
         {
-            crate::reaper::note(&self.paths, pid);
+            let (args, ext) = (
+                self.engine.browser_args_in_use(),
+                self.engine.extensions_on(),
+            );
+            crate::reaper::note(&self.paths, pid, &args, ext);
         }
         self.extensions_tab_created(&opts.profile, opts.private);
         if muted {
@@ -2703,6 +2739,7 @@ impl BrowserApp {
     /// Creates missing WebViews for visible tabs (waking hibernated ones) and places everything.
     fn sync_views(&mut self, frame: &eframe::Frame) {
         let out = std::mem::take(&mut self.last_output);
+        self.run_wipes(frame);
         if let Some(id) = self.prewarm.take()
             && !self.engine.has_tab(id)
             && let Some((_, rect)) = out.panes.first()
@@ -2804,7 +2841,14 @@ impl eframe::App for BrowserApp {
         }
 
         while let Ok(url) = self.ext_urls.try_recv() {
-            if !url.is_empty() {
+            if crate::webapps::current().is_some() {
+                // avviata di nuovo dal menu Start, o rimossa mentre era aperta
+                if url == "close" {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                } else {
+                    self.show_window(&ctx);
+                }
+            } else if !url.is_empty() {
                 // link aperto da un altro programma: scheda in questa finestra
                 self.open_url(&url, false);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -2930,8 +2974,11 @@ impl eframe::App for BrowserApp {
         let actions = out.actions.clone();
         self.last_output = out;
         for a in actions {
-            self.apply(a);
+            if self.app_allows(&a) {
+                self.apply(a);
+            }
         }
+        self.app_window_tick();
         let holes = overlay_rects(&ctx);
         if holes != self.overlay_holes {
             // le aree chiuse spariscono dall'elenco al frame successivo
@@ -2960,6 +3007,9 @@ impl eframe::App for BrowserApp {
         }
 
         let title = match self.model.active_tab() {
+            Some(t) if let Some(app) = crate::webapps::current() => {
+                format!("{} — {}", t.display_title(), app.name)
+            }
             Some(t) => format!("{} — {}", t.display_title(), common::APP_NAME),
             None => common::APP_NAME.to_string(),
         };

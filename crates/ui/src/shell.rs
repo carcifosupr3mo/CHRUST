@@ -92,6 +92,19 @@ impl InfoBar {
     }
 }
 
+/// Barra della finestra di un sito usato come app.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AppBar {
+    pub name: String,
+    /// Host della pagina aperta adesso, non quello dell'app.
+    pub host: String,
+    pub secure: bool,
+    /// La pagina non fa parte del sito dell'app.
+    pub outside: bool,
+    pub can_back: bool,
+    pub loading: bool,
+}
+
 /// What the shell reports back each frame.
 #[derive(Debug, Default)]
 pub struct ShellOutput {
@@ -184,6 +197,8 @@ pub struct Shell {
     /// Contenuto delle pagine degli strumenti, preparato dall'app.
     pub sheets: std::collections::HashMap<crate::model::Tool, crate::sheet::Sheet>,
     pub sheet_images: std::collections::HashMap<String, egui::TextureHandle>,
+    /// Presente solo nella finestra di un'app: niente schede ne' barre del browser.
+    pub app_bar: Option<AppBar>,
     pub sheet_state: crate::sheet::SheetState,
     /// Immagini delle pagine che si stanno risvegliando, disegnate finche' la pagina e' pronta.
     pub previews: std::collections::HashMap<TabId, egui::TextureHandle>,
@@ -273,6 +288,7 @@ impl Shell {
             info_bars: Vec::new(),
             sheets: Default::default(),
             sheet_images: Default::default(),
+            app_bar: None,
             sheet_state: Default::default(),
             previews: Default::default(),
             fill_options: Vec::new(),
@@ -433,6 +449,40 @@ impl Shell {
     }
 
     /// Draws the whole chrome and returns what the application must do.
+    /// Le due barre in alto della finestra normale.
+    fn top_bars(
+        &mut self,
+        ui: &mut egui::Ui,
+        model: &mut Model,
+        colors: &Colors,
+        chrome: egui::Color32,
+        out: &mut ShellOutput,
+    ) {
+        // 1. barra superiore unificata stile Chrome (~38 px: selettore workspace + schede + controlli finestra)
+        egui::Panel::top("ws_strip")
+            .exact_size(chrome::WS_STRIP_H)
+            .show_separator_line(false)
+            .frame(egui::Frame::new().fill(chrome::ws_strip_fill(colors)))
+            .show(ui, |ui| self.workspace_strip(ui, model, colors, out));
+
+        // 2. barra di navigazione unificata (~44 px, fusa con la scheda attiva sopra)
+        egui::Panel::top("toolbar")
+            .exact_size(chrome::TOOLBAR_H)
+            .show_separator_line(false)
+            .frame(egui::Frame::new().fill(chrome))
+            .show(ui, |ui| {
+                self.toolbar(ui, model, colors, out);
+                let r = ui.max_rect();
+                ui.painter().line_segment(
+                    [
+                        pos2(r.left(), r.bottom() - 0.5),
+                        pos2(r.right(), r.bottom() - 0.5),
+                    ],
+                    Stroke::new(1.0, colors.border),
+                );
+            });
+    }
+
     pub fn show(&mut self, ui: &mut egui::Ui, model: &mut Model) -> ShellOutput {
         let mut out = ShellOutput::default();
         // Palette esatta dei mockup (accento #2563EB / #60A5FA): niente accento di Windows.
@@ -486,29 +536,16 @@ impl Shell {
 
         if !self.fullscreen {
             let chrome = chrome::chrome_fill(&colors);
-            // 1. barra superiore unificata stile Chrome (~38 px: selettore workspace + schede + controlli finestra)
-            egui::Panel::top("ws_strip")
-                .exact_size(chrome::WS_STRIP_H)
-                .show_separator_line(false)
-                .frame(egui::Frame::new().fill(chrome::ws_strip_fill(&colors)))
-                .show(ui, |ui| self.workspace_strip(ui, model, &colors, &mut out));
-
-            // 2. barra di navigazione unificata (~44 px, fusa con la scheda attiva sopra)
-            egui::Panel::top("toolbar")
-                .exact_size(chrome::TOOLBAR_H)
-                .show_separator_line(false)
-                .frame(egui::Frame::new().fill(chrome))
-                .show(ui, |ui| {
-                    self.toolbar(ui, model, &colors, &mut out);
-                    let r = ui.max_rect();
-                    ui.painter().line_segment(
-                        [
-                            pos2(r.left(), r.bottom() - 0.5),
-                            pos2(r.right(), r.bottom() - 0.5),
-                        ],
-                        Stroke::new(1.0, colors.border),
-                    );
-                });
+            let web_app = self.app_bar.clone();
+            if let Some(app) = &web_app {
+                egui::Panel::top("app_strip")
+                    .exact_size(chrome::WS_STRIP_H)
+                    .show_separator_line(false)
+                    .frame(egui::Frame::new().fill(chrome::ws_strip_fill(&colors)))
+                    .show(ui, |ui| self.app_strip(ui, app, &colors, &mut out));
+            } else {
+                self.top_bars(ui, model, &colors, chrome, &mut out);
+            }
 
             if self.login_prompt.is_some()
                 || self.permission_prompt.is_some()
@@ -539,7 +576,7 @@ impl Shell {
             }
 
             // 3. sidebar sinistra solo se l'utente attiva le schede verticali (in orizzontale sono già nella top bar)
-            if model.layout == TabLayout::Vertical {
+            if model.layout == TabLayout::Vertical && web_app.is_none() {
                 egui::Panel::left("tabs_v")
                     .exact_size(chrome::SIDEBAR_W)
                     .show_separator_line(false)
@@ -552,7 +589,7 @@ impl Shell {
             }
 
             // 4. pannello laterale destro "Google & Assistente"
-            {
+            if web_app.is_none() {
                 // apertura/chiusura/compattazione animate (~160 ms); a riposo nessun repaint
                 let ctx = ui.ctx().clone();
                 let open_t = ctx.animate_bool_with_time(
@@ -587,7 +624,7 @@ impl Shell {
                 }
             }
 
-            if model.bookmarks_bar {
+            if model.bookmarks_bar && web_app.is_none() {
                 egui::Panel::top("bookmarks_bar")
                     .exact_size(26.0)
                     .show_separator_line(false)

@@ -114,6 +114,7 @@ impl BrowserApp {
             Tool::Rules => self.rules_sheet(),
             Tool::Sync => self.sync_sheet(),
             Tool::Extensions => self.extensions_sheet(),
+            Tool::Apps => self.apps_sheet(),
         }
     }
 
@@ -122,7 +123,7 @@ impl BrowserApp {
         match tool {
             Tool::Timeline => self.timeline_reload(),
             Tool::Memory => self.memory_opened(),
-            Tool::Rules | Tool::Extensions => {}
+            Tool::Rules | Tool::Extensions | Tool::Apps => {}
             Tool::Sync => self.sync_opened(),
         }
         self.tool_changed(tool);
@@ -136,6 +137,7 @@ impl BrowserApp {
             "rule" => self.rules_command(name, arg),
             "sync" => self.sync_command(name, arg),
             "ext" => self.extensions_command(name, arg),
+            "app" => self.apps_command(name, arg),
             _ => return false,
         }
         true

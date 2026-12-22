@@ -5,7 +5,20 @@ use super::BrowserApp;
 use common::settings::{IdentityDef, WorkspaceDef};
 use engine::TabId;
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 use ui::model::{TabModel, TabState};
+
+/// Tempo tra un passo e l'altro di `run_wipes`.
+const PAUSE: Duration = Duration::from_millis(400);
+
+/// Dati di un'identita' eliminata ancora da cancellare.
+pub(crate) struct Wipe {
+    profile: String,
+    at: Instant,
+    wait_pid: Option<u32>,
+    tab: Option<TabId>,
+    deleted: bool,
+}
 
 impl BrowserApp {
     /// Profilo WebView2 della scheda: la sua identita' o, senza, il workspace attivo.
@@ -166,8 +179,8 @@ impl BrowserApp {
             .join(format!("WV2Profile_{id}"))
     }
 
-    /// Elimina l'identita' con i suoi cookie e dati. Serve una sua scheda viva per chiederlo a
-    /// WebView2: senza, si avvisa invece di lasciare dati orfani sul disco.
+    /// Elimina l'identita' con i suoi cookie e dati. WebView2 lo fa solo da una pagina di quel
+    /// profilo: se non ce n'e' una viva, la prepara `run_wipes`.
     fn delete_identity(&mut self, id: &str) -> bool {
         if !self.feat.settings.identities.iter().any(|i| i.id == id) {
             return false;
@@ -176,12 +189,14 @@ impl BrowserApp {
         if let Err(e) = self.engine.delete_profile(id)
             && used_once
         {
-            tracing::info!("profilo {id} non eliminato: {e}");
-            self.shell.notice = Some(
-                "Apri una pagina con questa identita', poi eliminala: cosi' si cancellano anche i suoi accessi"
-                    .into(),
-            );
-            return false;
+            tracing::info!("profilo {id} da eliminare: {e}");
+            self.wipes.push(Wipe {
+                profile: id.to_string(),
+                at: Instant::now() + PAUSE,
+                wait_pid: self.wipe_after.take(),
+                tab: None,
+                deleted: false,
+            });
         }
         let tabs: Vec<TabId> = self
             .model
@@ -204,6 +219,68 @@ impl BrowserApp {
         self.keepers.retain(|k| self.engine.has_tab(*k));
         self.feat.settings.identities.retain(|i| i.id != id);
         true
+    }
+
+    /// Elimina identita' e dati per conto di un'altra funzione; `pid`: il processo che la sta
+    /// lasciando, da attendere.
+    pub(super) fn wipe_identity(&mut self, id: &str, pid: Option<u32>) {
+        self.wipe_after = pid;
+        self.identity_command("identity_delete", id);
+        self.wipe_after = None;
+    }
+
+    /// Cancella i dati delle identita' eliminate senza schede aperte, con una pagina vuota di
+    /// appoggio. Un passo per volta: WebView2 si blocca se crea, elimina e chiude lo stesso
+    /// profilo senza tornare al ciclo dei messaggi, o mentre un'altra finestra lo sta lasciando.
+    pub(super) fn run_wipes(&mut self, frame: &eframe::Frame) {
+        if self.wipes.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let mut list = std::mem::take(&mut self.wipes);
+        list.retain_mut(|w| {
+            let busy = w.wait_pid.is_some_and(crate::single_instance::process_alive);
+            if now < w.at || busy && now < w.at + Duration::from_secs(5) {
+                return true;
+            }
+            w.wait_pid = None;
+            w.at = now + PAUSE;
+            let step = match (w.tab, w.deleted) {
+                (None, _) => {
+                    self.helpers += 1;
+                    let id = TabId::MAX - self.helpers;
+                    let made = self.engine.helper_tab(frame, id, &w.profile);
+                    w.tab = Some(id);
+                    made.map(|()| true)
+                }
+                (Some(_), false) => {
+                    w.deleted = true;
+                    self.engine.delete_profile(&w.profile).map(|()| true)
+                }
+                (Some(id), true) => {
+                    self.engine.close_tab(id);
+                    Ok(false)
+                }
+            };
+            match step {
+                Ok(more) => more,
+                Err(e) => {
+                    tracing::warn!("dati dell'identita' {} non eliminati: {e}", w.profile);
+                    if let Some(id) = w.tab {
+                        self.engine.close_tab(id);
+                    }
+                    self.shell.notice = Some(
+                        "I dati di un'identita' eliminata sono rimasti sul disco: riprova dopo aver riavviato Chrust"
+                            .into(),
+                    );
+                    false
+                }
+            }
+        });
+        // una richiesta arrivata nel frattempo non va persa
+        list.append(&mut self.wipes);
+        self.wipes = list;
+        self.ctx.request_repaint_after(PAUSE);
     }
 
     // ---- accessi conservati al cambio di workspace ----------------------------------------

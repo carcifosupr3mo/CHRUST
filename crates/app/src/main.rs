@@ -19,6 +19,7 @@ mod startup;
 mod tray;
 mod update_guard;
 mod updater;
+mod webapps;
 mod winstyle;
 
 use common::paths::AppPaths;
@@ -80,6 +81,10 @@ pub struct Cli {
     pub identity: Option<String>,
     /// Finestra aggiuntiva (scheda trascinata fuori): stesso profilo, nessuna sessione propria.
     pub new_window: bool,
+    /// Finestra di un sito usato come app (`webapps`).
+    pub app: Option<String>,
+    /// Cartella dei dati, per i collegamenti creati da un profilo che non e' quello abituale.
+    pub data_dir: Option<std::path::PathBuf>,
     /// Posizione della finestra aggiuntiva (punti logici).
     pub window_pos: Option<(f32, f32)>,
 }
@@ -110,6 +115,8 @@ impl Cli {
                 "--new-window" => cli.new_window = true,
                 "--safe-mode" => cli.safe_mode = true,
                 "--identity" => cli.identity = it.next(),
+                "--app" => cli.app = it.next().filter(|v| webapps::valid_id(v)),
+                "--data-dir" => cli.data_dir = it.next().map(Into::into),
                 "--restore-window" => cli.restore_window = it.next(),
                 "--workspace" => cli.workspace = it.next(),
                 "--window-pos" => {
@@ -276,10 +283,40 @@ pub fn spawn_window(
     cmd.arg("--url").arg(url).spawn()
 }
 
+/// Finestra di un'app: false se l'app era gia' aperta (o non c'e') e questo processo finisce.
+fn enter_app(cli: &mut Cli, paths: &AppPaths) -> bool {
+    let Some(id) = cli.app.clone() else {
+        return true;
+    };
+    let on = common::settings::Settings::load(&paths.settings())
+        .0
+        .web_apps;
+    let app = match webapps::enter(paths, &id) {
+        Ok(a) => a,
+        Err(e) => {
+            install::alert_error("Chrust", &e);
+            return false;
+        }
+    };
+    if !on {
+        // funzione spenta: il collegamento apre il sito in una scheda normale
+        cli.app = None;
+        cli.url.get_or_insert_with(|| app.url.clone());
+        return true;
+    }
+    if cli.url.is_none() && single_instance::send(paths, &webapps::lock_name(&id), "") {
+        return false;
+    }
+    cli.new_window = true;
+    cli.identity = Some(app.identity.clone()).filter(|i| !i.is_empty());
+    SECONDARY.store(true, Ordering::Relaxed);
+    true
+}
+
 fn main() -> anyhow::Result<()> {
     let started = Instant::now();
     let _ = PROCESS_START.set(started);
-    let cli = Cli::parse(std::env::args());
+    let mut cli = Cli::parse(std::env::args());
     SELFTEST.store(cli.selftest, Ordering::Relaxed);
     SECONDARY.store(cli.new_window && !cli.selftest, Ordering::Relaxed);
     if cli.watch_update || cli.restore_update {
@@ -307,8 +344,18 @@ fn main() -> anyhow::Result<()> {
     if explicit_setup {
         return setup_ui::run_setup(&cli, true);
     }
-    let paths = data_paths(cli.selftest)?;
+    let paths = match cli
+        .data_dir
+        .clone()
+        .filter(|d| d.is_absolute() && d.is_dir())
+    {
+        Some(d) if cli.app.is_some() => AppPaths::with_root(d),
+        _ => data_paths(cli.selftest)?,
+    };
     paths.ensure()?;
+    if !enter_app(&mut cli, &paths) {
+        return Ok(());
+    }
     if cli.selftest {
         // Custom filter used by the self-test (cosmetic rule on a local host).
         std::fs::create_dir_all(paths.filters())?;
@@ -418,6 +465,17 @@ fn main() -> anyhow::Result<()> {
     {
         viewport = viewport.with_icon(icon);
     }
+    let web_app = webapps::current().filter(|_| cli.app.is_some());
+    if let Some(app) = web_app {
+        viewport = viewport.with_title(&app.name);
+        let png = std::fs::read(webapps::png_path(&paths, &app.id)).unwrap_or_default();
+        if let Ok(icon) = eframe::icon_data::from_png_bytes(&png) {
+            viewport = viewport.with_icon(icon);
+        }
+        if let Some(size) = webapps::read_size(&paths, &app.id) {
+            viewport = viewport.with_inner_size(size);
+        }
+    }
     let options = eframe::NativeOptions {
         viewport,
         ..Default::default()
@@ -426,7 +484,10 @@ fn main() -> anyhow::Result<()> {
     let phase = cli.phase;
     let report = cli.report.clone();
     let group = cli.group.clone();
-    let initial = cli.url.clone();
+    let initial = cli.url.clone().or(web_app.map(|a| a.url.clone()));
+    let app_channel = web_app
+        .filter(|_| cli.url.is_none())
+        .map(|a| webapps::lock_name(&a.id));
     let identity = cli.identity.clone().filter(|_| cli.new_window);
     let restore_window = cli.restore_window.clone().filter(|_| cli.new_window);
     let workspace = cli.workspace.clone().filter(|_| cli.new_window);
@@ -434,13 +495,19 @@ fn main() -> anyhow::Result<()> {
     let background = cli.background && !cli.selftest;
     let after_update = cli.after_update && !cli.selftest && !cli.new_window;
     let update_failed = cli.update_failed.clone().filter(|_| !cli.new_window);
-    let listen = !selftest_mode && !cli.new_window;
+    // il gruppo "app" prova anche i collegamenti che tornano alla finestra principale
+    let listen = (!selftest_mode || cli.group.as_deref() == Some("app")) && !cli.new_window;
     eframe::run_native(
         common::APP_NAME,
         options,
         Box::new(move |cc| {
             mark_startup("finestra e OpenGL");
-            if listen {
+            if let Some(name) = &app_channel {
+                let wake = cc.egui_ctx.clone();
+                let _ = single_instance::listen_as(&paths_for_app, name, url_tx, move || {
+                    wake.request_repaint()
+                });
+            } else if listen {
                 let wake = cc.egui_ctx.clone();
                 if let Err(e) =
                     single_instance::listen(&paths_for_app, url_tx, move || wake.request_repaint())

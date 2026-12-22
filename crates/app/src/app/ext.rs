@@ -982,6 +982,7 @@ impl BrowserApp {
             "predictor" => st.predictor = flag,
             "rules" => self.rules_command("rule_enabled", value),
             "extensions" => self.extensions_command("ext_enabled", value),
+            "web_apps" => self.apps_command("app_enabled", value),
             "keep_sessions" => {
                 st.keep_sessions = flag;
                 if !flag {

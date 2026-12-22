@@ -11,6 +11,13 @@ use std::time::Duration;
 
 const MAX_URL: usize = 4096;
 
+/// Finestra principale; le finestre delle app hanno ciascuna il proprio file.
+const MAIN: &str = "instance.lock";
+
+fn lock_file(paths: &AppPaths, name: &str) -> std::path::PathBuf {
+    paths.root().join(name)
+}
+
 fn lock_path(paths: &AppPaths) -> std::path::PathBuf {
     paths.root().join("instance.lock")
 }
@@ -72,7 +79,12 @@ impl std::io::Read for DeadlineReader<'_> {
 /// Tries to hand `url` (or an empty string = just focus) to a running instance.
 /// Returns true if one accepted it.
 pub fn forward_to_running(paths: &AppPaths, url: &str) -> bool {
-    let Ok(text) = std::fs::read_to_string(lock_path(paths)) else {
+    send(paths, MAIN, url)
+}
+
+/// Consegna `url` alla finestra che ascolta con il file `name`.
+pub fn send(paths: &AppPaths, name: &str, url: &str) -> bool {
+    let Ok(text) = std::fs::read_to_string(lock_file(paths, name)) else {
         return false;
     };
     let mut lines = text.lines();
@@ -101,9 +113,25 @@ pub fn forward_to_running(paths: &AppPaths, url: &str) -> bool {
     BufReader::new(s).read_line(&mut reply).is_ok() && reply.trim() == "ok"
 }
 
+/// Processo che ha scritto il file `name`.
+pub fn owner(paths: &AppPaths, name: &str) -> Option<u32> {
+    let text = std::fs::read_to_string(lock_file(paths, name)).ok()?;
+    text.lines().nth(2)?.trim().parse().ok()
+}
+
 /// Starts the listener; accepted URLs are sent through `tx` and `wake` is called.
 pub fn listen(
     paths: &AppPaths,
+    tx: Sender<String>,
+    wake: impl Fn() + Send + Sync + 'static,
+) -> std::io::Result<()> {
+    listen_as(paths, MAIN, tx, wake)
+}
+
+/// Come `listen`, per la finestra di un'app: accetta anche `close`.
+pub fn listen_as(
+    paths: &AppPaths,
+    name: &str,
     tx: Sender<String>,
     wake: impl Fn() + Send + Sync + 'static,
 ) -> std::io::Result<()> {
@@ -113,8 +141,9 @@ pub fn listen(
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
     let token: Arc<str> = random_token()?.into();
+    let app = name != MAIN;
     common::fsutil::write_atomic(
-        &lock_path(paths),
+        &lock_file(paths, name),
         format!("{port}\n{token}\n{}\n", std::process::id()).as_bytes(),
     )?;
     let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
@@ -148,6 +177,7 @@ pub fn listen(
                         // Only web URLs (or empty = focus) are accepted.
                         if ok
                             && (u.is_empty()
+                                || app && u == "close"
                                 || u.starts_with("http://")
                                 || u.starts_with("https://"))
                         {

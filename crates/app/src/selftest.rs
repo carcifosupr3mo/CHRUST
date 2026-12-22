@@ -1221,6 +1221,21 @@ fn session_fingerprint(app: &BrowserApp) -> String {
 fn shot(t: &mut SelfTest, app: &BrowserApp, name: &str) {
     let path = t.shots.join(name);
     let label = format!("screenshot_{name}");
+    // il disegno di egui, senza le pagine: si legge anche su un desktop non visibile
+    let ui_only = path.with_extension("ui.png");
+    let save = egui::ScreenshotCallback::new(move |img| {
+        let [w, h] = img.resolution();
+        let rgb: Vec<u8> = img
+            .pixels()
+            .iter()
+            .flat_map(|p| [p.r(), p.g(), p.b()])
+            .collect();
+        if let Some(i) = image::RgbImage::from_raw(w as u32, h as u32, rgb) {
+            let _ = i.save(ui_only);
+        }
+    });
+    app.ctx
+        .send_viewport_cmd(egui::ViewportCommand::Screenshot(save));
     match app.hwnd {
         Some(h) => match engine::capture::capture_window_png(h, &path) {
             Ok((w, hh)) => t.check(&label, true, format!("{w}x{hh}")),

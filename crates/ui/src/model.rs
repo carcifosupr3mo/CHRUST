@@ -27,10 +27,11 @@ pub enum Tool {
     Rules,
     Sync,
     Extensions,
+    Apps,
 }
 
 /// (strumento, indirizzo, titolo, descrizione breve)
-pub const TOOLS: [(Tool, &str, &str, &str); 5] = [
+pub const TOOLS: [(Tool, &str, &str, &str); 6] = [
     (
         Tool::Timeline,
         "chrust://timeline",
@@ -60,6 +61,12 @@ pub const TOOLS: [(Tool, &str, &str, &str); 5] = [
         "chrust://extensions",
         "Estensioni",
         "Aggiungi, spegni e rimuovi estensioni Chromium",
+    ),
+    (
+        Tool::Apps,
+        "chrust://apps",
+        "Siti come app",
+        "Un sito nel menu Start, con finestra e accessi suoi",
     ),
 ];
 

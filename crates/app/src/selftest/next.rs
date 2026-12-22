@@ -1,6 +1,9 @@
 //! Gruppi di prove indipendenti (`--selftest --group <nome>`): ognuno parte da un profilo vuoto,
 //! in un processo suo, quindi si possono eseguire insieme.
 
+#[path = "webapps.rs"]
+mod webapps;
+
 #[path = "extensions.rs"]
 mod extensions;
 
@@ -46,6 +49,7 @@ pub(super) fn drive_group(t: &mut SelfTest, app: &mut BrowserApp, group: &str) {
     match group {
         "crash" => crashes(t, app),
         "identita" => identity::drive(t, app),
+        "app" => webapps::drive(t, app),
         "estensioni" => extensions::drive(t, app),
         "sicura" => safe_mode(t, app),
         "estensioni_vere" => extensions::drive_real(t, app),

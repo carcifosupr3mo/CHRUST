@@ -144,3 +144,11 @@
 
 ## Immagini delle pagine ibernate
 - Un modulo con password o carta dentro un riquadro (iframe) di un altro sito non e' leggibile da Chrust: l'immagine viene esclusa solo se il riquadro sembra di pagamento. Una password in un riquadro di accesso esterno resta comunque coperta dai pallini.
+
+## Siti come app
+- **Non verificato a mano:** l'aspetto del collegamento nel menu Start vero e sulla barra delle applicazioni, e la comparsa delle notifiche a nome dell'app. La prova automatica usa una cartella Start di prova e apre davvero i file `.lnk`.
+- Un'app ha una pagina sola: i collegamenti interni che chiedono una scheda nuova aprono un'altra finestra della stessa app.
+- Il riconoscimento delle pagine di accesso (che restano nell'app) si basa su parole nell'indirizzo: un accesso insolito puo' aprirsi nella finestra principale. In quel caso apri prima il sito con la sua identita' in Chrust ed entra da li'.
+- Nella finestra di un'app non ci sono palette, archivio password da sbloccare, estensioni da gestire: si usano dalla finestra principale.
+- Se cambi un'impostazione che richiede il riavvio (accelerazione, estensioni) mentre un'app e' aperta, vale solo dopo aver chiuso anche le app.
+- Le app non si sincronizzano tra PC. Se l'icona non si puo' leggere dal sito, si usa quella di Chrust.

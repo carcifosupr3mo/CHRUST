@@ -197,6 +197,32 @@ fn shortcut_paths() -> Vec<PathBuf> {
 }
 
 fn create_shortcut(target: &Path, link: &Path) -> Result<()> {
+    write_shortcut(&Shortcut {
+        target,
+        link,
+        args: "",
+        icon: target,
+        description: "Chrust",
+        windows_name: "",
+    })
+}
+
+/// Un file `.lnk` da scrivere.
+pub struct Shortcut<'a> {
+    pub target: &'a Path,
+    pub link: &'a Path,
+    pub args: &'a str,
+    pub icon: &'a Path,
+    pub description: &'a str,
+    /// Nome dell'app per Windows (AppUserModelID); vuoto = quello del programma.
+    pub windows_name: &'a str,
+}
+
+pub fn write_shortcut(s: &Shortcut) -> Result<()> {
+    use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+    use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+    use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
+    let text = |p: &Path| wide(&p.display().to_string());
     // SAFETY: inizializza COM sul thread corrente; un risultato diverso da S_OK indica che e gia
     // inizializzato e non va trattato come errore.
     let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
@@ -205,15 +231,19 @@ fn create_shortcut(target: &Path, link: &Path) -> Result<()> {
     unsafe {
         let shell_link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)
             .context("creazione di IShellLink")?;
-        let exe = wide(&target.display().to_string());
-        shell_link.SetPath(PCWSTR(exe.as_ptr()))?;
-        shell_link.SetIconLocation(PCWSTR(exe.as_ptr()), 0)?;
-        let dir = wide(&target.parent().unwrap_or(target).display().to_string());
-        shell_link.SetWorkingDirectory(PCWSTR(dir.as_ptr()))?;
-        shell_link.SetDescription(w!("Chrust"))?;
+        shell_link.SetPath(PCWSTR(text(s.target).as_ptr()))?;
+        shell_link.SetArguments(PCWSTR(wide(s.args).as_ptr()))?;
+        shell_link.SetIconLocation(PCWSTR(text(s.icon).as_ptr()), 0)?;
+        let dir = s.target.parent().unwrap_or(s.target);
+        shell_link.SetWorkingDirectory(PCWSTR(text(dir).as_ptr()))?;
+        shell_link.SetDescription(PCWSTR(wide(s.description).as_ptr()))?;
+        if !s.windows_name.is_empty() {
+            let store: IPropertyStore = shell_link.cast()?;
+            store.SetValue(&PKEY_AppUserModel_ID, &PROPVARIANT::from(s.windows_name))?;
+            store.Commit()?;
+        }
         let file: IPersistFile = shell_link.cast()?;
-        let link_w = wide(&link.display().to_string());
-        file.Save(PCWSTR(link_w.as_ptr()), true)?;
+        file.Save(PCWSTR(text(s.link).as_ptr()), true)?;
     }
     Ok(())
 }
@@ -489,6 +519,12 @@ pub fn install_with(opts: &InstallOptions) -> Result<PathBuf> {
 pub fn uninstall(remove_user_data: Option<&Path>) -> Result<()> {
     for link in shortcut_paths() {
         let _ = std::fs::remove_file(link);
+    }
+    // i collegamenti delle app aprirebbero un programma che non c'e' piu'
+    if let Ok(paths) = common::paths::AppPaths::standard() {
+        for app in crate::webapps::load(&paths) {
+            let _ = crate::webapps::remove_files(&paths, &app);
+        }
     }
     delete_tree(&format!("Software\\Classes\\{PROG_ID}"));
     delete_tree(CLIENT_KEY);

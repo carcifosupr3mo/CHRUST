@@ -1,7 +1,7 @@
 //! Striscia workspace, barra di navigazione unificata, sidebar a gruppi e cornici dei pannelli.
 
 use super::popups::{Pop, menu_row, menu_row_dot};
-use super::{Shell, ShellOutput, host_letter, pane_rects, split_span};
+use super::{AppBar, Shell, ShellOutput, host_letter, pane_rects, split_span};
 use crate::actions::Action;
 use crate::glyphs::{self, Glyph};
 use crate::model::{Model, NativePage, SplitDir, TabId, TabLayout, TabModel, TabState};
@@ -175,21 +175,13 @@ pub(crate) fn avatar(p: &egui::Painter, center: egui::Pos2, radius: f32, name: &
 }
 
 impl Shell {
-    // ---------------------------------------------------------------------------------
-    // Barra superiore unificata stile Chrome (~38 px): Workspace + Schede + Controlli finestra
-    // ---------------------------------------------------------------------------------
-    pub(super) fn workspace_strip(
-        &mut self,
-        ui: &mut egui::Ui,
-        model: &mut Model,
-        c: &Colors,
-        out: &mut ShellOutput,
-    ) {
+    /// Riduci, ingrandisci e chiudi, in alto a destra. Restituisce il loro bordo sinistro.
+    fn window_controls(&self, ui: &mut egui::Ui, c: &Colors) -> f32 {
         let rect = ui.max_rect();
         let ctx = ui.ctx().clone();
         let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
 
-        // 1. Controlli finestra nativi in alto a destra (Minimize, Maximize/Restore, Close)
+        // Controlli finestra nativi in alto a destra (Minimize, Maximize/Restore, Close)
         let btn_w = 46.0;
         let win_left = (rect.right() - btn_w * 3.0).max(rect.left() + 120.0);
         let min_r = Rect::from_min_max(
@@ -281,6 +273,157 @@ impl Shell {
         if cls_resp.on_hover_text("Chiudi").clicked() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
+        win_left
+    }
+
+    /// Zona libera della barra in alto: trascina la finestra, doppio clic la ingrandisce.
+    fn drag_zone(ui: &egui::Ui, zone: Rect, out: &mut ShellOutput) {
+        if zone.width() < 4.0 {
+            return;
+        }
+        out.caption.push(zone);
+        let r = ui.interact(
+            zone,
+            ui.scope_id().with("app_drag"),
+            Sense::click_and_drag(),
+        );
+        if r.double_clicked() {
+            let max = ui.input(|i| i.viewport().maximized.unwrap_or(false));
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::Maximized(!max));
+        } else if r.drag_started() {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
+    }
+
+    /// Finestra di un sito usato come app: nome, indirizzo vero sempre in vista, controlli.
+    pub(super) fn app_strip(
+        &self,
+        ui: &mut egui::Ui,
+        app: &AppBar,
+        c: &Colors,
+        out: &mut ShellOutput,
+    ) {
+        let rect = ui.max_rect();
+        let right = self.window_controls(ui, c);
+        let cy = rect.center().y;
+        let mut x = rect.left() + 8.0;
+        let mut tool = |ui: &mut egui::Ui, g: Option<Glyph>, on: bool, tip: &str, a: Action| {
+            let r = Rect::from_center_size(pos2(x + 14.0, cy), Vec2::splat(28.0));
+            x += 30.0;
+            let sense = if on { Sense::click() } else { Sense::hover() };
+            let resp = ui.interact(r, ui.scope_id().with(tip), sense);
+            crate::a11y::button(&resp, tip);
+            if on && resp.hovered() {
+                ui.painter()
+                    .rect_filled(r, CornerRadius::same(7), c.surface_hover);
+            }
+            let col = if on {
+                c.text
+            } else {
+                c.text_dim.gamma_multiply(0.45)
+            };
+            match g {
+                Some(g) => {
+                    let at = Rect::from_center_size(r.center(), Vec2::splat(15.0));
+                    glyphs::draw(ui.painter(), at, col, g);
+                }
+                None => crate::icons::arrow_left(ui.painter(), r, col),
+            }
+            if resp.on_hover_text(tip).clicked() {
+                out.actions.push(a);
+            }
+        };
+        tool(ui, None, app.can_back, "Indietro", Action::Back);
+        if app.loading {
+            tool(ui, Some(Glyph::Close), true, "Interrompi", Action::Stop);
+        } else {
+            tool(
+                ui,
+                Some(Glyph::Reload),
+                true,
+                "Ricarica",
+                Action::Reload { hard: false },
+            );
+        }
+        let open = Action::cmd("app_in_browser", "");
+        tool(
+            ui,
+            Some(Glyph::Globe),
+            true,
+            "Apri questa pagina in Chrust",
+            open,
+        );
+        x += 6.0;
+        let left = x;
+        let font = |s: f32| FontId::proportional(s);
+        if app.outside {
+            let label = format!("Torna a {}", app.name);
+            let g = ui
+                .painter()
+                .layout_no_wrap(label.clone(), font(12.0), Color32::WHITE);
+            let w = (g.size().x + 20.0).min(180.0);
+            let b = Rect::from_min_size(pos2(x, cy - 12.0), Vec2::new(w, 24.0));
+            let resp = ui.interact(b, ui.scope_id().with("app_home"), Sense::click());
+            crate::a11y::button(&resp, &label);
+            ui.painter().rect_filled(b, CornerRadius::same(7), c.accent);
+            ui.painter().with_clip_rect(b).galley(
+                pos2(b.left() + 10.0, cy - g.size().y / 2.0),
+                g,
+                Color32::WHITE,
+            );
+            if resp.clicked() {
+                out.actions.push(Action::cmd("app_home", ""));
+            }
+            x = b.right() + 10.0;
+        }
+        // l'indirizzo vero viene prima del nome: il nome l'ha scelto l'utente, non lo garantisce
+        let (mark, col) = if app.host.is_empty() {
+            (String::new(), c.text_dim)
+        } else if app.outside {
+            (format!("Sito esterno: {}", app.host), c.warning())
+        } else if app.secure {
+            (app.host.clone(), c.text)
+        } else {
+            (format!("Non sicuro: {}", app.host), c.warning())
+        };
+        let host = ui.painter().layout_no_wrap(mark, font(12.5), col);
+        let host_w = host.size().x;
+        let clip = Rect::from_min_max(pos2(x, rect.top()), pos2(right - 8.0, rect.bottom()));
+        let painter = ui.painter().with_clip_rect(clip);
+        if host_w > clip.width() {
+            // si vede sempre la fine dell'host: e' il dominio che conta
+            let at = pos2(clip.right() - host_w, cy - host.size().y / 2.0);
+            painter.galley(at, host, col);
+        } else {
+            painter.galley(pos2(x, cy - host.size().y / 2.0), host, col);
+            painter.text(
+                pos2(x + host_w + 10.0, cy),
+                Align2::LEFT_CENTER,
+                &app.name,
+                font(12.5),
+                c.text_dim,
+            );
+        }
+        let from = if app.outside { x } else { left };
+        let zone = Rect::from_min_max(pos2(from, rect.top()), pos2(right, rect.bottom()));
+        Self::drag_zone(ui, zone, out);
+    }
+
+    // ---------------------------------------------------------------------------------
+    // Barra superiore unificata stile Chrome (~38 px): Workspace + Schede + Controlli finestra
+    // ---------------------------------------------------------------------------------
+    pub(super) fn workspace_strip(
+        &mut self,
+        ui: &mut egui::Ui,
+        model: &mut Model,
+        c: &Colors,
+        out: &mut ShellOutput,
+    ) {
+        let rect = ui.max_rect();
+        let ctx = ui.ctx().clone();
+        let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        let win_left = self.window_controls(ui, c);
 
         // 2. Pulsante compatto Workspace a sinistra (come il pulsante ▾ di Chrome in alto a sinistra)
         let mut x = rect.left() + 8.0;

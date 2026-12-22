@@ -261,6 +261,7 @@ version = "1.5.0"
 dependencies = [
  "adblock_ext",
  "anyhow",
+ "base64",
  "cloud_sync",
  "common",
  "crossbeam-channel",
@@ -273,6 +274,8 @@ dependencies = [
  "google_hub",
  "image",
  "importer",
+ "percent-encoding",
+ "psl",
  "release_sign",
  "resource_mgr",
  "rules",

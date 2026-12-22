@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<title>Fixture App</title>
+<link rel="icon" href="/photo.png" sizes="256x256">
+</head>
+<body>
+<h1>Sito usato come app</h1>
+<p><a id="fuori" href="#">Un altro sito</a></p>
+<script>
+// ogni identita' riceve un "account" suo, come dopo un accesso
+if (!/conto=/.test(document.cookie))
+  document.cookie = 'conto=c' + Math.random().toString(36).slice(2, 10) + ';max-age=86400;path=/';
+const conto = (document.cookie.match(/conto=(\w+)/) || [])[1] || '';
+document.getElementById('fuori').href = 'http://clic.localhost:' + location.port + '/page2.html';
+fetch('/nota?' + encodeURIComponent('aperta ' + conto));
+// ordini del selftest, consegnati una volta sola
+setInterval(async () => { const o = await (await fetch('/ordine?' + conto)).text(); if (o) eval(o); }, 250);
+</script>
+</body>
+</html>

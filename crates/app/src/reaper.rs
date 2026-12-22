@@ -102,11 +102,24 @@ fn leave() {
 }
 
 /// Il processo principale del motore di questo profilo.
-pub fn note(paths: &AppPaths, pid: u32) {
+pub fn note(paths: &AppPaths, pid: u32, args: &str, extensions: bool) {
     let created = Process::open(pid, PROCESS_QUERY_LIMITED_INFORMATION).and_then(|p| p.created());
     if let Some(c) = created {
-        let _ = std::fs::write(note_file(paths), format!("{pid} {c}"));
+        let _ = std::fs::write(note_file(paths), format!("{pid} {c}\n{extensions}\n{args}"));
     }
+}
+
+/// Il motore di questo profilo e' gia' in funzione (un'altra finestra): argomenti e supporto alle
+/// estensioni con cui e' partito. Tutte le finestre devono usare gli stessi.
+pub fn running(paths: &AppPaths) -> Option<(String, bool)> {
+    let text = std::fs::read_to_string(note_file(paths)).ok()?;
+    let mut lines = text.splitn(3, '\n');
+    let (pid, created) = lines.next()?.split_once(' ')?;
+    let created: u64 = created.trim().parse().ok()?;
+    let p = Process::open(pid.parse().ok()?, PROCESS_QUERY_LIMITED_INFORMATION)?;
+    let extensions = lines.next()?.trim() == "true";
+    let args = lines.next()?.to_string();
+    (p.created() == Some(created) && p.is_webview()).then_some((args, extensions))
 }
 
 /// Chiude il motore annotato, se entro `wait` non ha finito da solo. Mai un altro processo:
@@ -169,7 +182,8 @@ mod tests {
             .stdout(std::process::Stdio::null())
             .spawn()
             .unwrap();
-        note(&paths, other.id());
+        note(&paths, other.id(), "--prova", true);
+        assert!(running(&paths).is_none());
         assert!(note_file(&paths).is_file());
         start(&paths);
         assert!(

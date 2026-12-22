@@ -112,4 +112,5 @@
 - [-] 9. Assistente locale: fatto e poi tolto su richiesta (2026-12-22); il codice resta nella storia, commit 8688047
 - [-] 10. Sincronizzazione senza Google: cartella e WebDAV tolti su richiesta (2026-12-22; storia: commit dce1b04). Restano su Google Drive le correzioni, l'unione voce per voce, le versioni precedenti e la pagina `chrust://sync`; selftest gruppo `sincronia` su un Drive finto
 - [x] 11. Estensioni vere: aggiunta da cartella, permessi spiegati, attivazione per identita', elenco di compatibilita'; provate Dark Reader 4.9.137, uBlock Origin Lite 2026.1218.1630 e Vimium 2.4.2, attive anche dopo il riavvio (`scripts/prova_estensioni.py`); selftest gruppo `estensioni`
+- [x] 12. Siti come app: collegamento nel menu Start con icona del sito, finestra senza barre, identita' dedicata, notifiche a nome dell'app, link esterni alla finestra principale, rimozione con o senza dati; selftest gruppo `app` (27 controlli: due app dello stesso sito con account diversi aperte dai loro collegamenti)
 - [-] 18. Ponte con il telefono: tolto dal piano su richiesta (2026-12-22), mai scritto

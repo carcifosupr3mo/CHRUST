@@ -2745,6 +2745,26 @@ impl Engine {
         self.tabs.get(&id).map(|t| t.profile.as_str())
     }
 
+    /// Pagina vuota e invisibile nel profilo `profile`, per lavori che WebView2 fa solo da li'.
+    pub fn helper_tab(
+        &mut self,
+        parent: &impl HasWindowHandle,
+        id: TabId,
+        profile: &str,
+    ) -> Result<(), EngineError> {
+        let px = PxRect {
+            x: 0,
+            y: 0,
+            w: 1,
+            h: 1,
+        };
+        let opts = TabOptions {
+            profile: profile.to_string(),
+            ..Default::default()
+        };
+        self.create_tab(id, parent, "about:blank", px, &opts)
+    }
+
     /// Elimina dal disco il profilo WebView2 `profile` (cookie, accessi, dati dei siti). Serve
     /// una scheda viva che lo usa; le sue schede vengono chiuse da WebView2.
     pub fn delete_profile(&self, profile: &str) -> Result<(), EngineError> {

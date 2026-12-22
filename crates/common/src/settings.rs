@@ -133,7 +133,7 @@ pub const WORKSPACE_KEYS: [&str; 15] = [
 
 /// Voci che riguardano questo PC e non si sincronizzano: percorsi, limiti di memoria, schermo,
 /// stato interno, memoria personale. Quelle dei workspace viaggiano con il loro workspace.
-pub const LOCAL_KEYS: [&str; 24] = [
+pub const LOCAL_KEYS: [&str; 25] = [
     "workspaces",
     "active_workspace",
     "identities",
@@ -152,6 +152,7 @@ pub const LOCAL_KEYS: [&str; 24] = [
     "hw_accel",
     "ui_scale",
     "extensions",
+    "web_apps",
     "memory",
     "memory_mb",
     "memory_days",
@@ -278,6 +279,8 @@ pub struct Settings {
     pub timeline: bool,
     /// Estensioni Chromium scompattate (vale dal prossimo avvio).
     pub extensions: bool,
+    /// Siti come app nel menu Start.
+    pub web_apps: bool,
     /// Motore risorse predittivo: prepara la scheda che probabilmente verra' aperta.
     pub predictor: bool,
     /// Regole automatiche (`rules.json`).
@@ -412,6 +415,7 @@ impl Default for Settings {
             hibernate_previews: true,
             timeline: true,
             extensions: true,
+            web_apps: true,
             predictor: true,
             rules: true,
             memory: false,

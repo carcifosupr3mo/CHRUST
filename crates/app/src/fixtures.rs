@@ -57,18 +57,68 @@ impl FixtureServer {
     }
 }
 
+/// Cio' che le pagine di prova raccontano (`/nota?testo`) e gli ordini per loro (`/ordine`).
+static NOTES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+static ORDERS: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+pub fn notes() -> Vec<String> {
+    NOTES.lock().map(|n| n.clone()).unwrap_or_default()
+}
+
+pub fn clear_notes() {
+    if let Ok(mut n) = NOTES.lock() {
+        n.clear();
+    }
+}
+
+/// JavaScript per la pagina di prova che si presenta come `who` (`/ordine?who`).
+pub fn order(who: &str, js: &str) {
+    if let Ok(mut o) = ORDERS.lock() {
+        o.push((who.to_string(), js.to_string()));
+    }
+}
+
+/// `/nota?...` e `/ordine`: risposta breve, mai in cache.
+fn serve_talk(s: &mut TcpStream, target: &str) -> bool {
+    let body = if let Some(text) = target.strip_prefix("/nota?") {
+        let text = percent_encoding::percent_decode_str(text).decode_utf8_lossy();
+        if let Ok(mut n) = NOTES.lock() {
+            n.push(text.into_owned());
+        }
+        String::new()
+    } else if let Some(who) = target.strip_prefix("/ordine?") {
+        ORDERS
+            .lock()
+            .ok()
+            .and_then(|mut o| {
+                let i = o.iter().position(|(w, _)| w == who)?;
+                Some(o.remove(i).1)
+            })
+            .unwrap_or_default()
+    } else {
+        return false;
+    };
+    let _ = write!(
+        s,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    true
+}
+
 fn serve(mut s: TcpStream, dir: &Path) {
     let mut buf = [0u8; 4096];
     let n = s.read(&mut buf).unwrap_or(0);
     let req = String::from_utf8_lossy(&buf[..n]);
-    let path = req
+    let target = req
         .lines()
         .next()
         .and_then(|l| l.split_whitespace().nth(1))
-        .unwrap_or("/")
-        .split(['?', '#'])
-        .next()
         .unwrap_or("/");
+    if serve_talk(&mut s, target) {
+        return;
+    }
+    let path = target.split(['?', '#']).next().unwrap_or("/");
     let rel = path.trim_start_matches('/');
     let rel = if rel.is_empty() { "index.html" } else { rel };
     // `/dl/<file>`: stesso file, ma come allegato (il browser lo scarica)

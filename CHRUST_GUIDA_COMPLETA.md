@@ -278,6 +278,19 @@ Menu → **Sincronizzazione**. Usa **Google Drive**: collega l'account in Impost
 - Se due PC lavorano senza rete, al ritorno si uniscono le modifiche di entrambi. Se il file su Drive si rovina, Chrust lo ricostruisce.
 - **Versioni precedenti:** riportano ciò che è stato cancellato o cambiato, senza togliere le aggiunte successive. Non contengono la cronologia.
 
+### Siti come app
+
+Un sito puo' diventare un'app di Windows, con la sua finestra, la sua icona e i suoi accessi.
+
+1. Apri il sito in una scheda.
+2. Vai su `chrust://apps` (oppure Ctrl+K e scrivi "app").
+3. Scegli il nome e gli accessi: **Nuovi, solo di questa app** (due app dello stesso sito possono usare due account) oppure **Gli stessi della scheda**.
+4. Premi **Crea app**: la trovi nel menu Start, nella cartella "App di Chrust".
+
+In alto resta sempre scritto l'indirizzo vero. Se esci dal sito compare "Sito esterno" e il pulsante per tornare. I link verso altri siti si aprono nella finestra principale di Chrust.
+
+Per togliere un'app usa **Rimuovi** (gli accessi restano nella sua identita') o **Rimuovi con i dati** (cancella anche cookie e accessi). Con l'interruttore spento i collegamenti aprono il sito in una scheda normale.
+
 ### Estensioni
 Menu → **Estensioni**, o l'icona del puzzle. Chrust usa estensioni Chromium **scompattate**: scarica il file .zip dal sito dell'autore, estrailo e scegli la cartella che contiene `manifest.json`.
 
