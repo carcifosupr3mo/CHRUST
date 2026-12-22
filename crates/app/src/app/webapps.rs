@@ -113,7 +113,7 @@ impl BrowserApp {
 
     /// La pagina da trasformare in app: la scheda attiva o, dalla pagina delle app, l'ultima
     /// pagina web usata.
-    fn app_source(&self) -> Option<TabId> {
+    pub(super) fn last_web_tab(&self) -> Option<TabId> {
         let web = |t: &&ui::model::TabModel| !t.is_native() && webapps::is_web(&t.url);
         self.model.active_tab().filter(web).map_or_else(
             || {
@@ -133,7 +133,7 @@ impl BrowserApp {
         let form: serde_json::Value = serde_json::from_str(arg).unwrap_or_default();
         let field = |k: &str| form[k].as_str().unwrap_or("").trim().to_string();
         let Some(tab) = self
-            .app_source()
+            .last_web_tab()
             .and_then(|id| self.model.tab(id))
             .map(|t| (t.id, t.url.clone(), t.identity.clone(), t.is_temporary()))
         else {
@@ -282,7 +282,7 @@ impl BrowserApp {
         }
         let mut cards = vec![first];
         if on {
-            let source = self.app_source().and_then(|id| self.model.tab(id));
+            let source = self.last_web_tab().and_then(|id| self.model.tab(id));
             cards.push(match source {
                 Some(t) => {
                     let host = crate::features::host_of(&t.url);

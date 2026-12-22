@@ -160,3 +160,10 @@
 - Il confronto e' tra i testi, un paragrafo alla volta: non segnala immagini o aspetto cambiati.
 - Le pagine archiviate non si sincronizzano e non entrano nella copia automatica prima di un aggiornamento (restano pero' dove sono).
 - Cancellare la cronologia non tocca l'archivio: le pagine salvate si eliminano da `chrust://archive`.
+
+## Progetti
+- I progetti non si sincronizzano tra PC.
+- Rinominare dal menu del gruppo un gruppo che appartiene a un progetto lo stacca dal progetto: per rinominarlo usa `chrust://projects`.
+- Le note modificate in Obsidian non tornano in Chrust: l'esportazione va in un verso solo.
+- L'esportazione contiene il testo delle pagine archiviate, non la copia completa ne' le immagini; i file scaricati sono collegamenti alla loro posizione, non copie.
+- **Non verificato:** l'apertura della cartella dentro Obsidian, che non e' installato su questo PC. Il formato (titoli, collegamenti `[[...]]`, evidenziazioni `==...==`) segue la sua documentazione.

@@ -294,14 +294,15 @@ impl BrowserApp {
         self.later(
             "archivio",
             move || write_page(&paths, half, url, title),
-            |app, made| match made {
-                Ok(doc) => app.archive_store(doc),
+            move |app, made| match made {
+                Ok(doc) => app.archive_store(doc, Some(tab)),
                 Err(e) => app.shell.notice = Some(format!("Pagina non salvata: {e}")),
             },
         );
     }
 
-    fn archive_store(&mut self, doc: ArchiveDoc) {
+    /// `tab`: la scheda salvata; se fa parte di un progetto, la pagina entra nel suo materiale.
+    fn archive_store(&mut self, doc: ArchiveDoc, tab: Option<TabId>) {
         let (uid, title) = (doc.row.uid.clone(), doc.row.title.clone());
         let bytes = doc.row.bytes;
         let paths = self.paths.clone();
@@ -319,6 +320,9 @@ impl BrowserApp {
             },
             move |app, r| match r {
                 Ok(()) => {
+                    if let Some(tab) = tab {
+                        app.project_collect(tab, "archivio", &uid, &title);
+                    }
                     app.shell.info_bar(ui::shell::InfoBar::new(
                         "archive_saved",
                         &format!("Pagina salvata ({}): {title}", mb(bytes)),
@@ -492,7 +496,7 @@ impl BrowserApp {
             self.archive_save(t, marks);
             return;
         }
-        self.archive_store(ArchiveDoc {
+        let made = ArchiveDoc {
             row: ArchiveRow {
                 uid: common::new_uid(),
                 host: doc.host,
@@ -505,7 +509,8 @@ impl BrowserApp {
             text: doc.text,
             kinds: doc.kinds,
             marks: serde_json::to_string(&marks).unwrap_or_default(),
-        });
+        };
+        self.archive_store(made, None);
     }
 
     /// `arg`: lettura, inizio, fine, aggiungi o togli.
@@ -582,7 +587,7 @@ impl BrowserApp {
 
     // ---- pagina ------------------------------------------------------------------------------
 
-    pub(super) fn archive_reload(&mut self) {
+    pub(crate) fn archive_reload(&mut self) {
         let q = self.archive.query.clone();
         self.query(
             move |db| Ok((db.archive_find(&q, LISTED)?, db.archive_total()?)),

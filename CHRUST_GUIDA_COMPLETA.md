@@ -298,6 +298,16 @@ Per togliere un'app usa **Rimuovi** (gli accessi restano nella sua identita') o 
 - In `chrust://archive` puoi leggere una pagina salvata, aprirne la **copia completa** (isolata: niente script, niente rete, niente cookie), vedere **cosa è cambiato** tra due versioni della stessa pagina ed eliminarla.
 - Un collegamento dentro una copia non si apre da solo: prima compare l'avviso che porta su Internet.
 
+### Progetti
+
+In `chrust://projects` (o da Ctrl+K scrivendo il nome) raccogli tutto il materiale di un lavoro.
+
+- **Crea progetto** con le schede aperte: finiscono in un gruppo con lo stesso nome. Le schede che aggiungi a quel gruppo fanno parte del progetto.
+- **Chiudi** salva le schede e libera la memoria; **Apri** le rimette com'erano, anche dopo un riavvio, nello stesso workspace.
+- **Note** in Markdown, salvate mentre scrivi, con anteprima.
+- **Materiale:** i download e le pagine archiviate partiti dalle schede del progetto si aggiungono da soli; segnalibri e altro si cercano e si aggiungono.
+- **Esporta per Obsidian** crea una cartella Markdown. Un file che hai modificato a mano non viene mai sovrascritto: la versione nuova si scrive accanto, con "da Chrust" nel nome.
+
 ### Estensioni
 Menu → **Estensioni**, o l'icona del puzzle. Chrust usa estensioni Chromium **scompattate**: scarica il file .zip dal sito dell'autore, estrailo e scegli la cartella che contiene `manifest.json`.
 

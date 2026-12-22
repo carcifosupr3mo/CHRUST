@@ -358,6 +358,7 @@ impl Shell {
             bookmarks: &self.data.bookmarks,
             downloads: &self.data.downloads,
             feed: &self.palette.feed,
+            projects: &self.palette.projects,
         };
         palette::results(&sources, &self.palette.query)
             .into_iter()
@@ -1198,6 +1199,7 @@ impl Shell {
                 bookmarks: &self.data.bookmarks,
                 downloads: &self.data.downloads,
                 feed: &self.palette.feed,
+                projects: &self.palette.projects,
             },
             &self.palette.query,
         );

@@ -984,6 +984,7 @@ impl BrowserApp {
             "extensions" => self.extensions_command("ext_enabled", value),
             "web_apps" => self.apps_command("app_enabled", value),
             "archive" => self.archive_command("archive_enabled", value),
+            "projects" => self.projects_command("project_enabled", value),
             "reader_font" if ["sans", "serif", "mono"].contains(&value) => {
                 st.reader_font = value.into();
             }

@@ -116,6 +116,7 @@ impl BrowserApp {
             Tool::Extensions => self.extensions_sheet(),
             Tool::Apps => self.apps_sheet(),
             Tool::Archive => self.archive_sheet(),
+            Tool::Projects => self.projects_sheet(),
         }
     }
 
@@ -127,6 +128,7 @@ impl BrowserApp {
             Tool::Rules | Tool::Extensions | Tool::Apps => {}
             Tool::Sync => self.sync_opened(),
             Tool::Archive => self.archive_reload(),
+            Tool::Projects => self.project_reload(),
         }
         self.tool_changed(tool);
     }
@@ -141,6 +143,9 @@ impl BrowserApp {
             "ext" => self.extensions_command(name, arg),
             "app" => self.apps_command(name, arg),
             "archive" => self.archive_command(name, arg),
+            // a ogni tasto: senza ridisegnare la pagina, o il cursore salterebbe
+            "project" if name == "project_note_text" => self.note_typed(arg),
+            "project" => self.projects_command(name, arg),
             _ => return false,
         }
         true

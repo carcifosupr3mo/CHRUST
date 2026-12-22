@@ -9,6 +9,7 @@ mod features;
 mod fixtures;
 mod install;
 mod library;
+mod mdexport;
 mod reaper;
 mod resources;
 mod selftest;

@@ -19,6 +19,7 @@ pub enum Kind {
     Command,
     Setting,
     Workspace,
+    Project,
     Bookmark,
     History,
     Memory,
@@ -35,6 +36,7 @@ impl Kind {
             Kind::Command => "Azione",
             Kind::Setting => "Impostazione",
             Kind::Workspace => "Workspace",
+            Kind::Project => "Progetto",
             Kind::Bookmark => "Segnalibro",
             Kind::History => "Cronologia",
             Kind::Memory => "Memoria",
@@ -71,6 +73,7 @@ pub struct Sources<'a> {
     pub bookmarks: &'a [BookmarkItem],
     pub downloads: &'a [DownloadItem],
     pub feed: &'a Feed,
+    pub projects: &'a [(String, String, bool)],
 }
 
 #[derive(Debug, Default)]
@@ -82,6 +85,8 @@ pub struct Palette {
     /// Ultima ricerca chiesta all'app.
     pub(crate) asked: String,
     pub feed: Feed,
+    /// Progetti: (identificativo, nome, aperto).
+    pub projects: Vec<(String, String, bool)>,
 }
 
 impl Palette {
@@ -302,6 +307,26 @@ pub fn results(s: &Sources<'_>, query: &str) -> Vec<Item> {
         let hay = c.label.clone();
         add(1, &hay, c);
     }
+    for (id, name, open) in s.projects {
+        let item = |label: String, cmd: &str| Item {
+            kind: Kind::Project,
+            label,
+            hint: if *open { "aperto" } else { "chiuso" }.into(),
+            action: Action::cmd(cmd, id),
+        };
+        add(
+            0,
+            &format!("{name} progetto"),
+            item(format!("Apri il progetto {name}"), "project_open"),
+        );
+        if *open {
+            add(
+                1,
+                &format!("chiudi progetto {name}"),
+                item(format!("Chiudi il progetto {name}"), "project_close"),
+            );
+        }
+    }
     for w in &s.model.workspaces {
         if w.id != s.model.active_ws {
             add(
@@ -446,6 +471,7 @@ mod tests {
                 bookmarks: &[],
                 downloads: &[],
                 feed: &feed,
+                projects: &[],
             },
             q,
         )
@@ -560,6 +586,7 @@ mod tests {
             bookmarks: &bookmarks,
             downloads: &downloads,
             feed: &feed,
+            projects: &[("p".into(), "Rust in casa".into(), true)],
         };
         let r = results(&s, "rust");
         for k in [
@@ -569,6 +596,7 @@ mod tests {
             Kind::History,
             Kind::Memory,
             Kind::Archive,
+            Kind::Project,
             Kind::Search,
         ] {
             assert!(r.iter().any(|i| i.kind == k), "{k:?} manca");

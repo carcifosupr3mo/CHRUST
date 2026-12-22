@@ -24,6 +24,7 @@ mod extensions;
 mod gweb;
 mod identity;
 mod predictor;
+mod projects;
 mod recall;
 pub(crate) mod sync;
 mod timeline;
@@ -170,6 +171,7 @@ pub struct BrowserApp {
     prewarm: Option<TabId>,
     pub(crate) webapps: webapps::WebApps,
     pub(crate) archive: archive::Archive,
+    pub(crate) projects: projects::Projects,
     /// Identita' eliminate di cui restano da cancellare i dati (serve una pagina di appoggio).
     wipes: Vec<identity::Wipe>,
     wipe_after: Option<u32>,
@@ -425,6 +427,7 @@ impl BrowserApp {
             image_tab: 0,
             webapps: Default::default(),
             archive: Default::default(),
+            projects: Default::default(),
             wipes: Vec::new(),
             wipe_after: None,
             helpers: 0,
@@ -450,6 +453,7 @@ impl BrowserApp {
         app.load_extensions();
         app.load_habits();
         app.load_webapps();
+        app.load_projects();
         app.apply_resource_settings();
         crate::library::set_auto_lock_minutes(app.feat.settings.vault_lock_minutes);
         if app.test.is_none() && !secondary {
@@ -1159,6 +1163,11 @@ impl BrowserApp {
                         success,
                         path.as_ref().map(|p| p.display().to_string()).as_deref(),
                     );
+                    if success && let (Some(tab), Some(p)) = (self.download_owner(&url), &path) {
+                        let name = p.file_name().unwrap_or_default().to_string_lossy();
+                        let (file, name) = (p.display().to_string(), name.into_owned());
+                        self.project_collect(tab, "download", &file, &name);
+                    }
                     self.release_download_owner(&url);
                     self.refresh_download_rows();
                     if let Some(row) = self
@@ -1225,6 +1234,11 @@ impl BrowserApp {
     }
 
     /// Toglie un download in corso dal contatore della scheda che lo ha avviato.
+    /// Scheda che ha chiesto il download.
+    fn download_owner(&self, url: &str) -> Option<TabId> {
+        self.dl_owner.get(url)?.first().copied()
+    }
+
     fn release_download_owner(&mut self, url: &str) {
         let Some(list) = self.dl_owner.get_mut(url) else {
             return;
@@ -2655,6 +2669,11 @@ impl BrowserApp {
         {
             self.timeline_before_close(1);
         }
+        self.close_quietly(id);
+    }
+
+    /// Chiude la scheda senza contarla tra quelle chiuse per sbaglio.
+    fn close_quietly(&mut self, id: TabId) {
         self.model.close(id);
         self.engine.close_tab(id);
         self.res.pending_hibernate.remove(&id);
@@ -3013,6 +3032,7 @@ impl eframe::App for BrowserApp {
         self.app_window_tick();
         self.copy_bar_tick();
         self.archive_tick();
+        self.projects_tick();
         self.refresh_readers();
         let holes = overlay_rects(&ctx);
         if holes != self.overlay_holes {
@@ -3062,6 +3082,7 @@ impl eframe::App for BrowserApp {
         }
         if self.session_dirty && self.test.is_none() {
             self.save_session();
+            self.projects_sync();
             self.session_dirty = false;
         }
     }

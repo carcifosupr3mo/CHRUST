@@ -231,6 +231,8 @@ impl BrowserApp {
             return;
         }
         self.bg.quitting = true;
+        self.note_flush();
+        self.projects_sync();
         self.snapshot_visible();
         self.save_session();
         self.bg.quit_by = Some(std::time::Instant::now() + QUIT_LIMIT);

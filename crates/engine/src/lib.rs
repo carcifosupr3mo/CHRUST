@@ -7,6 +7,7 @@ pub mod capture;
 pub mod engine;
 pub mod extensions;
 pub mod keys;
+mod pulse;
 
 pub use extensions::ExtensionInfo;
 pub use keys::{KeyPress, Mods, Reserved};

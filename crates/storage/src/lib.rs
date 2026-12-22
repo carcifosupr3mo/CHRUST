@@ -6,6 +6,7 @@ mod archive;
 mod copy;
 mod db;
 mod memory;
+mod projects;
 mod timeline;
 
 pub use actor::Storage;
@@ -13,6 +14,7 @@ pub use archive::{ArchiveDoc, ArchiveRow};
 pub use copy::{copy_database, restore_database};
 pub use db::{BookmarkRow, Db, DownloadRow, HistoryRow, ImportedBookmark, ImportedVisit, now_ms};
 pub use memory::{Memory, MemoryHit, MemoryStats};
+pub use projects::{ProjectItem, ProjectNote, ProjectRow};
 pub use timeline::TimelineRow;
 
 #[derive(Debug, thiserror::Error)]

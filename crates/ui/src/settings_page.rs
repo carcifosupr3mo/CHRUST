@@ -75,6 +75,7 @@ pub const SWITCHES: &[(&str, &str)] = &[
     ("extensions", "Consenti le estensioni"),
     ("web_apps", "Siti come app"),
     ("archive", "Archivio delle pagine"),
+    ("projects", "Progetti"),
     ("predictor", "Prepara le schede probabili"),
 ];
 

@@ -1104,8 +1104,15 @@ impl Engine {
                 EngineEvent::DownloadFinished { url, path, success },
             );
         });
-        let view = builder.build_as_child(parent)?;
-        tracing::info!("tab {id:?}: WebView pronta");
+        let started = std::time::Instant::now();
+        let view = {
+            let _awake = crate::pulse::Pulse::start();
+            builder.build_as_child(parent)?
+        };
+        tracing::info!(
+            "tab {id:?}: WebView pronta in {} ms",
+            started.elapsed().as_millis()
+        );
         let blocked = Rc::new(std::cell::Cell::new(0u32));
         self.install_filter_hook(id, &view, blocked.clone(), opts.offline);
         self.install_accelerator_hook(id, &view);
@@ -2401,6 +2408,7 @@ impl Engine {
         Ok(self.tab(id)?.view.url()?)
     }
     pub fn cookies(&self, id: TabId) -> Result<Vec<(String, String)>, EngineError> {
+        let _awake = crate::pulse::Pulse::start();
         Ok(self
             .tab(id)?
             .view

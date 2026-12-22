@@ -77,6 +77,7 @@ pub fn tool_glyph(t: crate::model::Tool) -> Glyph {
         Tool::Extensions => Glyph::Puzzle,
         Tool::Apps => Glyph::Window,
         Tool::Archive => Glyph::Doc,
+        Tool::Projects => Glyph::Briefcase,
     }
 }
 
