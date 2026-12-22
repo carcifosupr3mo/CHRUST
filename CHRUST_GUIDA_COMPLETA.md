@@ -1,6 +1,6 @@
 # Chrust — la guida completa
 
-Versione **1.5.0** · aggiornata al 21 dicembre 2026
+Versione **1.6.0** · aggiornata al 22 dicembre 2026
 
 ## Indice
 1. [Che cos'è](#1-che-cosè)
@@ -522,14 +522,19 @@ Compila versioni buone e difettose e aggiorna davvero copie temporanee di Chrust
 
 ## 18. Cosa è verificato e cosa no
 
-### Verificato sulla 1.5.0
-- `cargo clippy` senza avvisi.
-- 181 test passati.
-- Selftest 181/181.
-- Popup da 420×300 aperto come finestra (prova a mano).
-- Release pubblicata su GitHub con i tre file.
+### Verificato sulla 1.6.0
+- `cargo clippy` senza avvisi, 323 test passati.
+- Selftest fase 7: 182 su 182.
+- Sedici gruppi di prove delle novità su 17 passano per intero (337 controlli). Nel gruppo `comando` 3 controlli su 10 richiedono tasti veri su una finestra visibile: erano passati quando la funzione è stata scritta, non sono stati ripetuti sulla versione finale.
+- Venti guasti provocati apposta (`scripts/prova_guasti.py`): avvio riuscito e spiegato 20 volte su 20.
+- Aggiornamento, versione difettosa e ritorno indietro (`scripts/prova_aggiornamento.py`): 7 scenari su 7.
+- Revisione di sicurezza delle funzioni nuove: rilievi corretti.
 
 ### Non verificato
+- La release firmata su GitHub, che richiede la chiave dell'autore.
+- La sincronizzazione con un account Google vero: è provata su un Drive finto.
+- Siti veri per registratore di azioni, scudo, centro multimediale e siti come app: le prove usano pagine locali.
+- Notifiche delle app, collegamenti nel menu Start vero, chiamate vere, apertura della cartella in Obsidian.
 - L'avviso "Connessione non sicura" non è mai stato visto a schermo nell'app reale, e "Apri comunque" non è provato fino in fondo.
 - Lettori dello schermo reali (NVDA, Assistente vocale).
 - Video protetti (Netflix, Spotify, Prime Video).
@@ -538,11 +543,11 @@ Compila versioni buone e difettose e aggiorna davvero copie temporanee di Chrust
 - RAM con 20 schede: da 1492 a 637 MB (−57%, v1.2.3).
 - CPU a riposo: circa 0,05%.
 - Avvio: la v1.4.0 ha tolto circa 420 ms; l'obiettivo di 1,5 s non risultava raggiunto nelle prime misure.
-- Eseguibile: 27,7 MB (v1.5.0).
+- Eseguibile: 32,9 MB (v1.6.0), 27,7 MB (v1.5.0).
 
 ## 19. Limiti noti
 
-- Niente estensioni del Chrome Web Store né Chrome Sync.
+- Estensioni solo da cartella: niente Chrome Web Store né Chrome Sync.
 - L'eseguibile non ha una firma Windows (SmartScreen può avvisare). Gli aggiornamenti hanno invece la firma dell'autore.
 - I popup veri non hanno barra di Chrust, blocco pubblicità né scorciatoie.
 - Una scheda spostata in una nuova finestra viene ricaricata.

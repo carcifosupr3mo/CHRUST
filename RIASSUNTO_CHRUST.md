@@ -1,15 +1,15 @@
 # Chrust — riassunto completo
 
-Aggiornato alla versione **1.5.0** (21 dicembre 2026).
+Aggiornato alla versione **1.6.0** (22 dicembre 2026).
 
 ## 1. Che cos'è
 
 Chrust è un browser per Windows scritto in Rust. Le pagine web sono mostrate con WebView2 e l'interfaccia è disegnata con egui.
 
 - **Codice:** https://github.com/carcifosupr3mo/CHRUST (ramo `main`)
-- **Ultima release:** v1.5.0, con `Chrust-Setup.exe`, `Chrust.exe` e `Chrust.exe.sha256`
-- **Copie locali:** `dist\Chrust.exe` e `backup\v1.5.0`
-- **Struttura:** `app`, `ui`, `engine`, `common`, `storage`, `vault`, `importer`, `google_hub`, `cloud_sync`, `adblock_ext`, `resource_mgr`
+- **Ultima release pubblicata:** v1.5.0. La 1.6.0 diventa un aggiornamento quando l'autore crea la chiave, firma e pubblica la bozza (sezione 7)
+- **Copia locale:** `dist\Chrust.exe` (1.6.0)
+- **Struttura:** `app`, `ui`, `engine`, `common`, `storage`, `vault`, `importer`, `google_hub`, `cloud_sync`, `adblock_ext`, `resource_mgr`, `rules`, `extensions`, `release_sign`
 
 ## 2. Cosa fa oggi
 
@@ -54,6 +54,35 @@ Chrust è un browser per Windows scritto in Rust. Le pagine web sono mostrate co
 - Importazione di preferiti, cronologia e password (CSV) da Chrome ed Edge.
 - Aggiornamento automatico da GitHub con verifica SHA-256.
 
+## 2 bis. Novità della 1.6.0
+
+Ogni novità si può spegnere e si apre anche da Ctrl+K scrivendone il nome.
+
+| Novità | In breve | Pagina |
+|---|---|---|
+| Aggiornamenti sicuri | firma dell'autore, copia prima di aggiornare, ritorno automatico se la versione nuova non parte | |
+| Ibernazione invisibile | la scheda riappare subito, con scorrimento e testo non sensibile | |
+| Identità per scheda | due account dello stesso sito affiancati, identità temporanee | |
+| Macchina del tempo | torna a com'erano schede, gruppi e finestre | `chrust://timeline` |
+| Memoria personale | ritrova una pagina da ciò di cui parlava | `chrust://memory` |
+| Centro di comando | Ctrl+K cerca tutto ed esegue frasi, con anteprima e annulla | |
+| Regole automatiche | "quando apro questo sito, usa questa identità" | `chrust://rules` |
+| Motore predittivo | prepara la scheda che stai per aprire | Monitor risorse |
+| Sincronizzazione | voce per voce, con versioni precedenti, su Google Drive | `chrust://sync` |
+| Estensioni | cartelle Chromium con manifest 3, permessi spiegati | `chrust://extensions` |
+| Siti come app | finestra e accessi propri, nel menu Start | `chrust://apps` |
+| Archivio e lettura | pagina intera salvata, leggibile senza Internet; F9 modalità lettura | `chrust://archive` |
+| Progetti | schede, note e materiale insieme, esportazione per Obsidian | `chrust://projects` |
+| Registratore di azioni | ripete una sequenza su un sito approvato, con conferme | `chrust://macros` |
+| Scudo anti-truffa | copre i siti che ne imitano altri prima della password | Impostazioni |
+| Siti usa e getta | quanto a lungo un sito può ricordarsi di te | `chrust://sites` |
+| Centro multimediale | pausa, volume e mini-player di tutte le schede | `chrust://media` |
+| Autodiagnosi | ripara i file rovinati e lo spiega; modalità sicura | `chrust://health` |
+
+Tolti su richiesta: assistente IA locale, sincronizzazione senza Google, ponte con il telefono.
+
+**Corretto un blocco presente nella 1.5.0:** Chrust poteva fermarsi per sempre creando una pagina, soprattutto a batteria o con il PC carico.
+
 ## 3. Storia delle versioni
 
 | Versione | Contenuto principale |
@@ -69,30 +98,34 @@ Chrust è un browser per Windows scritto in Rust. Le pagine web sono mostrate co
 | 1.4.0 | Avvio più veloce, finestra spostabile, gruppi colorati, workspace separati, vista divisa libera, menu immagini |
 | 1.4.1 | Schede salve negli aggiornamenti, più finestre, download visibili, pulsante "+", casetta |
 | 1.5.0 | Solo HTTPS, tracciamento, schede pronte al passaggio del mouse, colore, popup veri, scorciatoie personali |
+| 1.6.0 | Le novità della sezione 2 bis e la correzione del blocco nella creazione delle pagine |
 
-## 4. Verifiche sulla 1.5.0
+## 4. Verifiche sulla 1.6.0
 
 | Controllo | Esito |
 |---|---|
 | `cargo clippy -D warnings` | pulito |
-| `cargo test --workspace` | 181 test passati |
-| Selftest fase 7 | 181/181 |
-| Popup di 420×300 (prova a mano) | si apre come finestra |
-| Release su GitHub | pubblicata |
+| `cargo test --workspace` | 323 test passati |
+| Selftest fase 7 | 182 su 182 |
+| Gruppi di prove delle novità | 16 gruppi su 17 completi, 337 controlli; nel gruppo `comando` 3 controlli su 10 richiedono tasti veri e una finestra visibile e non sono stati ripetuti sulla versione finale |
+| Guasti provocati apposta (`scripts/prova_guasti.py`) | 20 su 20 |
+| Aggiornamento e ritorno indietro (`scripts/prova_aggiornamento.py`) | 7 scenari su 7 |
+| Revisione di sicurezza delle funzioni nuove | fatta, rilievi corretti |
 
 ### Non verificato
-- **Avviso "Connessione non sicura":** il selftest ne ha visto solo l'attivazione interna, poi quel passo è stato tolto perché bloccava il test. Non è mai stato visto a schermo nell'app reale e "Apri comunque" non è stato provato fino in fondo.
-- **Sostituzione reale dell'exe durante l'aggiornamento:** coperta solo da un test unitario.
-- **Lettori dello schermo reali** (NVDA, Assistente vocale) e **contenuti DRM** (Netflix, Spotify): non provati.
+- **Release firmata su GitHub:** serve la chiave dell'autore.
+- **Google Drive vero:** la sincronizzazione è provata su un Drive finto.
+- **Siti veri** per registratore, scudo, centro multimediale e siti come app: le prove usano pagine locali.
+- **Notifiche delle app, collegamenti nel menu Start vero, chiamate vere, apertura in Obsidian.**
+- **Avviso "Connessione non sicura"** a schermo, **lettori dello schermo reali** e **contenuti DRM**.
 
 ## 5. Limiti noti
 
-- Niente estensioni del Chrome Web Store né Chrome Sync ufficiale.
+- Estensioni solo da cartella: niente Chrome Web Store né Chrome Sync ufficiale.
 - L'exe non è firmato: SmartScreen può avvisare al primo avvio.
 - I popup veri non hanno barra di Chrust, blocco pubblicità né scorciatoie.
 - Una scheda spostata in una nuova finestra viene ricaricata.
 - Le schede delle finestre aggiuntive non vengono ripristinate al riavvio.
-- Cambiando workspace si perdono i cookie di sessione.
 - "Solo HTTPS" non conserva i dati di un modulo inviato a un sito http, e non tocca le porte non standard.
 - Il blocco pubblicità è escluso su alcune app Google sensibili.
 - Il menu del clic destro di Chrust esiste solo per le immagini.
@@ -103,16 +136,19 @@ L'elenco completo è in `KNOWN_LIMITATIONS.md`.
 
 - RAM con 20 schede: da 1492 a 637 MB (−57%, v1.2.3).
 - CPU a riposo: circa 0,05%.
-- Eseguibile: 27,7 MB (v1.5.0).
+- Eseguibile: 32,9 MB (v1.6.0), 27,7 MB (v1.5.0).
 
 ## 7. Come pubblicare una nuova versione
 
-1. Alza `version` in `crates/app/Cargo.toml`.
-2. Fai commit e push su `main`.
-3. La Action `Release` costruisce e pubblica.
-4. Le app installate propongono l'aggiornamento.
+1. Una volta sola: crea la chiave con `chrust-firma` e metti quella pubblica in `crates/app/assets/update_key.pub`.
+2. Alza `version` in `crates/app/Cargo.toml`, commit e push su `main`.
+3. La Action `Release` prepara una **bozza**: non arriva a nessuno.
+4. Compila lo stesso sorgente, firma il file sul tuo PC, caricalo nella bozza e pubblicala. I comandi sono nella guida, sezione 16.
+
+La chiave privata resta solo all'autore: né nel repository né su GitHub.
 
 ## 8. Prossimi passi consigliati
 
-1. Provare l'avviso HTTPS con un sito solo `http://` e premere "Apri comunque".
-2. Valutare la firma del codice per togliere l'avviso di SmartScreen.
+1. Creare la chiave di firma e pubblicare la 1.6.0.
+2. Provare la sincronizzazione con un account Google vero su due PC.
+3. Valutare la firma del codice per togliere l'avviso di SmartScreen.

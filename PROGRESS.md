@@ -99,7 +99,7 @@
 - [x] v1.5.0: scorciatoie della barra indirizzi solo a parole intere (youtube, github, calendar): "yt dlp" e' una ricerca normale
 - [x] v1.5.0: popup veri per accessi di lavoro/SSO; scorciatoie personali della barra indirizzi nelle impostazioni; selftest 181/181 (l'avviso Solo HTTPS non e' nel selftest e non e' stato verificato a schermo)
 
-## Funzioni 2026 (branch `funzioni-2026`, versione non alzata)
+## Funzioni 2026 (versione 1.6.0)
 - [x] 1. Aggiornamenti indistruttibili: firma Ed25519, sorvegliante, ripristino di programma e dati, copia prima delle migrazioni; strumento `chrust-firma`; revisione di sicurezza (3 rilievi alti, 2 medi: corretti); 7 scenari reali in installazione temporanea (`scripts/prova_aggiornamento.py`)
 - [x] 20 (prima parte). Modalita' sicura automatica, crash di un riquadro senza perdere la scheda, "Attendi/Termina" per le pagine bloccate; selftest gruppo `crash`
 - [x] 2. Ibernazione invisibile: immagine subito (21-41 ms), scorrimento, riquadri interni, campi non sensibili, indietro/avanti anche dopo il riavvio; schede riaperte con gruppo, posizione e cronologia; selftest gruppo `ibernazione` (23 controlli)
