@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+mod agent_link;
 mod app;
 mod cloud;
 mod dialogs;
@@ -16,6 +17,7 @@ mod reaper;
 mod resources;
 mod selftest;
 mod setup_ui;
+mod shared_session;
 mod single_instance;
 mod snapshot;
 mod startup;
@@ -77,13 +79,13 @@ pub struct Cli {
     pub group: Option<String>,
     /// Avvio senza userscript, CSS personali, regole ed estensioni.
     pub safe_mode: bool,
-    /// Finestra riaperta dalla macchina del tempo: uid del file con le sue schede.
-    pub restore_window: Option<String>,
+    /// Scheda che la finestra aggiuntiva mostra all'apertura (uid).
+    pub show_tab: Option<String>,
     /// Workspace della finestra aggiuntiva.
     pub workspace: Option<String>,
     /// Identita' con cui aprire `--url`.
     pub identity: Option<String>,
-    /// Finestra aggiuntiva (scheda trascinata fuori): stesso profilo, nessuna sessione propria.
+    /// Finestra aggiuntiva: stesso profilo e stesse schede della principale.
     pub new_window: bool,
     /// Finestra di un sito usato come app (`webapps`).
     pub app: Option<String>,
@@ -121,7 +123,11 @@ impl Cli {
                 "--identity" => cli.identity = it.next(),
                 "--app" => cli.app = it.next().filter(|v| webapps::valid_id(v)),
                 "--data-dir" => cli.data_dir = it.next().map(Into::into),
-                "--restore-window" => cli.restore_window = it.next(),
+                "--tab" => {
+                    cli.show_tab = it
+                        .next()
+                        .filter(|u| u.len() == 32 && u.bytes().all(|b| b.is_ascii_hexdigit()));
+                }
                 "--workspace" => cli.workspace = it.next(),
                 "--window-pos" => {
                     cli.window_pos = it.next().and_then(|v| {
@@ -201,6 +207,10 @@ fn extensions_flag() -> &'static str {
     }
 }
 
+pub fn is_selftest() -> bool {
+    SELFTEST.load(Ordering::Relaxed)
+}
+
 pub fn is_secondary_window() -> bool {
     SECONDARY.load(Ordering::Relaxed)
 }
@@ -235,24 +245,6 @@ fn data_paths(selftest: bool) -> anyhow::Result<AppPaths> {
     }
 }
 
-/// Riapre una finestra salvata dalla macchina del tempo (`windows\\apri-<uid>.json`).
-pub fn spawn_restored_window(
-    root: &std::path::Path,
-    engine_args: &str,
-    uid: &str,
-    workspace: &str,
-) -> std::io::Result<std::process::Child> {
-    let mut cmd = std::process::Command::new(std::env::current_exe()?);
-    cmd.env("CHRUST_DATA_DIR", root)
-        .env("CHRUST_ENGINE_ARGS", engine_args)
-        .env("CHRUST_ENGINE_EXTENSIONS", extensions_flag())
-        .args(["--new-window", "--restore-window", uid]);
-    if !workspace.is_empty() {
-        cmd.args(["--workspace", workspace]);
-    }
-    cmd.spawn()
-}
-
 /// Riavvia Chrust con `args` appena questo processo si chiude (il chiamante deve uscire).
 pub fn restart(root: &std::path::Path, args: &[&str]) -> std::io::Result<()> {
     let mut cmd = std::process::Command::new(std::env::current_exe()?);
@@ -266,13 +258,16 @@ pub fn restart(root: &std::path::Path, args: &[&str]) -> std::io::Result<()> {
         .map(|_| ())
 }
 
-/// Apre `url` in una nuova finestra Chrust (nuovo processo sullo stesso profilo `root`).
+/// Nuova finestra Chrust (nuovo processo sullo stesso profilo `root`) nel workspace indicato.
+/// Mostra la scheda `tab` (uid); se non la trova, o senza `tab`, apre `url`.
 pub fn spawn_window(
     root: &std::path::Path,
     engine_args: &str,
     url: &str,
     pos: Option<(f32, f32)>,
     identity: &str,
+    workspace: &str,
+    tab: Option<&str>,
 ) -> std::io::Result<std::process::Child> {
     let exe = std::env::current_exe()?;
     let mut cmd = std::process::Command::new(exe);
@@ -285,6 +280,12 @@ pub fn spawn_window(
     }
     if !identity.is_empty() {
         cmd.arg("--identity").arg(identity);
+    }
+    if !workspace.is_empty() {
+        cmd.arg("--workspace").arg(workspace);
+    }
+    if let Some(uid) = tab {
+        cmd.arg("--tab").arg(uid);
     }
     cmd.arg("--url").arg(url).spawn()
 }
@@ -322,6 +323,12 @@ fn enter_app(cli: &mut Cli, paths: &AppPaths) -> bool {
 fn main() -> anyhow::Result<()> {
     let started = Instant::now();
     let _ = PROCESS_START.set(started);
+    // avviato da Claude Code: solo il ponte, senza finestra, dati o log
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some((source, lock)) = agent_link::bridge_args(&args) {
+        agent_link::bridge(source, &lock);
+        return Ok(());
+    }
     let mut cli = Cli::parse(std::env::args());
     SELFTEST.store(cli.selftest, Ordering::Relaxed);
     SECONDARY.store(cli.new_window && !cli.selftest, Ordering::Relaxed);
@@ -501,7 +508,7 @@ fn main() -> anyhow::Result<()> {
         .filter(|_| cli.url.is_none())
         .map(|a| webapps::lock_name(&a.id));
     let identity = cli.identity.clone().filter(|_| cli.new_window);
-    let restore_window = cli.restore_window.clone().filter(|_| cli.new_window);
+    let show_tab = cli.show_tab.clone().filter(|_| cli.new_window);
     let workspace = cli.workspace.clone().filter(|_| cli.new_window);
     let selftest_mode = cli.selftest;
     let background = cli.background && !cli.selftest;
@@ -536,10 +543,8 @@ fn main() -> anyhow::Result<()> {
                 test,
                 initial,
                 workspace.as_deref(),
+                show_tab.as_deref(),
             );
-            if let Some(uid) = &restore_window {
-                app.restore_window(uid);
-            }
             if let Some(i) = &identity {
                 app.use_identity(i);
             }

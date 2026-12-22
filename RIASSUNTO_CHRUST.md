@@ -1,14 +1,14 @@
 # Chrust — riassunto completo
 
-Aggiornato alla versione **1.6.0** (22 dicembre 2026).
+Aggiornato alla versione **1.7.0** (22 dicembre 2026).
 
 ## 1. Che cos'è
 
 Chrust è un browser per Windows scritto in Rust. Le pagine web sono mostrate con WebView2 e l'interfaccia è disegnata con egui.
 
 - **Codice:** https://github.com/carcifosupr3mo/CHRUST (ramo `main`)
-- **Ultima release pubblicata:** v1.5.0. La 1.6.0 diventa un aggiornamento quando l'autore crea la chiave, firma e pubblica la bozza (sezione 7)
-- **Copia locale:** `dist\Chrust.exe` (1.6.0)
+- **Ultima release pubblicata:** v1.6.0, la prima firmata. La 1.7.0 diventa un aggiornamento quando l'autore firma e pubblica la bozza (sezione 7)
+- **Copia locale:** `dist\Chrust.exe` (1.7.0)
 - **Struttura:** `app`, `ui`, `engine`, `common`, `storage`, `vault`, `importer`, `google_hub`, `cloud_sync`, `adblock_ext`, `resource_mgr`, `rules`, `extensions`, `release_sign`
 
 ## 2. Cosa fa oggi
@@ -81,6 +81,16 @@ Ogni novità si può spegnere e si apre anche da Ctrl+K scrivendone il nome.
 
 Tolti su richiesta: assistente IA locale, sincronizzazione senza Google, ponte con il telefono.
 
+## 2 ter. Novità della 1.7.0
+
+| Novità | In breve |
+|---|---|
+| Finestre uguali | tutte le finestre mostrano le stesse schede, gruppi e workspace; chiuderne una non chiude le schede |
+| Gruppi salvati | un gruppo con nome resta nella barra anche chiuso; un clic lo riapre con i suoi siti |
+| Claude | al posto dell'assistente: legge e usa i siti che consenti, chiede conferma prima di inviare o cancellare. Dal PC e dall'app sul telefono. Serve Claude Code |
+
+**Corretta una perdita di dati presente fino alla 1.6.0:** con l'avvio su "Nuova scheda" o su un indirizzo, le schede del workspace in uso sparivano al riavvio, e le finestre aggiuntive mostravano i workspace vuoti.
+
 **Corretto un blocco presente nella 1.5.0:** Chrust poteva fermarsi per sempre creando una pagina, soprattutto a batteria o con il PC carico.
 
 ## 3. Storia delle versioni
@@ -99,20 +109,23 @@ Tolti su richiesta: assistente IA locale, sincronizzazione senza Google, ponte c
 | 1.4.1 | Schede salve negli aggiornamenti, più finestre, download visibili, pulsante "+", casetta |
 | 1.5.0 | Solo HTTPS, tracciamento, schede pronte al passaggio del mouse, colore, popup veri, scorciatoie personali |
 | 1.6.0 | Le novità della sezione 2 bis e la correzione del blocco nella creazione delle pagine |
+| 1.7.0 | Finestre uguali, gruppi salvati, Claude (sezione 2 ter) |
 
-## 4. Verifiche sulla 1.6.0
+## 4. Verifiche sulla 1.7.0
 
 | Controllo | Esito |
 |---|---|
 | `cargo clippy -D warnings` | pulito |
-| `cargo test --workspace` | 323 test passati |
+| `cargo test --workspace` | 347 test passati |
 | Selftest fase 7 | 182 su 182 |
-| Gruppi di prove delle novità | 16 gruppi su 17 completi, 337 controlli; nel gruppo `comando` 3 controlli su 10 richiedono tasti veri e una finestra visibile e non sono stati ripetuti sulla versione finale |
-| Guasti provocati apposta (`scripts/prova_guasti.py`) | 20 su 20 |
+| Gruppi di prove | 19 gruppi su 20 completi, 395 controlli; nel gruppo `comando` 3 controlli su 10 richiedono tasti veri e una finestra visibile e non sono stati ripetuti |
+| Più finestre con Chrust vero (`scripts/prova_finestre.py`) | 14 su 14 |
+| Guasti provocati apposta (`scripts/prova_guasti.py`) | non ripetuti (20 su 20 sulla 1.6.0) |
 | Aggiornamento e ritorno indietro (`scripts/prova_aggiornamento.py`) | 7 scenari su 7 |
-| Revisione di sicurezza delle funzioni nuove | fatta, rilievi corretti |
+| Revisioni di sicurezza e delle schede condivise | tre, 18 rilievi corretti |
 
 ### Non verificato
+- **Claude con un account vero e dal telefono:** le prove usano un finto Claude; serve l'accesso dell'autore.
 - **Release firmata su GitHub:** serve la chiave dell'autore.
 - **Google Drive vero:** la sincronizzazione è provata su un Drive finto.
 - **Siti veri** per registratore, scudo, centro multimediale e siti come app: le prove usano pagine locali.
@@ -124,8 +137,8 @@ Tolti su richiesta: assistente IA locale, sincronizzazione senza Google, ponte c
 - Estensioni solo da cartella: niente Chrome Web Store né Chrome Sync ufficiale.
 - L'exe non è firmato: SmartScreen può avvisare al primo avvio.
 - I popup veri non hanno barra di Chrust, blocco pubblicità né scorciatoie.
-- Una scheda spostata in una nuova finestra viene ricaricata.
-- Le schede delle finestre aggiuntive non vengono ripristinate al riavvio.
+- Una scheda mostrata in una nuova finestra viene ricaricata.
+- Claude legge il testo delle pagine, non immagini, PDF o riquadri di altri siti; ciò che legge va ad Anthropic.
 - "Solo HTTPS" non conserva i dati di un modulo inviato a un sito http, e non tocca le porte non standard.
 - Il blocco pubblicità è escluso su alcune app Google sensibili.
 - Il menu del clic destro di Chrust esiste solo per le immagini.
@@ -136,7 +149,7 @@ L'elenco completo è in `KNOWN_LIMITATIONS.md`.
 
 - RAM con 20 schede: da 1492 a 637 MB (−57%, v1.2.3).
 - CPU a riposo: circa 0,05%.
-- Eseguibile: 32,9 MB (v1.6.0), 27,7 MB (v1.5.0).
+- Eseguibile: 33,7 MB (v1.7.0), 32,9 MB (v1.6.0), 27,7 MB (v1.5.0).
 
 ## 7. Come pubblicare una nuova versione
 
@@ -149,6 +162,6 @@ La chiave privata resta solo all'autore: né nel repository né su GitHub.
 
 ## 8. Prossimi passi consigliati
 
-1. Creare la chiave di firma e pubblicare la 1.6.0.
+1. Firmare e pubblicare la 1.7.0; provare Claude con l'account vero, anche dal telefono.
 2. Provare la sincronizzazione con un account Google vero su due PC.
 3. Valutare la firma del codice per togliere l'avviso di SmartScreen.

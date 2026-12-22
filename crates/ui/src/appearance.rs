@@ -72,7 +72,7 @@ impl Appearance {
             ("tb_userscript", "Userscript", st.tb_userscript),
             ("tb_settings", "Impostazioni", st.tb_settings),
             ("tb_avatar", "Avatar profilo", st.tb_avatar),
-            ("tb_assistant", "Pulsante Assistente", st.tb_assistant),
+            ("tb_assistant", "Pulsante Claude", st.tb_assistant),
             (
                 "show_ws_strip",
                 "Striscia Workspace in alto",
@@ -97,8 +97,8 @@ impl Appearance {
             (
                 0,
                 "assistant_label",
-                "Etichetta del pulsante Assistente (vuoto = solo icona)",
-                "Assistente",
+                "Etichetta del pulsante Claude (vuoto = solo icona)",
+                "Claude",
             ),
             (
                 1,

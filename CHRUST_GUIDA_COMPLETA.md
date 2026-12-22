@@ -1,6 +1,6 @@
 # Chrust — la guida completa
 
-Versione **1.6.0** · aggiornata al 22 dicembre 2026
+Versione **1.7.0** · aggiornata al 22 dicembre 2026
 
 ## Indice
 1. [Che cos'è](#1-che-cosè)
@@ -74,7 +74,7 @@ In `%LOCALAPPDATA%\Chrust`: impostazioni (`settings.toml`), tema (`theme.toml`),
 ## 3. Come è fatta la finestra
 
 - **Striscia in alto:** workspace (e gruppi, quando la barra laterale è nascosta).
-- **Barra strumenti:** indietro, avanti, ricarica, casetta, panoramica schede, **+**, indirizzo, download, vista divisa, estensioni, impostazioni, profilo, assistente, menu.
+- **Barra strumenti:** indietro, avanti, ricarica, casetta, panoramica schede, **+**, indirizzo, download, vista divisa, estensioni, impostazioni, profilo, Claude, menu.
 - **Barra laterale:** schede divise per gruppi, con RAM usata e profilo in basso.
 - **Area centrale:** la pagina, o più pagine in vista divisa.
 - **Pannello destro:** Google, azioni rapide sulla pagina e appunti.
@@ -87,7 +87,7 @@ In `%LOCALAPPDATA%\Chrust`: impostazioni (`settings.toml`), tema (`theme.toml`),
 Puoi aprirle, chiuderle, riaprirle (fino a 25), duplicarle, fissarle, silenziarle, rinominarle, trascinarle e ibernarle a mano. Il clic destro apre il menu della scheda.
 
 ### Gruppi
-Gruppi colorati in stile Chrome, comprimibili. Si gestiscono dal clic destro.
+Gruppi colorati in stile Chrome, comprimibili. Si gestiscono dal clic destro. Dai un nome a un gruppo (anche alla sezione "Schede") e i suoi siti restano salvati: **Chiudi gruppo** lo lascia nella barra con il solo contorno, un clic lo riapre. **Elimina gruppo** lo toglie davvero.
 
 ### Workspace
 Sono ambienti separati, per esempio "Personale" e "Lavoro". Ognuno ha:
@@ -117,11 +117,13 @@ Con **Prova senza agire** vedi quali regole scatterebbero per un indirizzo e per
 ### Più finestre
 Con **Ctrl+N**, con "Nuova finestra" nel menu, cliccando di nuovo l'icona di Chrust o trascinando una scheda fuori dalla finestra.
 
+Tutte le finestre mostrano le stesse schede, gli stessi gruppi e gli stessi workspace: ciò che apri, chiudi o rinomini in una compare nelle altre. Chiudere una finestra non chiude le schede. Ogni finestra ha però la sua scheda in uso e la sua vista divisa.
+
 ### Vista divisa
 Più pagine insieme, affiancate o una sopra l'altra, con divisori trascinabili. **Ctrl+Maiusc+S**.
 
 ### Macchina del tempo
-Nel menu principale. Chrust ricorda com'erano finestre, workspace, schede e gruppi, e ti fa tornare a un momento passato: tutto, un workspace, una finestra o una sola scheda.
+Nel menu principale. Chrust ricorda com'erano finestre, workspace, schede e gruppi, e ti fa tornare a un momento passato: tutto, un workspace o una sola scheda.
 
 - Se chiudi molte schede di fila compare una barra con **Riaprile tutte**.
 - Ogni ripristino si può annullare.
@@ -321,6 +323,21 @@ Per rifare con un clic una sequenza noiosa su un sito. Pagina `chrust://macros`.
 - Password, codici, pagamenti e controlli anti-robot non si registrano mai: in quei punti tocca a te.
 - **Ferma** resta sempre visibile in alto. Le regole automatiche non possono avviare una procedura.
 
+### Claude
+Il pulsante **Claude** nella barra (o Ctrl+Maiusc+A) apre una chat accanto alla pagina. Claude legge i siti aperti, segue i link, compila i campi e riapre i tuoi gruppi.
+
+**La prima volta:** serve Claude Code sul PC. Se manca o non hai effettuato l'accesso, il pannello ti guida. Chrust non vede la tua password.
+
+**Che cosa può fare:**
+- un sito nuovo lo consenti tu, solo per ora o per sempre (ingranaggio, *Siti consentiti*);
+- ciò che invia, pubblica, accetta, compra o cancella si ferma finché non lo confermi;
+- password, codici, pagamenti e controlli anti-robot restano a te; schede temporanee e pagine di Chrust sono escluse;
+- **Ferma** è sempre in vista mentre lavora.
+
+**Dal telefono:** ingranaggio, *Collega il telefono*. Si apre un terminale: la prima volta chiede se fidarti della cartella di Chrust, scrivi `y`. Poi nell'app Claude apri *Code* e scegli la sessione *Chrust*. Le conferme arrivano sul telefono. Il PC deve restare acceso e sbloccato.
+
+Il testo delle pagine che Claude legge viene inviato ad Anthropic: per i siti interni di lavoro verifica prima che sia permesso.
+
 ### Scudo anti-truffa
 
 Appena apri una pagina, Chrust controlla se il suo indirizzo imita un sito che conosci: quelli del tuo archivio password e i marchi più copiati.
@@ -386,6 +403,7 @@ Menu → **Estensioni**, o l'icona del puzzle. Chrust usa estensioni Chromium **
 | Ctrl+Maiusc+O | segnalibri |
 | Ctrl+Maiusc+B | barra dei segnalibri |
 | Ctrl+Maiusc+L | password |
+| Ctrl+Maiusc+A | Claude |
 | Ctrl+B | pannello Google |
 | Ctrl+Maiusc+S | vista divisa |
 | Ctrl+Maiusc+V | cambia disposizione delle schede |
@@ -479,7 +497,7 @@ cargo build --release -p app
 cargo build --release --locked -p app
 ```
 ```powershell
-cargo run --release -p release_sign -- firma --chiave D:\chiavi\chrust.key --exe target\release\Chrust.exe --versione 1.6.0
+cargo run --release -p release_sign -- firma --chiave D:\chiavi\chrust.key --exe target\release\Chrust.exe --versione 1.7.0
 ```
 
 5. Nella bozza su GitHub sostituisci `Chrust.exe` e `Chrust-Setup.exe` con il tuo `Chrust.exe` (il secondo è lo stesso file con un altro nome), aggiungi `Chrust.exe.sig`, aggiorna `Chrust.exe.sha256` con l'impronta mostrata dallo strumento e premi **Publish release**.
@@ -500,6 +518,14 @@ python scripts/prova_aggiornamento.py
 ```
 Compila versioni buone e difettose e aggiorna davvero copie temporanee di Chrust, senza toccare la tua.
 
+### Provare senza finestre a schermo
+Le prove aprono finestre vere. Per non vederle mentre usi il PC:
+
+```powershell
+python scripts/desktop_nascosto.py python scripts/prova_finestre.py
+```
+`desktop_nascosto.py` esegue qualunque comando su un desktop di Windows separato e alla fine chiude tutto ciò che ha avviato. Solo i tre controlli della tastiera del gruppo `comando` hanno bisogno di una finestra visibile.
+
 ## 17. Storia del progetto
 
 | Tappa | Cosa è arrivato |
@@ -519,18 +545,23 @@ Compila versioni buone e difettose e aggiorna davvero copie temporanee di Chrust
 | 1.4.1 | schede salve negli aggiornamenti, download visibili |
 | 1.5.0 | Solo HTTPS, tracciamento, popup veri, scorciatoie personali, colore |
 | 1.6.0 | aggiornamenti firmati, identità, macchina del tempo, memoria, centro di comando, regole, estensioni, siti come app, archivio e lettura, progetti, registratore di azioni, scudo anti-truffa, siti usa e getta, centro multimediale, autodiagnosi |
+| 1.7.0 | schede, gruppi e workspace uguali in tutte le finestre; gruppi salvati; Claude al posto dell'assistente, dal PC e dal telefono |
 
 ## 18. Cosa è verificato e cosa no
 
-### Verificato sulla 1.6.0
-- `cargo clippy` senza avvisi, 323 test passati.
+### Verificato sulla 1.7.0
+- `cargo clippy` senza avvisi, 347 test passati.
 - Selftest fase 7: 182 su 182.
-- Sedici gruppi di prove delle novità su 17 passano per intero (337 controlli). Nel gruppo `comando` 3 controlli su 10 richiedono tasti veri su una finestra visibile: erano passati quando la funzione è stata scritta, non sono stati ripetuti sulla versione finale.
-- Venti guasti provocati apposta (`scripts/prova_guasti.py`): avvio riuscito e spiegato 20 volte su 20.
+- Venti gruppi di prove (395 controlli): 19 passano per intero, compresi i nuovi `finestre` e `claude`. Nel gruppo `comando` 3 controlli su 10 richiedono tasti veri su una finestra visibile e non sono stati ripetuti.
+- Più finestre con Chrust vero (`scripts/prova_finestre.py`): 14 controlli su 14. Ripete il guasto che svuotava un workspace.
 - Aggiornamento, versione difettosa e ritorno indietro (`scripts/prova_aggiornamento.py`): 7 scenari su 7.
-- Revisione di sicurezza delle funzioni nuove: rilievi corretti.
+- Claude Code vero (2.1.351) riceve dal pannello solo i 13 strumenti di Chrust, e nessuno dei suoi.
+- Tre revisioni indipendenti (due di sicurezza su Claude, una sulle schede condivise): 18 rilievi, tutti corretti.
 
 ### Non verificato
+- **Una conversazione vera con Claude e il comando dal telefono:** servono l'accesso dell'autore. Le prove usano un finto Claude che chiama gli strumenti veri. In particolare va controllato una volta, dal telefono, che la sessione non possa eseguire comandi né leggere file del PC.
+- Siti veri con Claude: le prove usano pagine locali.
+- Non ripetuti sulla 1.7.0: i venti guasti provocati apposta (`scripts/prova_guasti.py`) e la modalità sicura con le estensioni (`scripts/prova_estensioni.py`), passati sulla 1.6.0.
 - La release firmata su GitHub, che richiede la chiave dell'autore.
 - La sincronizzazione con un account Google vero: è provata su un Drive finto.
 - Siti veri per registratore di azioni, scudo, centro multimediale e siti come app: le prove usano pagine locali.
@@ -543,14 +574,14 @@ Compila versioni buone e difettose e aggiorna davvero copie temporanee di Chrust
 - RAM con 20 schede: da 1492 a 637 MB (−57%, v1.2.3).
 - CPU a riposo: circa 0,05%.
 - Avvio: la v1.4.0 ha tolto circa 420 ms; l'obiettivo di 1,5 s non risultava raggiunto nelle prime misure.
-- Eseguibile: 32,9 MB (v1.6.0), 27,7 MB (v1.5.0).
+- Eseguibile: 33,7 MB (v1.7.0), 32,9 MB (v1.6.0), 27,7 MB (v1.5.0).
 
 ## 19. Limiti noti
 
 - Estensioni solo da cartella: niente Chrome Web Store né Chrome Sync.
 - L'eseguibile non ha una firma Windows (SmartScreen può avvisare). Gli aggiornamenti hanno invece la firma dell'autore.
 - I popup veri non hanno barra di Chrust, blocco pubblicità né scorciatoie.
-- Una scheda spostata in una nuova finestra viene ricaricata.
+- Una scheda mostrata in una nuova finestra viene ricaricata.
 - Le finestre aggiuntive non si riaprono da sole all'avvio: si recuperano dalla Macchina del tempo. "Esci" chiude solo la finestra da cui lo scegli.
 - Cambiando workspace i cookie di sessione si conservano solo finché c'è RAM a sufficienza.
 - Le pagine a scorrimento infinito possono non tornare esattamente nello stesso punto dopo l'ibernazione.

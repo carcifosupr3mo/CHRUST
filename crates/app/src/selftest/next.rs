@@ -46,6 +46,12 @@ mod recall;
 #[path = "timeline.rs"]
 mod timeline;
 
+#[path = "windows.rs"]
+mod windows;
+
+#[path = "claude.rs"]
+mod claude;
+
 #[path = "hibernation.rs"]
 mod hibernation;
 
@@ -87,6 +93,8 @@ pub(super) fn drive_group(t: &mut SelfTest, app: &mut BrowserApp, group: &str) {
         "comando" => center::drive(t, app),
         "memoria" => recall::drive(t, app),
         "tempo" => timeline::drive(t, app),
+        "finestre" => windows::drive(t, app),
+        "claude" => claude::drive(t, app),
         "ibernazione" => hibernation::drive(t, app),
         _ => {
             t.check("gruppo_esistente", false, group);

@@ -15,6 +15,8 @@ pub(super) const WS_STRIP_H: f32 = 38.0;
 pub(super) const TOOLBAR_H: f32 = 44.0;
 pub(super) const SIDEBAR_W: f32 = 228.0;
 pub(super) const RIGHT_W: f32 = 272.0;
+/// Larghezza del pannello di Claude: una chat ha bisogno di piu' spazio.
+pub(super) const CLAUDE_W: f32 = 360.0;
 pub(super) const RIGHT_COLLAPSED_W: f32 = 36.0;
 const PANE_HEADER_H: f32 = 34.0;
 const PANE_PAD: f32 = 7.0;
@@ -35,6 +37,38 @@ pub(super) fn group_fg(rgb: [u8; 3], dark: bool) -> Color32 {
     let mix = |v: u8, to: f32, k: f32| (f32::from(v) + (to - f32::from(v)) * k).round() as u8;
     let (to, k) = if dark { (255.0, 0.45) } else { (0.0, 0.55) };
     Color32::from_rgb(mix(rgb[0], to, k), mix(rgb[1], to, k), mix(rgb[2], to, k))
+}
+
+fn saved_count(model: &Model, group: &str) -> usize {
+    model
+        .saved_groups
+        .get(&(model.active_ws.clone(), group.to_string()))
+        .map_or(0, Vec::len)
+}
+
+fn closed_group_tip(model: &Model, group: &str) -> String {
+    let n = saved_count(model, group);
+    let what = if n == 1 { "sito" } else { "siti" };
+    format!("Gruppo {group}: salvato, {n} {what}\nClic: riapri · Tasto destro: opzioni")
+}
+
+fn closed_group_menu(ui: &mut egui::Ui, group: &str, c: &Colors, out: &mut ShellOutput) {
+    ui.set_min_width(210.0);
+    if menu_row(ui, Some(Glyph::Folder), "Apri gruppo", "", false, c) {
+        out.actions.push(Action::OpenGroup(group.to_string()));
+        ui.close();
+    }
+    if menu_row(
+        ui,
+        Some(Glyph::Trash),
+        "Elimina gruppo salvato",
+        "",
+        true,
+        c,
+    ) {
+        out.actions.push(Action::ForgetGroup(group.to_string()));
+        ui.close();
+    }
 }
 
 fn group_chip_width(ui: &egui::Ui, group: &str, font: &FontId) -> f32 {
@@ -551,6 +585,7 @@ impl Shell {
                 .group_names()
                 .into_iter()
                 .filter(|g| !g.is_empty())
+                .chain(model.closed_groups())
                 .collect();
             let chips_total: f32 = groups
                 .iter()
@@ -562,7 +597,7 @@ impl Shell {
             let w = ((avail - (n - 1.0).max(0.0) * 2.0) / n).clamp(64.0, 215.0);
             let mut prev_group = String::new();
             for g in &groups {
-                // chip per i gruppi interamente compressi (nessuna scheda visibile)
+                // chip per i gruppi compressi o chiusi (nessuna scheda visibile)
                 if !model
                     .tabs
                     .iter()
@@ -663,7 +698,9 @@ impl Shell {
         let cy = bar.top() + 6.0 + (bar.height() - 6.0) / 2.0;
         let r = Rect::from_min_size(pos2(x + 2.0, cy - 11.0), Vec2::new(w, 22.0));
         let resp = ui.interact(r, ui.scope_id().with(("group_chip", group)), Sense::click());
-        let collapsed = self.collapsed_groups.contains(group);
+        let n = model.tabs.iter().filter(|t| t.group == group).count();
+        let closed = n == 0;
+        let collapsed = closed || self.collapsed_groups.contains(group);
         let base = model.group_color(group);
         let fg = group_fg(base, c.dark);
         let bg = Color32::from_rgb(base[0], base[1], base[2]).gamma_multiply(if c.dark {
@@ -671,7 +708,10 @@ impl Shell {
         } else {
             0.16
         });
-        ui.painter().rect_filled(r, CornerRadius::same(6), bg);
+        // chiuso (solo salvato): contorno senza riempimento
+        if !closed {
+            ui.painter().rect_filled(r, CornerRadius::same(6), bg);
+        }
         if resp.hovered() || collapsed {
             ui.painter().rect_stroke(
                 r,
@@ -683,11 +723,14 @@ impl Shell {
         let shown = super::popups::ellipsize(ui.painter(), &label, font, w - 14.0);
         ui.painter()
             .text(r.center(), Align2::CENTER_CENTER, shown, font.clone(), fg);
-        let n = model.tabs.iter().filter(|t| t.group == group).count();
-        let tip = format!(
-            "Gruppo {group} ({n} schede)\nClic: {} · Tasto destro: opzioni",
-            if collapsed { "espandi" } else { "comprimi" }
-        );
+        let tip = if closed {
+            closed_group_tip(model, group)
+        } else {
+            format!(
+                "Gruppo {group} ({n} schede)\nClic: {} · Tasto destro: opzioni",
+                if collapsed { "espandi" } else { "comprimi" }
+            )
+        };
         let resp = resp.on_hover_text(tip);
         resp.widget_info(|| {
             egui::WidgetInfo::selected(
@@ -697,6 +740,13 @@ impl Shell {
                 format!("Gruppo {group}"),
             )
         });
+        if closed {
+            if resp.clicked() {
+                out.actions.push(Action::OpenGroup(group.to_string()));
+            }
+            resp.context_menu(|ui| closed_group_menu(ui, group, c, out));
+            return r.right() + 4.0;
+        }
         if resp.clicked() {
             if collapsed {
                 self.collapsed_groups.remove(group);
@@ -1071,10 +1121,10 @@ impl Shell {
         // pillola pannello laterale destro (`pulsante-assistente.png`: Sparkle a sinistra + etichetta)
         if let Some(pill) = pill {
             let pill_resp = ui.interact(pill, ui.scope_id().with("panel_pill"), Sense::click());
-            crate::a11y::button(&pill_resp, "Assistente");
+            crate::a11y::button(&pill_resp, "Claude");
             {
                 let p = ui.painter();
-                let on = self.sidebar_open;
+                let on = self.claude_shown();
                 p.rect_filled(
                     pill,
                     CornerRadius::same(9),
@@ -1128,10 +1178,10 @@ impl Shell {
                 }
             }
             if pill_resp
-                .on_hover_text("Pannello laterale Google & Assistente (Ctrl+B)")
+                .on_hover_text("Claude legge e usa i siti aperti (Ctrl+Maiusc+A)")
                 .clicked()
             {
-                out.actions.push(Action::GoogleToggleSidebar);
+                out.actions.push(Action::cmd("claude_toggle", ""));
             }
         }
         // menu principale
@@ -1311,10 +1361,10 @@ impl Shell {
                 c.accent,
                 c.surface_hover,
                 None,
-                "Apri pannello Assistente & Google (Ctrl+B)",
+                "Claude (Ctrl+Maiusc+A)",
             )
         {
-            out.actions.push(Action::GoogleToggleSidebar);
+            out.actions.push(Action::cmd("claude_toggle", ""));
         }
         let starred = active.as_ref().is_some_and(|t| {
             self.data
@@ -1607,7 +1657,7 @@ impl Shell {
                 }
             }
             let mut v = st.tb_assistant;
-            if super::popups::menu_switch_row(ui, "Pulsante Assistente", &mut v, c) {
+            if super::popups::menu_switch_row(ui, "Pulsante Claude", &mut v, c) {
                 set("tb_assistant", st.tb_assistant, out);
             }
             let mut ram = model.ui_cfg.show_ram_badge;
@@ -1693,6 +1743,11 @@ impl Shell {
                         self.tab_row(ui, r, &t, false, model, c, out);
                         self.tab_rects.push((id, r));
                     }
+                    ui.add_space(6.0);
+                }
+                // gruppi salvati senza schede aperte: un clic le riapre
+                for group in model.closed_groups() {
+                    self.group_header(ui, &group, model, c, out);
                     ui.add_space(6.0);
                 }
                 let (r, resp) =
@@ -1884,7 +1939,9 @@ impl Shell {
         out: &mut ShellOutput,
     ) {
         let label = if group.is_empty() { "Schede" } else { group };
-        let collapsed = self.collapsed_groups.contains(group);
+        let open = model.tabs.iter().filter(|t| t.group == group).count();
+        let closed = open == 0;
+        let collapsed = closed || self.collapsed_groups.contains(group);
         let (r, resp) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::click());
         resp.widget_info(|| {
@@ -1922,8 +1979,39 @@ impl Shell {
             Align2::LEFT_CENTER,
             label.to_uppercase(),
             FontId::proportional(11.5),
-            label_col,
+            if closed {
+                label_col.gamma_multiply(0.75)
+            } else {
+                label_col
+            },
         );
+        if collapsed {
+            // quante schede ci sono dentro (`gruppo-compresso.png`)
+            let n = if closed {
+                saved_count(model, group)
+            } else {
+                open
+            };
+            let pill =
+                Rect::from_center_size(pos2(r.right() - 20.0, r.center().y), Vec2::new(24.0, 18.0));
+            ui.painter()
+                .rect_filled(pill, CornerRadius::same(9), c.surface_hover);
+            ui.painter().text(
+                pill.center(),
+                Align2::CENTER_CENTER,
+                n.to_string(),
+                FontId::proportional(11.0),
+                c.text_dim,
+            );
+        }
+        if closed {
+            let resp = resp.on_hover_text(closed_group_tip(model, group));
+            if resp.clicked() {
+                out.actions.push(Action::OpenGroup(group.to_string()));
+            }
+            resp.context_menu(|ui| closed_group_menu(ui, group, c, out));
+            return;
+        }
         if resp.clicked() {
             if collapsed {
                 self.collapsed_groups.remove(group);
@@ -2003,10 +2091,10 @@ impl Shell {
             && ui.input(|i| i.key_pressed(Key::Enter))
             && !self.group_edit.trim().is_empty()
         {
-            model.rename_group(group, &self.group_edit.clone());
-            if collapsed {
-                self.collapsed_groups.remove(group);
-            }
+            out.actions.push(Action::RenameGroup {
+                from: group.to_string(),
+                to: self.group_edit.trim().to_string(),
+            });
             ui.close();
         }
         if !group.is_empty() {
@@ -2041,18 +2129,25 @@ impl Shell {
             ui.add_space(2.0);
         }
         ui.separator();
-        if menu_row(ui, Some(Glyph::Folder), "Separa il gruppo", "", false, c) {
-            model.rename_group(group, "");
+        let named = !group.is_empty();
+        if named && menu_row(ui, Some(Glyph::Folder), "Separa il gruppo", "", false, c) {
+            out.actions.push(Action::RenameGroup {
+                from: group.to_string(),
+                to: String::new(),
+            });
             ui.close();
         }
-        if menu_row(
-            ui,
-            Some(Glyph::Trash),
-            "Chiudi tutte le schede del gruppo",
-            "",
-            true,
-            c,
-        ) {
+        let close = if named {
+            "Chiudi gruppo (resta salvato)"
+        } else {
+            "Chiudi tutte le schede"
+        };
+        let mut close_all = menu_row(ui, Some(Glyph::Close), close, "", false, c);
+        if named && menu_row(ui, Some(Glyph::Trash), "Elimina gruppo", "", true, c) {
+            out.actions.push(Action::ForgetGroup(group.to_string()));
+            close_all = true;
+        }
+        if close_all {
             for t in model.tabs.iter().filter(|t| t.group == group) {
                 out.actions.push(Action::CloseTab(t.id));
             }
@@ -2383,14 +2478,14 @@ impl Shell {
                         g.clone()
                     };
                     if menu_row(ui, Some(Glyph::Folder), &label, "", false, c) {
-                        model.set_group(id, &g);
+                        out.actions.push(Action::SetGroup(id, g));
                         ui.close();
                     }
                 }
                 ui.separator();
                 if menu_row(ui, Some(Glyph::Plus), "Nuovo gruppo", "", false, c) {
-                    let n = model.group_names().len();
-                    model.set_group(id, &format!("Gruppo {n}"));
+                    out.actions
+                        .push(Action::SetGroup(id, model.new_group_name()));
                     ui.close();
                 }
             });

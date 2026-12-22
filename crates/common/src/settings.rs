@@ -136,7 +136,7 @@ pub const WORKSPACE_KEYS: [&str; 15] = [
 
 /// Voci che riguardano questo PC e non si sincronizzano: percorsi, limiti di memoria, schermo,
 /// stato interno, memoria personale. Quelle dei workspace viaggiano con il loro workspace.
-pub const LOCAL_KEYS: [&str; 25] = [
+pub const LOCAL_KEYS: [&str; 28] = [
     "workspaces",
     "active_workspace",
     "identities",
@@ -162,6 +162,9 @@ pub const LOCAL_KEYS: [&str; 25] = [
     "memory_excluded",
     "timeline",
     "predictor",
+    "claude",
+    "claude_model",
+    "claude_sites",
 ];
 
 /// Il testo e' un file TOML leggibile.
@@ -360,7 +363,13 @@ pub struct Settings {
     pub shortcuts: Vec<ShortcutDef>,
     /// Scala di testo/UI in percento (85..=125, passo 5).
     pub ui_scale: u8,
-    /// Etichetta della pillola Assistente (vuota = solo icona).
+    /// Claude puo' usare le pagine, dal pannello o dal telefono.
+    pub claude: bool,
+    /// Modello del pannello (alias di Claude Code); vuoto = quello dell'account.
+    pub claude_model: String,
+    /// Siti che Claude puo' usare senza chiederlo ogni volta.
+    pub claude_sites: Vec<String>,
+    /// Etichetta della pillola di Claude (vuota = solo icona).
     pub assistant_label: String,
     /// Saluto sopra la ricerca nella Home (vuoto = nessuno).
     pub home_greeting: String,
@@ -486,7 +495,10 @@ impl Default for Settings {
             vault_lock_minutes: 15,
             shortcuts: vec![],
             ui_scale: 100,
-            assistant_label: "Assistente".into(),
+            claude: true,
+            claude_model: "sonnet".into(),
+            claude_sites: Vec::new(),
+            assistant_label: "Claude".into(),
             home_greeting: String::new(),
             url_placeholder: String::new(),
             home_search_placeholder: String::new(),
@@ -607,6 +619,10 @@ impl Settings {
                     if !s.restore_session && s.startup == "restore" {
                         s.startup = "newtab".into();
                     }
+                    // fino alla 1.6.0 il pulsante apriva il pannello Google & Assistente
+                    if s.assistant_label == "Assistente" {
+                        s.assistant_label = "Claude".into();
+                    }
                     s.tidy();
                     if s.workspaces.is_empty() {
                         s.workspaces.push(WorkspaceDef::personal());
@@ -650,9 +666,23 @@ impl Settings {
             return self.save(path);
         };
         for (k, v) in cur {
-            if old.get(&k) != Some(&v) {
-                merged.insert(k, v);
+            if old.get(&k) == Some(&v) {
+                continue;
             }
+            // elenchi con un id: si uniscono voce per voce. Una finestra che non conosce ancora
+            // un workspace creato altrove non deve cancellarlo
+            let lists = (old.get(&k), &v, merged.get(&k));
+            let v = match lists {
+                (
+                    Some(toml::Value::Array(o)),
+                    toml::Value::Array(c),
+                    Some(toml::Value::Array(d)),
+                ) if ["workspaces", "identities"].contains(&k.as_str()) => {
+                    toml::Value::Array(merge_by_id(o, c, d))
+                }
+                _ => v,
+            };
+            merged.insert(k, v);
         }
         match toml::Value::Table(merged).try_into::<Settings>() {
             Ok(s) => s.save(path),
@@ -673,9 +703,93 @@ impl Settings {
     }
 }
 
+/// Unisce a `disk` cio' che e' cambiato da `old` a `cur`, per id: voci nuove, tolte e campi
+/// modificati. Una voce tolta altrove resta tolta.
+fn merge_by_id(old: &[toml::Value], cur: &[toml::Value], disk: &[toml::Value]) -> Vec<toml::Value> {
+    fn id(v: &toml::Value) -> &str {
+        v.get("id").and_then(toml::Value::as_str).unwrap_or("")
+    }
+    fn find<'a>(l: &'a [toml::Value], k: &str) -> Option<&'a toml::Value> {
+        l.iter().find(|v| id(v) == k)
+    }
+    let mut out: Vec<toml::Value> = Vec::new();
+    for d in disk {
+        let mut d = d.clone();
+        match (find(old, id(&d)), find(cur, id(&d))) {
+            (Some(_), None) => continue,
+            (before, Some(toml::Value::Table(now))) => {
+                if let toml::Value::Table(t) = &mut d {
+                    for (k, v) in now {
+                        if before.is_some_and(|b| b.get(k) != Some(v)) {
+                            t.insert(k.clone(), v.clone());
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        out.push(d);
+    }
+    for c in cur {
+        if find(old, id(c)).is_none() && find(disk, id(c)).is_none() {
+            out.push(c.clone());
+        }
+    }
+    // riordinate in questa finestra: vale il suo ordine, le altre in coda
+    let order = |l: &[toml::Value], other: &[toml::Value]| -> Vec<String> {
+        l.iter()
+            .map(|v| id(v).to_string())
+            .filter(|k| find(other, k).is_some())
+            .collect()
+    };
+    if order(old, cur) != order(cur, old) {
+        out.sort_by_key(|v| {
+            cur.iter()
+                .position(|c| id(c) == id(v))
+                .unwrap_or(usize::MAX)
+        });
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_with_an_old_list_keeps_workspaces_created_elsewhere() {
+        let dir = std::env::temp_dir().join(format!("chrust-set-ws-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.toml");
+        let ws = |id: &str, name: &str| WorkspaceDef {
+            id: id.into(),
+            name: name.into(),
+            ..WorkspaceDef::personal()
+        };
+        let base = Settings {
+            workspaces: vec![ws("a", "A"), ws("b", "B")],
+            ..Default::default()
+        };
+        base.save(&path).unwrap();
+        // una finestra crea un workspace, l'altra (ferma alla lista vecchia) ne cambia un altro
+        let mut one = base.clone();
+        one.workspaces.push(ws("lavoro", "Lavoro"));
+        one.save_changes(&base, &path).unwrap();
+        let mut two = base.clone();
+        two.workspaces[0].name = "Casa".into();
+        two.workspaces.remove(1);
+        two.save_changes(&base, &path).unwrap();
+        let end = Settings::load(&path).0.workspaces;
+        let names: Vec<&str> = end.iter().map(|w| w.name.as_str()).collect();
+        assert_eq!(names, ["Casa", "Lavoro"]);
+        // riordino
+        let base = Settings::load(&path).0;
+        let mut three = base.clone();
+        three.workspaces.reverse();
+        three.save_changes(&base, &path).unwrap();
+        assert_eq!(Settings::load(&path).0.workspaces[0].id, "lavoro");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn roundtrip_and_defaults() {
@@ -783,10 +897,7 @@ mod tests {
         s2.save(&p).unwrap();
         assert_eq!(Settings::load(&p).0, s2);
         let d = Settings::default();
-        assert_eq!(
-            (d.ui_scale, d.assistant_label.as_str()),
-            (100, "Assistente")
-        );
+        assert_eq!((d.ui_scale, d.assistant_label.as_str()), (100, "Claude"));
         let _ = std::fs::remove_dir_all(dir);
     }
 

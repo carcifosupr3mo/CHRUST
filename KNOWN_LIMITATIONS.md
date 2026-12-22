@@ -78,8 +78,8 @@
 - Se Chrust e' installato in una cartella senza permessi di scrittura, l'aggiornamento fallisce con un messaggio (l'installazione standard e' in `%LOCALAPPDATA%\Programs\Chrust`, scrivibile).
 
 ## v1.4.0
-- Una scheda trascinata fuori apre una finestra aggiuntiva (processo separato sullo stesso profilo): la pagina viene ricaricata, non spostata col suo stato (moduli compilati, posizione nei video). Le schede delle finestre aggiuntive non vengono ripristinate al riavvio e "Esci" chiude solo la finestra da cui lo scegli.
-- Le impostazioni cambiate in una finestra arrivano nelle altre al loro prossimo avvio (nessuna finestra annulla pero' le modifiche dell'altra).
+- Una scheda trascinata fuori apre una finestra aggiuntiva (processo separato sullo stesso profilo): la pagina viene ricaricata, non spostata col suo stato (moduli compilati, posizione nei video). "Esci" chiude solo la finestra da cui lo scegli.
+- Le impostazioni cambiate in una finestra arrivano nelle altre al loro prossimo avvio (nessuna finestra annulla pero' le modifiche dell'altra). Schede, gruppi e workspace invece si aggiornano subito ovunque.
 - Vista divisa: tutti i riquadri seguono la stessa direzione (affiancati o uno sopra l'altro), niente griglie miste.
 - La barra del titolo nativa vale per la zona libera della barra in alto; non c'e' il menu "Snap Layouts" di Windows 11 al passaggio sul pulsante Ingrandisci.
 - I colori dalla foto si calcolano quando la Home carica la foto la prima volta; poi restano in cache.
@@ -109,7 +109,7 @@
 ## Macchina del tempo
 - Le istantanee contengono indirizzi e titoli in chiaro, come la cronologia nello stesso database.
 - Le pagine si ricaricano dal sito: se il contenuto e' cambiato, torna quello di oggi. Moduli compilati e accessi scaduti non tornano.
-- Le finestre aggiuntive si registrano solo mentre la finestra principale e' aperta (o al suo avvio successivo).
+- Le istantanee le registra la finestra principale o, se e' chiusa, un'altra finestra aperta.
 ## Memoria personale
 - L'archivio non e' cifrato: lo legge chi usa il tuo account Windows o un programma avviato da te.
 - Le esclusioni si basano su un elenco e sul contenuto della pagina: un sito privato che non sembra tale (un portale interno con dominio pubblico) va escluso a mano.
@@ -202,3 +202,18 @@
 - Con un'app (funzione 12) aperta prima di Chrust le riparazioni si rimandano: i file sono in uso.
 - Le estensioni, gli script e le pagine archiviate non vengono controllati uno per uno.
 - `backup\\riparazioni` non si svuota da sola: contiene i tuoi file originali.
+
+## Finestre condivise
+- La stessa scheda aperta in due finestre e' caricata due volte: una pagina gia' a schermo non salta altrove se navighi dall'altra finestra; il nuovo indirizzo vale quando la riapri.
+- Scheda in uso, vista divisa, pagine vuote e Impostazioni restano di ciascuna finestra.
+- Se la finestra principale si chiude e ne resta aperta un'altra, area di notifica, aggiornamenti e sincronizzazione si fermano fino al prossimo avvio di Chrust. Le schede no.
+- Una finestra della 1.6.0 rimasta aperta durante l'aggiornamento non vede le schede condivise: va chiusa e riaperta.
+
+## Claude
+- Serve Claude Code installato, con un account Claude: Chrust lo avvia e non vede le credenziali. L'uso conta nei limiti del piano.
+- Il testo delle pagine che Claude legge viene inviato ad Anthropic. Per questo ogni sito va consentito, anche quelli interni di lavoro: verifica che le regole della tua azienda lo permettano.
+- Claude legge il testo, non le immagini: grafici, mappe, video, documenti PDF e riquadri di altri siti (iframe) non li vede. Niente caricamento di file, trascinamento o menu al passaggio del mouse.
+- I pulsanti che inviano o cancellano si riconoscono dal tipo e dalla scritta (italiano e inglese). Un pulsante con sola icona e senza nome, o con una scritta insolita, chiede comunque conferma se il nome non dice che cosa fa.
+- Le istruzioni nascoste in una pagina possono confondere il modello: per questo permessi e conferme li chiede Chrust, non Claude. Leggi sempre che cosa stai confermando.
+- Dal telefono: il PC deve restare acceso e sbloccato, con Chrust e il terminale di Claude Code aperti. Le conferme si danno nell'app Claude.
+- Le regole della documentazione di Anthropic permettono di usare il proprio Claude Code con il proprio abbonamento; un prodotto offerto ad altri deve usare una chiave API. Prima di pubblicizzare la funzione ad altri utenti conviene chiederlo ad Anthropic.

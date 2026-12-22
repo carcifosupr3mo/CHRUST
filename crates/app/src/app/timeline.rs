@@ -1,17 +1,16 @@
 //! Macchina del tempo: istantanee di finestre, workspace, schede, gruppi e vista divisa.
 //!
 //! Si registra solo quando qualcosa cambia: appena lo stato resta fermo per qualche secondo e
-//! subito prima di chiudere schede non ancora registrate. Le finestre aggiuntive (altri
-//! processi) scrivono il loro stato in `windows\<uid>.json`. Le identita' temporanee non
-//! entrano mai: `tabs_json` le esclude.
+//! subito prima di chiudere schede non ancora registrate. Le schede sono le stesse in tutte le
+//! finestre (`shared`): le registra la principale o, se e' chiusa, una delle altre. Le
+//! istantanee fino alla 1.6.0 hanno anche le schede delle finestre aggiuntive (`windows`).
+//! Le identita' temporanee non entrano mai: `tabs_json` le esclude.
 
 use super::BrowserApp;
 use super::tools::when;
-use crate::single_instance::process_alive;
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use storage::TimelineRow;
 use ui::model::Tool;
@@ -38,12 +37,8 @@ pub(crate) struct TimelineState {
     open: Option<(i64, Value)>,
     /// Stato precedente all'ultimo ripristino.
     undo: Option<i64>,
-    /// Finestre aperte da un ripristino (per annullarlo).
-    opened: Vec<std::process::Child>,
     /// Chiusure recenti: quante e da quando.
     closed: Option<(usize, Instant)>,
-    /// Questa finestra aggiuntiva, nel file che descrive il suo stato.
-    pub(super) window_uid: String,
 }
 
 fn tabs_of(entry: &Value) -> &[Value] {
@@ -119,115 +114,10 @@ fn describe(tabs: usize, windows: usize) -> String {
 }
 
 impl BrowserApp {
-    fn windows_dir(&self) -> PathBuf {
-        self.paths.root().join("windows")
-    }
-
-    // ---- finestre aggiuntive ------------------------------------------------------------
-
-    /// Finestra aggiuntiva: scrive il proprio stato perche' la principale lo registri.
-    pub(super) fn publish_window(&self, closed: bool) {
-        let uid = &self.timeline.window_uid;
-        if uid.is_empty() || !self.feat.settings.timeline {
-            return;
-        }
-        let tabs = Self::tabs_json(&self.model.tabs, self.model.active);
-        let doc = json!({
-            "uid": uid, "pid": std::process::id(), "closed": closed,
-            "ws": self.model.active_ws, "tabs": tabs,
-        });
-        let _ = std::fs::create_dir_all(self.windows_dir());
-        let _ = common::fsutil::write_atomic(
-            &self.windows_dir().join(format!("{uid}.json")),
-            doc.to_string().as_bytes(),
-        );
-    }
-
-    /// Stato delle altre finestre: (aperte, chiuse da poco). I file delle chiuse vengono tolti.
-    fn read_windows(&self) -> (Vec<Value>, Vec<Value>) {
-        let (mut open, mut closed) = (Vec::new(), Vec::new());
-        let Ok(list) = std::fs::read_dir(self.windows_dir()) else {
-            return (open, closed);
-        };
-        for e in list.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
-            if !name.ends_with(".json") || name.starts_with("apri-") {
-                continue;
-            }
-            let Some(w) = std::fs::read(e.path())
-                .ok()
-                .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-            else {
-                continue;
-            };
-            let pid = w["pid"].as_u64().and_then(|p| u32::try_from(p).ok());
-            if w["closed"] == true || !pid.is_some_and(process_alive) {
-                let _ = std::fs::remove_file(e.path());
-                closed.push(w);
-            } else {
-                open.push(w);
-            }
-        }
-        open.sort_by(|a, b| a["uid"].as_str().cmp(&b["uid"].as_str()));
-        (open, closed)
-    }
-
-    /// Questa finestra nasce da un ripristino: `apri-<uid>.json` contiene le sue schede.
-    pub fn restore_window(&mut self, uid: &str) {
-        if uid.len() != 32 || !uid.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return;
-        }
-        let file = self.windows_dir().join(format!("apri-{uid}.json"));
-        let doc = std::fs::read(&file)
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
-        let _ = std::fs::remove_file(&file);
-        let Some(doc) = doc else { return };
-        let before: Vec<_> = self.model.tabs.iter().map(|t| t.id).collect();
-        let mut ws = serde_json::Map::new();
-        ws.insert(self.model.active_ws.clone(), doc["tabs"].clone());
-        self.apply_session(&json!({ "ws": ws }), true, false);
-        if self.model.tabs.len() > before.len() {
-            for id in before {
-                self.close_tab(id);
-            }
-            self.model.closed.clear();
-        }
-        // la finestra riprende il nome che aveva: quello provvisorio dell'avvio sparisce
-        let mine = format!("{}.json", self.timeline.window_uid);
-        let _ = std::fs::remove_file(self.windows_dir().join(mine));
-        self.timeline.window_uid = uid.to_string();
-        self.publish_window(false);
-    }
-
-    fn open_window(&mut self, w: &Value) -> bool {
-        let Some(uid) = w["uid"].as_str().filter(|u| u.len() == 32) else {
-            return false;
-        };
-        let file = self.windows_dir().join(format!("apri-{uid}.json"));
-        let _ = std::fs::create_dir_all(self.windows_dir());
-        if common::fsutil::write_atomic(&file, w.to_string().as_bytes()).is_err() {
-            return false;
-        }
-        let ws = w["ws"].as_str().unwrap_or("");
-        let args = self.engine.browser_args_in_use();
-        match crate::spawn_restored_window(self.paths.root(), &args, uid, ws) {
-            Ok(child) => {
-                self.timeline.opened.push(child);
-                true
-            }
-            Err(e) => {
-                tracing::warn!("finestra non riaperta: {e}");
-                false
-            }
-        }
-    }
-
     // ---- registrazione ------------------------------------------------------------------
 
-    fn timeline_doc(&self, windows: Vec<Value>) -> Value {
+    fn timeline_doc(&self) -> Value {
         let mut doc = self.session_doc();
-        doc["windows"] = Value::Array(windows);
         // nome e colore: un workspace eliminato si puo' ricreare
         doc["names"] = self
             .model
@@ -239,7 +129,9 @@ impl BrowserApp {
     }
 
     fn timeline_on(&self) -> bool {
-        self.feat.settings.timeline && !crate::is_secondary_window()
+        self.feat.settings.timeline
+            && crate::webapps::current().is_none()
+            && (!crate::is_secondary_window() || !crate::single_instance::main_running(&self.paths))
     }
 
     /// Registra `doc` se diverso dall'ultima istantanea. Restituisce true se l'ha fatto.
@@ -269,30 +161,10 @@ impl BrowserApp {
 
     /// Ogni pochi secondi (con le metriche): registra lo stato quando si e' fermato.
     pub(super) fn timeline_tick(&mut self) {
-        if !self.timeline_on() || self.test.is_some() && !self.timeline.window_uid.is_empty() {
+        if !self.timeline_on() {
             return;
         }
-        let (open, closed) = self.read_windows();
-        if !closed.is_empty() {
-            // finestra chiusa prima di essere registrata: entra in un'ultima istantanea
-            let lost: Vec<Value> = closed
-                .into_iter()
-                .filter(|w| {
-                    tabs_of(&w["tabs"]).iter().any(|t| {
-                        !is_blank(t)
-                            && t["uid"]
-                                .as_str()
-                                .is_some_and(|u| !self.timeline.last_uids.contains(u))
-                    })
-                })
-                .collect();
-            if !lost.is_empty() {
-                let all = open.iter().cloned().chain(lost).collect();
-                let doc = self.timeline_doc(all);
-                self.record(&doc, "auto");
-            }
-        }
-        let doc = self.timeline_doc(open);
+        let doc = self.timeline_doc();
         let print = fingerprint(&doc);
         if print == self.timeline.last {
             self.timeline.changing = None;
@@ -313,10 +185,11 @@ impl BrowserApp {
     /// Prima di chiudere schede: se quelle aperte non sono gia' al sicuro in un'istantanea,
     /// se ne registra una. Chiudendone venti di fila resta la prima, con tutte.
     pub(super) fn timeline_before_close(&mut self, closing: usize) {
-        if closing == 0 || !self.timeline_on() {
+        // anche da una finestra aggiuntiva: chi chiude mette al sicuro cio' che c'era
+        if closing == 0 || !self.feat.settings.timeline || crate::webapps::current().is_some() {
             return;
         }
-        let doc = self.timeline_doc(self.read_windows().0);
+        let doc = self.timeline_doc();
         if !uids(&doc).is_subset(&self.timeline.last_uids) {
             self.record(&doc, "auto");
         }
@@ -364,7 +237,7 @@ impl BrowserApp {
 
     /// Lo stato attuale va in un'istantanea "restore": e' cio' che riporta "Annulla".
     fn save_undo(&mut self) {
-        let doc = self.timeline_doc(self.read_windows().0);
+        let doc = self.timeline_doc();
         self.timeline.undo = None;
         self.record(&doc, "restore");
     }
@@ -434,6 +307,13 @@ impl BrowserApp {
     }
 
     fn restore_all(&mut self, doc: &Value) {
+        // istantanee vecchie: le schede delle altre finestre entrano nei loro workspace
+        let mut whole = doc.clone();
+        for w in doc["windows"].as_array().into_iter().flatten() {
+            self.ensure_workspace(doc, w["ws"].as_str().unwrap_or(""));
+            self.merge_window(&mut whole, w);
+        }
+        let doc = &whole;
         let list: Vec<String> = doc["ws"]
             .as_object()
             .map(|m| m.keys().cloned().collect())
@@ -454,17 +334,6 @@ impl BrowserApp {
         }
         if let Some(active) = doc["active_ws"].as_str() {
             self.switch_workspace(active);
-        }
-        let open: HashSet<String> = self
-            .read_windows()
-            .0
-            .iter()
-            .filter_map(|w| w["uid"].as_str().map(str::to_string))
-            .collect();
-        for w in doc["windows"].as_array().cloned().unwrap_or_default() {
-            if !w["uid"].as_str().is_some_and(|u| open.contains(u)) {
-                self.open_window(&w);
-            }
         }
     }
 
@@ -516,7 +385,7 @@ impl BrowserApp {
             }
             // l'istantanea automatica piu' recente con piu' schede di adesso
             "time_last_saved" => {
-                let now = count(&self.timeline_doc(self.read_windows().0));
+                let now = count(&self.timeline_doc());
                 self.query(
                     |db| db.timeline(),
                     move |app, rows| {
@@ -552,8 +421,8 @@ impl BrowserApp {
                     .as_array()
                     .and_then(|l| l.iter().find(|w| w["uid"] == a.as_str()))
                     .cloned();
-                if w.is_some_and(|w| app.open_window(&w)) {
-                    app.shell.notice = Some("Finestra riaperta".into());
+                for t in w.iter().flat_map(|w| tabs_of(&w["tabs"])) {
+                    app.open_saved_tab(t);
                 }
             }),
             "time_undo" => {
@@ -561,10 +430,6 @@ impl BrowserApp {
                     self.shell.notice = Some("Non c'e' nulla da annullare".into());
                     return;
                 };
-                for mut c in std::mem::take(&mut self.timeline.opened) {
-                    let _ = c.kill();
-                    let _ = c.wait();
-                }
                 self.with_snapshot(id, |app, doc| {
                     app.restore_all(&doc);
                     app.shell.close_info_bar("time_undo");
@@ -634,19 +499,6 @@ impl BrowserApp {
     }
 
     // ---- selftest -----------------------------------------------------------------------
-
-    pub(crate) fn timeline_windows_open(&mut self) -> usize {
-        self.read_windows().0.len()
-    }
-
-    pub(crate) fn timeline_window_urls(&self) -> Vec<String> {
-        self.read_windows()
-            .0
-            .iter()
-            .flat_map(|w| tabs_of(&w["tabs"]))
-            .filter_map(|t| t["url"].as_str().map(str::to_string))
-            .collect()
-    }
 
     pub(crate) fn timeline_last_id(&self) -> Option<i64> {
         self.timeline.last_id
@@ -784,7 +636,7 @@ impl BrowserApp {
                 Row::new("Altra finestra", titles.join(" · "))
                     .badge(Tone::Dim, &list.len().to_string())
                     .button(Button::cmd(
-                        "Riapri finestra",
+                        "Riapri le sue schede",
                         "time_window",
                         format!("{id}\t{uid}"),
                     )),

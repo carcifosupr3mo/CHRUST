@@ -32,6 +32,7 @@ pub const SHORTCUTS: &[(&str, &str, &str)] = &[
         "Ctrl+Maiusc+E",
     ),
     ("passwords", "Password", "Ctrl+Maiusc+L"),
+    ("claude", "Claude", "Ctrl+Maiusc+A"),
     ("google_panel", "Pannello Google", "Ctrl+B"),
     ("split", "Vista divisa", "Ctrl+Maiusc+S"),
     (
@@ -159,6 +160,7 @@ pub fn outcome(id: &str) -> Option<KeyOutcome> {
         "bookmark_add" => Do(Action::BookmarkToggle),
         "bookmarks_bar" => Do(Action::ToggleBookmarksBar),
         "passwords" => Do(Action::OpenPage(NativePage::Passwords)),
+        "claude" => Do(Action::cmd("claude_toggle", "")),
         "google_panel" => Do(Action::GoogleToggleSidebar),
         "split" => Do(Action::ToggleSplit),
         "tab_layout" => Do(Action::ToggleLayout),

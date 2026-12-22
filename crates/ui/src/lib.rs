@@ -5,6 +5,7 @@
 pub mod a11y;
 pub mod actions;
 pub mod appearance;
+pub mod claude;
 pub mod command;
 pub mod glyphs;
 pub mod google;

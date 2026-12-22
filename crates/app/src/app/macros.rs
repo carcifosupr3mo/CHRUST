@@ -20,7 +20,7 @@ use ui::shell::RunBar;
 pub(super) const TAG_STEP: u64 = 9_140;
 /// Funzione del mondo isolato che manda i passaggi.
 const BINDING: &str = "__chrustStep";
-const COMMON_JS: &str = include_str!("macros.js");
+pub(super) const COMMON_JS: &str = include_str!("macros.js");
 const RECORD_JS: &str = include_str!("macros_rec.js");
 const RUN_JS: &str = include_str!("macros_run.js");
 
@@ -238,6 +238,13 @@ fn reason(why: &str, now: &str) -> String {
         "segreto" => "e' un campo per password o codici: questi li scrivi solo tu".into(),
         "pagamento" => "e' una pagina di pagamento".into(),
         _ => "la pagina non risponde".into(),
+    }
+}
+
+impl Macros {
+    /// Sta registrando o ripetendo.
+    pub(super) fn working(&self) -> bool {
+        self.run.is_some() || self.rec.is_some()
     }
 }
 
@@ -756,6 +763,7 @@ impl BrowserApp {
                 stop: "Ferma e salva".into(),
                 buttons: vec![("Butta via".into(), Action::cmd("macro_discard", ""))],
                 warn: false,
+                ..Default::default()
             };
             if !r.outside.is_empty() {
                 bar.text = format!("{} non e' approvato: qui non registro", r.outside);
@@ -786,6 +794,7 @@ impl BrowserApp {
             stop: "Ferma".into(),
             buttons: Vec::new(),
             warn: false,
+            ..Default::default()
         };
         let site = self.page_host(r.tab);
         match &r.phase {

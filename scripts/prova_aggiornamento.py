@@ -36,7 +36,8 @@ SESSION = {
     "version": 3,
     "active_ws": "personale",
     "ws": {"personale": {"active": 0, "tabs": [
-        {"url": "chrust://newtab", "title": "Prima"},
+        # con un gruppo: una pagina vuota senza gruppo resta della finestra e non si salva
+        {"url": "chrust://newtab", "title": "Prima", "group": "Lavoro"},
         {"url": "https://example.org/", "title": "Seconda", "group": "Lavoro"},
     ]}},
 }

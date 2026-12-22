@@ -2157,7 +2157,7 @@ fn drive_phase7(t: &mut SelfTest, app: &mut BrowserApp) {
             }
             if t.settled(10) {
                 let st = &app.feat.settings;
-                let ok = st.assistant_label == "Assistente"
+                let ok = st.assistant_label == "Claude"
                     && st.home_greeting.is_empty()
                     && st.url_placeholder.is_empty()
                     && st.tb_star
@@ -2651,11 +2651,13 @@ fn drive_phase7(t: &mut SelfTest, app: &mut BrowserApp) {
         162 => {
             let child = app.detached.last().map(std::process::Child::id);
             let win = child.and_then(crate::winstyle::visible_window_of);
-            let gone = t.detached_tab.is_some_and(|id| app.model.tab(id).is_none())
-                && app.model.tabs.len() + 1 == t.detach_from;
+            // la scheda e' di tutte le finestre: qui resta in elenco, ferma e non in uso
+            let gone = t.detached_tab.is_some_and(|id| {
+                app.model.active != id && app.model.tab(id).is_some() && !app.engine.has_tab(id)
+            }) && app.model.tabs.len() == t.detach_from;
             // la pagina ha qualche secondo per comparire nella nuova finestra
             let ready = win.is_some() && t.step_started.elapsed() > Duration::from_secs(5);
-            let detail = format!("pid={child:?} finestra={win:?} scheda tolta={gone}");
+            let detail = format!("pid={child:?} finestra={win:?} scheda ferma qui={gone}");
             if ready {
                 if let Some(h) = win {
                     let path = t.shots.join("detached_window.png");
@@ -2777,7 +2779,21 @@ fn drive_phase7(t: &mut SelfTest, app: &mut BrowserApp) {
             }
         }
         168 => {
-            // aggiornamento: le schede, i gruppi (anche compressi) e la vista divisa tornano uguali
+            // aggiornamento: le schede, i gruppi (anche compressi) e la vista divisa tornano uguali.
+            // Pagine vuote e Impostazioni restano della finestra: non fanno parte della sessione
+            let local: Vec<_> = app
+                .model
+                .tabs
+                .iter()
+                .filter(|t| {
+                    t.group.is_empty()
+                        && [ui::model::NEWTAB_URL, "chrust://settings"].contains(&t.url.as_str())
+                })
+                .map(|t| t.id)
+                .collect();
+            for id in local {
+                app.apply(Action::CloseTab(id));
+            }
             let ids: Vec<_> = app.model.tabs.iter().map(|t| t.id).collect();
             if ids.len() >= 3 {
                 app.model.set_group(ids[0], "Lavoro");
@@ -2805,6 +2821,11 @@ fn drive_phase7(t: &mut SelfTest, app: &mut BrowserApp) {
             app.model.group_colors.clear();
             app.shell.collapsed_groups.clear();
             app.feat.settings.startup = "newtab".into();
+            // come all'avvio: schede rilette dal disco, pagina di avvio, poi l'aggiornamento
+            app.debug_restart();
+            app.model.close(blank);
+            app.model.split = None;
+            app.model.open(ui::model::NEWTAB_URL, false);
             app.after_update();
             let after = session_fingerprint(app);
             t.check(

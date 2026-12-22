@@ -34,6 +34,37 @@ pub fn install_fonts(ctx: &egui::Context) {
     ctx.set_fonts(defs);
 }
 
+/// Aspetta, senza consumare CPU, che in `dir` nasca, sparisca o venga rinominato un file e ogni
+/// volta chiama `on_change`. Finisce solo con un errore.
+pub fn watch_renames(dir: &std::path::Path, mut on_change: impl FnMut()) -> windows::core::Error {
+    use windows::Win32::Foundation::WAIT_OBJECT_0;
+    use windows::Win32::Storage::FileSystem::{
+        FILE_NOTIFY_CHANGE_FILE_NAME, FindCloseChangeNotification, FindFirstChangeNotificationW,
+        FindNextChangeNotification,
+    };
+    use windows::Win32::System::Threading::{INFINITE, WaitForSingleObject};
+    let path = windows::core::HSTRING::from(dir.as_os_str());
+    // SAFETY: `path` vive per tutta la chiamata; l'handle e' usato e chiuso solo qui.
+    unsafe {
+        let h = match FindFirstChangeNotificationW(&path, false, FILE_NOTIFY_CHANGE_FILE_NAME) {
+            Ok(h) => h,
+            Err(e) => return e,
+        };
+        let e = loop {
+            // la prima volta: cio' che e' cambiato prima di mettersi in ascolto
+            on_change();
+            if WaitForSingleObject(h, INFINITE) != WAIT_OBJECT_0 {
+                break windows::core::Error::from_thread();
+            }
+            if let Err(e) = FindNextChangeNotification(h) {
+                break e;
+            }
+        };
+        let _ = FindCloseChangeNotification(h);
+        e
+    }
+}
+
 /// `HKCU\Software\Microsoft\Windows\DWM\AccentColor` (formato 0xAABBGGRR).
 pub fn system_accent() -> Option<[u8; 3]> {
     let mut value = 0u32;

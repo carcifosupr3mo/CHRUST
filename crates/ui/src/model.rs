@@ -1,7 +1,7 @@
 //! Browser model: tabs, layout, split view. Pure logic, no windowing.
 
 use common::settings::{IdentityDef, WorkspaceDef};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 pub type TabId = u64;
 pub const NEWTAB_URL: &str = "chrust://newtab";
@@ -604,6 +604,16 @@ pub struct ParkedWs {
     pub active: TabId,
 }
 
+/// Scheda di un gruppo salvato.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SavedTab {
+    pub url: String,
+    pub title: String,
+    pub custom_title: String,
+    pub identity: String,
+    pub pinned: bool,
+}
+
 #[derive(Debug, Default)]
 pub struct Model {
     pub workspaces: Vec<WorkspaceDef>,
@@ -630,6 +640,8 @@ pub struct Model {
     pub ui_cfg: UiConfig,
     /// Colore scelto per un gruppo (indice in `GROUP_COLORS`); senza scelta deriva dal nome.
     pub group_colors: HashMap<String, u8>,
+    /// Gruppi con nome e i loro siti, per (workspace, nome): restano anche a schede chiuse.
+    pub saved_groups: BTreeMap<(String, String), Vec<SavedTab>>,
     next_id: TabId,
 }
 
@@ -659,6 +671,83 @@ impl Model {
         self.identities
             .iter()
             .find(|i| !id.is_empty() && i.id == id)
+    }
+
+    /// Schede di un workspace, in uso o no.
+    pub fn tabs_in(&self, ws: &str) -> &[TabModel] {
+        if ws == self.active_ws {
+            &self.tabs
+        } else {
+            self.parked.get(ws).map_or(&[], |p| &p.tabs)
+        }
+    }
+
+    /// Come `tabs_in`, da modificare; un workspace ancora senza schede ne riceve l'elenco.
+    pub fn tabs_in_mut(&mut self, ws: &str) -> &mut Vec<TabModel> {
+        if ws == self.active_ws {
+            &mut self.tabs
+        } else {
+            &mut self.parked.entry(ws.to_string()).or_default().tabs
+        }
+    }
+
+    /// Workspace e id della scheda con questo uid.
+    pub fn find_uid(&self, uid: &str) -> Option<(String, TabId)> {
+        if let Some(t) = self.tabs.iter().find(|t| t.uid == uid) {
+            return Some((self.active_ws.clone(), t.id));
+        }
+        self.parked
+            .iter()
+            .find_map(|(w, p)| Some((w.clone(), p.tabs.iter().find(|t| t.uid == uid)?.id)))
+    }
+
+    /// Scheda aperta in un'altra finestra: entra ferma (0 MB) dopo quella con uid `after`,
+    /// senza cambiare la scheda in uso.
+    pub fn insert_shared(&mut self, ws: &str, url: &str, after: Option<&str>) -> &mut TabModel {
+        let id = self.next_id;
+        self.next_id += 1;
+        let mut t = TabModel::new(id, url);
+        if !t.is_native() {
+            t.state = TabState::Hibernated;
+        }
+        let list = self.tabs_in_mut(ws);
+        let at = match after {
+            None => 0,
+            Some(u) => list
+                .iter()
+                .position(|t| t.uid == u)
+                .map_or(list.len(), |i| i + 1),
+        };
+        list.insert(at, t);
+        if ws != self.active_ws
+            && let Some(p) = self.parked.get_mut(ws)
+            && p.tabs.len() == 1
+        {
+            p.active = id;
+        }
+        &mut self.tabs_in_mut(ws)[at]
+    }
+
+    /// Nome per un gruppo nuovo, diverso da quelli aperti e da quelli salvati.
+    pub fn new_group_name(&self) -> String {
+        let taken = |n: &str| {
+            self.tabs.iter().any(|t| t.group == n) || self.saved_groups.keys().any(|(_, g)| g == n)
+        };
+        (1..)
+            .map(|i| format!("Gruppo {i}"))
+            .find(|n| !taken(n))
+            .unwrap_or_default()
+    }
+
+    /// Gruppi salvati del workspace in uso che ora non hanno schede aperte.
+    pub fn closed_groups(&self) -> Vec<String> {
+        self.saved_groups
+            .iter()
+            .filter(|((w, g), tabs)| {
+                *w == self.active_ws && !tabs.is_empty() && !self.tabs.iter().any(|t| t.group == *g)
+            })
+            .map(|((_, g), _)| g.clone())
+            .collect()
     }
 
     /// Tutte le schede, anche quelle dei workspace non attivi.
@@ -871,6 +960,12 @@ impl Model {
     }
 
     pub fn reopen_closed(&mut self) -> Option<TabId> {
+        // riaperta intanto da un'altra finestra o da un'istantanea: non ce ne sono due uguali
+        while let Some(c) = self.closed.back()
+            && self.find_uid(&c.tab.uid).is_some()
+        {
+            self.closed.pop_back();
+        }
         let c = self.closed.pop_back()?;
         let id = self.open(&c.tab.url, false);
         if let Some(t) = self.tab_mut(id) {
@@ -1144,6 +1239,17 @@ impl Model {
         let to = to.trim();
         for t in self.tabs.iter_mut().filter(|t| t.group == from) {
             t.group = to.to_string();
+        }
+        // il gruppo salvato segue il nome; senza nome non e' piu' un gruppo
+        if from != to
+            && let Some(tabs) = self
+                .saved_groups
+                .remove(&(self.active_ws.clone(), from.to_string()))
+            && !to.is_empty()
+        {
+            self.saved_groups
+                .entry((self.active_ws.clone(), to.to_string()))
+                .or_insert(tabs);
         }
         if let Some(col) = self.group_colors.remove(from)
             && !to.is_empty()

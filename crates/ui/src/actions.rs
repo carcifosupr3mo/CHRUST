@@ -102,6 +102,17 @@ pub enum Action {
     SaveUiPrefs,
     /// Salva subito la sessione (es. colore di un gruppo cambiato).
     SaveSession,
+    /// Sposta una scheda in un gruppo (vuoto = nessuno).
+    SetGroup(TabId, String),
+    /// Rinomina un gruppo; `to` vuoto = lo scioglie.
+    RenameGroup {
+        from: String,
+        to: String,
+    },
+    /// Riapre le schede di un gruppo salvato.
+    OpenGroup(String),
+    /// Dimentica un gruppo salvato (le schede aperte restano).
+    ForgetGroup(String),
     /// Uscita vera dall'app (la X della finestra invece nasconde nell'area di notifica).
     Quit,
     /// Popup aggiornamento: scarica e installa la nuova versione.

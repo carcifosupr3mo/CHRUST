@@ -23,14 +23,14 @@ fn lock_path(paths: &AppPaths) -> std::path::PathBuf {
 }
 
 /// 256 bit dal generatore crittografico del sistema (getrandom).
-fn random_token() -> std::io::Result<String> {
+pub(crate) fn random_token() -> std::io::Result<String> {
     let raw =
         vault::container::random_bytes::<32>().map_err(|e| std::io::Error::other(e.to_string()))?;
     Ok(raw.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// Confronto a tempo costante (nessuna informazione dai tempi di risposta).
-fn same_token(a: &str, b: &str) -> bool {
+pub(crate) fn same_token(a: &str, b: &str) -> bool {
     a.len() == b.len()
         && a.bytes()
             .zip(b.bytes())
@@ -63,7 +63,7 @@ const CLIENT_BUDGET: Duration = Duration::from_millis(800);
 
 /// Lettore con scadenza totale: prima di ogni lettura il timeout del socket viene ridotto al
 /// tempo rimasto; a scadenza restituisce `TimedOut`.
-struct DeadlineReader<'a>(&'a TcpStream, std::time::Instant);
+pub(crate) struct DeadlineReader<'a>(pub &'a TcpStream, pub std::time::Instant);
 
 impl std::io::Read for DeadlineReader<'_> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
@@ -117,6 +117,11 @@ pub fn send(paths: &AppPaths, name: &str, url: &str) -> bool {
 pub fn owner(paths: &AppPaths, name: &str) -> Option<u32> {
     let text = std::fs::read_to_string(lock_file(paths, name)).ok()?;
     text.lines().nth(2)?.trim().parse().ok()
+}
+
+/// La finestra principale e' aperta?
+pub fn main_running(paths: &AppPaths) -> bool {
+    owner(paths, MAIN).is_some_and(process_alive)
 }
 
 /// Starts the listener; accepted URLs are sent through `tx` and `wake` is called.

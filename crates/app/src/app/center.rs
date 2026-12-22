@@ -126,7 +126,9 @@ impl BrowserApp {
                     &self.feat.settings.search_custom,
                 );
                 if *window {
-                    if self.open_new_window(&url, None)
+                    let id = self.open_url(&url, true);
+                    undo.push(Undo::CloseTab(id));
+                    if self.window_for_tab(id, None)
                         && let Some(c) = self.detached.last()
                     {
                         undo.push(Undo::Window(c.id()));

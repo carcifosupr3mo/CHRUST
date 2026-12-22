@@ -106,6 +106,15 @@ impl BrowserApp {
         }
     }
 
+    /// `host` imita un sito conosciuto?
+    pub(super) fn shield_danger(&self, host: &str) -> bool {
+        let (host, _) = self.shield_host(&format!("https://{host}/"));
+        self.feat.settings.fraud_shield
+            && !self.feat.settings.trusted_sites.contains(&site(&host))
+            && lookalike::check(&host, true, &self.shield.known, true)
+                .is_some_and(|v| v.level == Level::Danger)
+    }
+
     fn shield_cover(&mut self, tab: TabId, host: &str, v: &lookalike::Verdict) {
         tracing::info!("scudo: pagina coperta ({:?})", v.reasons);
         self.engine.set_editing(tab, false);

@@ -1,7 +1,7 @@
 //! Barre del browser, schede, popover e pagine native.
 
 mod chrome;
-mod popups;
+pub(crate) mod popups;
 
 pub(crate) use chrome::avatar;
 
@@ -110,6 +110,8 @@ pub struct RunBar {
     pub text: String,
     /// Scritta del pulsante di arresto.
     pub stop: String,
+    /// Comando di arresto; vuoto = quello del registratore di azioni.
+    pub stop_cmd: String,
     pub buttons: Vec<(String, Action)>,
     pub warn: bool,
 }
@@ -209,6 +211,9 @@ pub struct Shell {
     settings_state: crate::settings_page::SettingsState,
     google_state: crate::google::GoogleState,
     pub sidebar_open: bool,
+    /// Il pannello destro mostra Claude invece di Google.
+    pub right_claude: bool,
+    pub claude: crate::claude::ClaudeState,
     /// Testo della richiesta di salvataggio credenziali; le credenziali restano nell'app.
     pub login_prompt: Option<String>,
     /// Sito che chiede il permesso di inviare notifiche: (scheda, host).
@@ -311,6 +316,8 @@ impl Shell {
             settings_state: crate::settings_page::SettingsState::default(),
             google_state: crate::google::GoogleState::default(),
             sidebar_open: false,
+            right_claude: false,
+            claude: Default::default(),
             login_prompt: None,
             permission_prompt: None,
             download_prompts: Vec::new(),
@@ -505,7 +512,12 @@ impl Shell {
                     let stop = ui.add(egui::Button::new(stop).fill(red));
                     crate::a11y::button(&stop, &bar.stop);
                     if stop.clicked() {
-                        out.actions.push(Action::cmd("macro_stop", ""));
+                        let cmd = if bar.stop_cmd.is_empty() {
+                            "macro_stop"
+                        } else {
+                            &bar.stop_cmd
+                        };
+                        out.actions.push(Action::cmd(cmd, ""));
                     }
                     for (label, action) in &bar.buttons {
                         if ui.button(label).clicked() {
@@ -595,8 +607,8 @@ impl Shell {
                 .tabs
                 .iter()
                 .map(|t| t.id)
-                .filter(|id| *id > max_id)
-                .max()
+                // solo quella appena aperta qui: ne possono arrivare anche da altre finestre
+                .find(|id| *id > max_id && *id == model.active)
         {
             model.set_group(id, &g);
             self.new_tab_group = None;
@@ -689,6 +701,8 @@ impl Shell {
                 );
                 let target = if self.right_collapsed {
                     chrome::RIGHT_COLLAPSED_W
+                } else if self.right_claude {
+                    chrome::CLAUDE_W
                 } else {
                     chrome::RIGHT_W
                 };
@@ -891,7 +905,18 @@ impl Shell {
         egui::Popup::is_any_open(ctx) || ctx.any_popup_open()
     }
 
-    /// Pannello destro: aperto (Google & Assistente) oppure ridotto a una barra stretta.
+    /// Il pannello di Claude e' a schermo.
+    pub fn claude_shown(&self) -> bool {
+        self.sidebar_open && self.right_claude && !self.right_collapsed
+    }
+
+    pub fn show_claude(&mut self) {
+        self.sidebar_open = true;
+        self.right_claude = true;
+        self.right_collapsed = false;
+    }
+
+    /// Pannello destro: Claude, Google, oppure ridotto a una barra stretta.
     fn right_panel(&mut self, ui: &mut egui::Ui, model: &Model, c: &Colors, out: &mut ShellOutput) {
         if self.right_collapsed {
             let r = Rect::from_min_size(ui.max_rect().min, Vec2::new(28.0, 28.0));
@@ -903,9 +928,15 @@ impl Shell {
                 c.accent,
                 c.surface_hover,
                 None,
-                "Espandi Google & Assistente",
+                "Espandi il pannello",
             ) {
                 self.right_collapsed = false;
+            }
+            return;
+        }
+        if self.right_claude {
+            if self.claude.show(ui, c, &mut out.actions) {
+                self.sidebar_open = false;
             }
             return;
         }

@@ -100,6 +100,13 @@ fn preview(text: &str) -> (String, String) {
     (out.join("\n\n"), kinds)
 }
 
+impl Projects {
+    pub(super) fn id_named(&self, name: &str) -> Option<String> {
+        let p = self.list.iter().find(|p| p.name == name)?;
+        Some(p.id.clone())
+    }
+}
+
 impl BrowserApp {
     pub(crate) fn load_projects(&mut self) {
         self.query(

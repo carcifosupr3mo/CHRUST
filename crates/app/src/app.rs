@@ -15,10 +15,12 @@ use ui::model::{Model, NEWTAB_URL, TabState};
 use ui::monitor::{ResRow, ResourceInfo};
 use ui::{Shell, ShellOutput};
 
+mod agent;
 mod archive;
 mod automation;
 mod background;
 mod center;
+mod claude;
 mod ext;
 mod extensions;
 mod gweb;
@@ -29,6 +31,7 @@ mod media;
 mod predictor;
 mod projects;
 mod recall;
+mod shared;
 mod shield;
 mod sites;
 pub(crate) mod sync;
@@ -141,6 +144,11 @@ pub struct BrowserApp {
     pub window_px: (u32, u32),
     ext_urls: Receiver<String>,
     session_dirty: bool,
+    /// Titolo, indirizzo o scorrimento cambiati dalla pagina: si salvano poco dopo.
+    page_dirty: Option<std::time::Instant>,
+    shared: shared::SharedState,
+    pub(crate) agent: agent::Agent,
+    pub(crate) claude: claude::Claude,
     /// Schede che hanno avviato i download in corso, per URL (in ordine di avvio).
     dl_owner: HashMap<String, Vec<TabId>>,
     /// Download eseguibili in attesa di conferma: id -> (URL, percorso proposto).
@@ -264,6 +272,7 @@ impl BrowserApp {
         test: Option<SelfTest>,
         initial_url: Option<String>,
         workspace: Option<&str>,
+        show_tab: Option<&str>,
     ) -> Self {
         crate::winstyle::install_fonts(ctx);
         crate::mark_startup("font");
@@ -392,6 +401,10 @@ impl BrowserApp {
             window_px: (0, 0),
             ext_urls: urls,
             session_dirty: false,
+            page_dirty: None,
+            shared: Default::default(),
+            agent: Default::default(),
+            claude: Default::default(),
             dl_owner: HashMap::new(),
             dl_confirm: HashMap::new(),
             dl_suppress: HashMap::new(),
@@ -483,29 +496,35 @@ impl BrowserApp {
         }
         app.apply_resource_settings();
         crate::library::set_auto_lock_minutes(app.feat.settings.vault_lock_minutes);
-        if app.test.is_none() && !secondary {
-            app.backup_session();
-            // le schede degli altri workspace si tengono sempre; quelle del workspace in uso
-            // solo se l'avvio e' "Ripristina schede"
-            let restore_active = app.feat.settings.startup == "restore";
-            app.restore_session(restore_active, true);
+        // ogni finestra parte dalle schede salvate, tutte: la pagina di avvio si aggiunge, non
+        // ne toglie nessuna
+        if app.test.is_none() {
+            if !secondary {
+                app.backup_session();
+            }
+            app.load_shared();
         }
+        let restored = !app.model.tabs.is_empty();
         if crate::startup::safe_mode() {
             app.enter_safe_mode();
+        } else if show_tab.is_some_and(|uid| app.show_tab(uid)) {
+            app.model.split = None;
         } else if let Some(u) = initial_url {
+            app.model.split = None;
             app.open_url(&u, false);
-        } else if app.test.is_none() && !secondary && app.feat.settings.startup == "url" {
-            let u = app.feat.settings.startup_url.clone();
-            if !u.trim().is_empty() {
-                app.open_url(&ui::omnibox::resolve(&u), false);
+        } else if app.test.is_none() && !secondary {
+            let start = app.feat.settings.startup.clone();
+            let u = app.feat.settings.startup_url.trim().to_string();
+            if start == "url" && !u.is_empty() {
+                app.model.split = None;
+                app.show_or_open(&ui::omnibox::resolve(&u));
+            } else if start != "restore" && restored {
+                app.model.split = None;
+                app.model.open(NEWTAB_URL, false);
             }
         }
         if app.model.tabs.is_empty() {
             app.model.open(NEWTAB_URL, false);
-        }
-        if secondary && crate::webapps::current().is_none() {
-            app.timeline.window_uid = common::new_uid();
-            app.publish_window(false);
         }
         app
     }
@@ -564,10 +583,9 @@ impl BrowserApp {
         }
     }
 
-    /// Ripristina le schede salvate (solo l'attiva riceve una WebView: le altre restano
-    /// ibernate, 0 MB). `active`: schede del workspace in uso; `parked`: quelle degli altri
-    /// workspace, che non vengono mai scartate (altrimenti il salvataggio successivo le
-    /// cancellerebbe per sempre).
+    /// Prove: rilegge le schede salvate in un modello vuoto (solo l'attiva riceve una WebView:
+    /// le altre restano ibernate, 0 MB). `active`: schede del workspace in uso; `parked`: quelle
+    /// degli altri workspace.
     pub(crate) fn restore_session(&mut self, active: bool, parked: bool) {
         let read = |p: std::path::PathBuf| {
             std::fs::read_to_string(p)
@@ -620,6 +638,11 @@ impl BrowserApp {
             let mut ids = Vec::new();
             for t in tabs {
                 let url = t["url"].as_str().unwrap_or(NEWTAB_URL);
+                // la chiave della scheda in tutte le finestre: mai due uguali
+                let uid = t["uid"]
+                    .as_str()
+                    .filter(|u| u.len() == 32 && self.model.find_uid(u).is_none())
+                    .map(str::to_string);
                 let id = if is_active_ws {
                     self.model.open(url, true)
                 } else {
@@ -648,8 +671,8 @@ impl BrowserApp {
                         t["scroll_x"].as_f64().unwrap_or(0.0),
                         t["scroll_y"].as_f64().unwrap_or(0.0),
                     );
-                    if let Some(uid) = t["uid"].as_str().filter(|u| u.len() == 32) {
-                        m.uid = uid.to_string();
+                    if let Some(uid) = uid {
+                        m.uid = uid;
                     }
                     if let Some(nav) = t["nav"].as_array() {
                         let list = nav
@@ -722,20 +745,6 @@ impl BrowserApp {
             .collect();
         let idx = tabs.iter().position(|t| t.id == active).unwrap_or(0);
         serde_json::json!({"active": idx, "tabs": list})
-    }
-
-    pub fn save_session(&self) {
-        // la finestra aggiuntiva non sovrascrive mai la sessione della finestra principale
-        if crate::is_secondary_window() {
-            self.publish_window(false);
-            return;
-        }
-        let doc = self.session_doc();
-        if let Err(e) =
-            common::fsutil::write_atomic(&self.session_path(), doc.to_string().as_bytes())
-        {
-            tracing::warn!("cannot save session: {e}");
-        }
     }
 
     /// Workspace, schede, gruppi e vista divisa di questa finestra.
@@ -888,6 +897,37 @@ impl BrowserApp {
         self.model.open(url, background)
     }
 
+    /// Pagina di avvio: se e' gia' tra le schede si va li', senza aprirne una copia.
+    fn show_or_open(&mut self, url: &str) {
+        let open = self
+            .model
+            .tabs
+            .iter()
+            .find(|t| {
+                crate::snapshot::same_page(&t.url, url)
+                    || t.nav_history
+                        .first()
+                        .is_some_and(|u| crate::snapshot::same_page(u, url))
+            })
+            .map(|t| t.id);
+        match open {
+            Some(id) => self.model.activate(id),
+            None => {
+                self.open_url(url, false);
+            }
+        }
+    }
+
+    /// Scheda da mostrare in questa finestra (aperta da un'altra).
+    fn show_tab(&mut self, uid: &str) -> bool {
+        let Some((ws, id)) = self.model.find_uid(uid) else {
+            return false;
+        };
+        self.switch_workspace(&ws);
+        self.model.activate(id);
+        true
+    }
+
     /// Apre `url` per conto della scheda `from`: stessa identita', quindi stessi accessi (e
     /// nessuna traccia, se e' temporanea).
     fn open_from(&mut self, from: TabId, url: &str, background: bool) -> TabId {
@@ -932,7 +972,7 @@ impl BrowserApp {
                             t.scroll = (0.0, 0.0);
                         }
                         t.url.clone_from(&url);
-                        self.session_dirty = true;
+                        self.page_dirty.get_or_insert_with(std::time::Instant::now);
                         self.site_opened(tab, &url);
                         self.macro_navigated(tab, &url);
                         self.shield_navigated(tab, &url);
@@ -950,7 +990,7 @@ impl BrowserApp {
                             self.lib.record_title(&t.url, &title);
                         }
                         t.title = title.clone();
-                        self.session_dirty = true;
+                        self.page_dirty.get_or_insert_with(std::time::Instant::now);
                     }
                     self.on_gmail_title(tab, &title);
                 }
@@ -1090,6 +1130,7 @@ impl BrowserApp {
                         archive::TAG_TEXT..=archive::TAG_READ => {
                             self.archive_reply(tab, tag, result);
                         }
+                        agent::TAG.. => self.agent_reply(tab, tag, result),
                         // risposte chieste dal selftest
                         1.. if self.test.is_some() => {
                             self.res.evals.push((tab, tag, result.unwrap_or_default()));
@@ -1471,7 +1512,7 @@ impl BrowserApp {
             Some("scroll") if same_doc => {
                 let at = |k: &str| v[k].as_f64().filter(|n| n.is_finite()).unwrap_or(0.0);
                 t.scroll = (at("x"), at("y"));
-                self.session_dirty = true;
+                self.page_dirty.get_or_insert_with(std::time::Instant::now);
                 self.page_settled(tab);
             }
             Some("edit") if same_doc => {
@@ -2053,7 +2094,12 @@ impl BrowserApp {
                 ));
             }
             Action::SaveUiPrefs => self.save_ui_prefs(),
+            // `apply` ha gia' segnato la sessione da salvare
             Action::SaveSession => {}
+            Action::SetGroup(id, group) => self.model.set_group(id, &group),
+            Action::RenameGroup { from, to } => self.rename_group(&from, &to),
+            Action::OpenGroup(name) => self.open_group(&name),
+            Action::ForgetGroup(name) => self.forget_group(&name),
             a @ (Action::UpdateInstall
             | Action::UpdateLater
             | Action::UpdateCancel
@@ -2086,7 +2132,11 @@ impl BrowserApp {
             Action::SuggestFetch(q) => self.suggest_fetch(q),
             Action::OpenAppearance => self.shell.theme_editor_open = true,
             Action::OpenFolder(kind) => self.open_folder(&kind),
-            Action::GoogleToggleSidebar => self.shell.sidebar_open = !self.shell.sidebar_open,
+            Action::GoogleToggleSidebar => {
+                let shown = self.shell.sidebar_open && !self.shell.right_claude;
+                self.shell.sidebar_open = !shown;
+                self.shell.right_claude = false;
+            }
             Action::GoogleConnect {
                 client_id,
                 client_secret,
@@ -2402,7 +2452,7 @@ impl BrowserApp {
         self.theme_mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
     }
 
-    fn save_workspaces(&mut self) {
+    pub(crate) fn save_workspaces(&mut self) {
         self.feat.settings.workspaces = self.model.workspaces.clone();
         self.feat.settings.active_workspace = self.model.active_ws.clone();
         self.feat.save();
@@ -2569,7 +2619,7 @@ impl BrowserApp {
     }
 
     /// Loads `url` in tab `id`: native new-tab pages get a WebView on demand.
-    fn navigate_tab(&mut self, id: TabId, url: &str) {
+    pub(crate) fn navigate_tab(&mut self, id: TabId, url: &str) {
         self.navigate_tab_inner(id, url, true);
     }
 
@@ -2695,18 +2745,6 @@ impl BrowserApp {
                 Some("Una scheda temporanea non si puo' spostare in un'altra finestra".into());
             return;
         }
-        let identity = t.identity.clone();
-        // indirizzi enormi o legati a questa pagina non passano a un altro processo
-        let lower = t.url.to_ascii_lowercase();
-        let url = if t.url.len() > 4096
-            || ["blob:", "data:", "javascript:"]
-                .iter()
-                .any(|p| lower.starts_with(p))
-        {
-            NEWTAB_URL.to_string()
-        } else {
-            strip_userinfo(&t.url)
-        };
         let scale = (self.ppp / self.ctx.zoom_factor()).max(0.5);
         let pos = crate::winstyle::cursor_pos().map(|(x, y)| {
             (
@@ -2714,22 +2752,74 @@ impl BrowserApp {
                 (y as f32 / scale - 18.0).max(0.0),
             )
         });
-        if self.open_new_window_as(&url, pos, &identity) {
-            tracing::info!("scheda {id} spostata in una nuova finestra");
-            self.close_tab(id);
+        if self.window_for_tab(id, pos) {
+            tracing::info!("scheda {id} mostrata in una nuova finestra");
+            // la scheda e' di tutte le finestre: qui resta nell'elenco, ferma (0 MB)
+            if self.model.active == id {
+                let i = self.model.index_of(id).unwrap_or(0);
+                let near = if i + 1 < self.model.tabs.len() {
+                    i + 1
+                } else {
+                    i - 1
+                };
+                let near = self.model.tabs[near].id;
+                self.model.activate(near);
+            }
+            if let Some(s) = self.model.split.as_mut() {
+                s.others.retain(|o| *o != id);
+            }
+            self.model.normalize_split();
+            self.engine.close_tab(id);
+            self.wake.forget(id);
+            self.res.pending_hibernate.remove(&id);
+            if let Some(t) = self.model.tab_mut(id)
+                && !t.is_native()
+            {
+                t.state = TabState::Hibernated;
+            }
         }
+    }
+
+    /// Nuova finestra che mostra la scheda `id`, gia' condivisa tra le finestre.
+    pub(crate) fn window_for_tab(&mut self, id: TabId, pos: Option<(f32, f32)>) -> bool {
+        let Some(t) = self.model.tab(id) else {
+            return false;
+        };
+        let (uid, identity) = (t.uid.clone(), t.identity.clone());
+        // indirizzi enormi o legati a questa pagina non passano a un altro processo
+        let lower = t.url.to_ascii_lowercase();
+        let tied = t.url.len() > 4096
+            || ["blob:", "data:", "javascript:"]
+                .iter()
+                .any(|p| lower.starts_with(p));
+        let url = if tied {
+            NEWTAB_URL.to_string()
+        } else {
+            strip_userinfo(&t.url)
+        };
+        // la nuova finestra la cerca nel documento condiviso
+        self.save_session();
+        self.spawn_window(&url, pos, &identity, (!tied).then_some(uid.as_str()))
     }
 
     /// Nuova finestra Chrust (processo sullo stesso profilo e sullo stesso motore WebView2).
     pub(crate) fn open_new_window(&mut self, url: &str, pos: Option<(f32, f32)>) -> bool {
-        self.open_new_window_as(url, pos, "")
+        self.save_session();
+        self.spawn_window(url, pos, "", None)
     }
 
-    fn open_new_window_as(&mut self, url: &str, pos: Option<(f32, f32)>, identity: &str) -> bool {
+    fn spawn_window(
+        &mut self,
+        url: &str,
+        pos: Option<(f32, f32)>,
+        identity: &str,
+        tab: Option<&str>,
+    ) -> bool {
+        let ws = self.model.active_ws.clone();
         let args = self.engine.browser_args_in_use();
         self.detached
             .retain_mut(|c| matches!(c.try_wait(), Ok(None)));
-        match crate::spawn_window(self.paths.root(), &args, url, pos, identity) {
+        match crate::spawn_window(self.paths.root(), &args, url, pos, identity, &ws, tab) {
             Ok(child) => {
                 tracing::info!("nuova finestra (pid {})", child.id());
                 self.detached.push(child);
@@ -3128,6 +3218,8 @@ impl eframe::App for BrowserApp {
         self.archive_tick();
         self.projects_tick();
         self.macros_tick();
+        self.agent_tick();
+        self.claude_tick();
         self.shield_tick();
         self.media_tick();
         self.refresh_readers();
@@ -3177,11 +3269,7 @@ impl eframe::App for BrowserApp {
             }
             self.test = Some(t);
         }
-        if self.session_dirty && self.test.is_none() {
-            self.save_session();
-            self.projects_sync();
-            self.session_dirty = false;
-        }
+        self.session_flush(&ctx);
     }
 }
 

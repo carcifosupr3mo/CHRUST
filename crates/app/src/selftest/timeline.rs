@@ -1,4 +1,4 @@
-//! Gruppo "tempo": venti schede e una finestra chiuse per errore, recuperate anche dopo un
+//! Gruppo "tempo": venti schede chiuse per errore, recuperate anche dopo un
 //! riavvio, e ripristino annullato.
 
 use super::super::{Action, BrowserApp, SelfTest, TabId, shot};
@@ -15,10 +15,6 @@ fn web_tabs(app: &BrowserApp) -> Vec<String> {
         .filter(|t| !t.is_native())
         .map(|t| format!("{} [{}]", t.url, t.group))
         .collect()
-}
-
-fn windows_alive(app: &mut BrowserApp) -> usize {
-    app.timeline_windows_open()
 }
 
 pub(super) fn drive(t: &mut SelfTest, app: &mut BrowserApp) {
@@ -39,15 +35,12 @@ pub(super) fn drive(t: &mut SelfTest, app: &mut BrowserApp) {
                 identity: "new".into(),
                 beside: false,
             });
-            let w = t.fixtures.url("/page2.html");
-            let opened = app.open_new_window(&w, None);
-            t.check("finestra_aggiuntiva_avviata", opened, "");
             t.memo.text = format!("{:?}", &web_tabs(app)[..TABS]);
             t.next();
         }
         1 => {
-            let ok = windows_alive(app) == 1 && t.step_started.elapsed() > Duration::from_secs(4);
-            if until(t, ok, "la_finestra_descrive_il_suo_stato", String::new()) {
+            let ok = t.step_started.elapsed() > Duration::from_secs(2);
+            if until(t, ok, "venti_schede_aperte", String::new()) {
                 // chiusura per errore: prima le schede, una alla volta, poi la finestra
                 let ids: Vec<TabId> = app
                     .model
@@ -58,10 +51,6 @@ pub(super) fn drive(t: &mut SelfTest, app: &mut BrowserApp) {
                     .collect();
                 for id in ids {
                     app.apply(Action::CloseTab(id));
-                }
-                for c in &mut app.detached {
-                    let _ = c.kill();
-                    let _ = c.wait();
                 }
             }
         }
@@ -106,19 +95,12 @@ pub(super) fn drive(t: &mut SelfTest, app: &mut BrowserApp) {
             }
         }
         6 => {
-            let n = windows_alive(app);
-            if until(t, n == 1, "finestra_riaperta", format!("{n}")) {
-                let has = app
-                    .timeline_window_urls()
-                    .iter()
-                    .any(|u| u.ends_with("/page2.html"));
-                t.check("finestra_con_le_sue_schede", has, "");
-                app.cmd("time_undo", "");
-            }
+            app.cmd("time_undo", "");
+            t.next();
         }
         7 => {
             let left = web_tabs(app).len();
-            let ok = left == 0 && windows_alive(app) == 0;
+            let ok = left == 0;
             if until(t, ok, "ripristino_annullato", format!("{left} schede")) {
                 // le modifiche si registrano da sole quando lo stato si ferma
                 let u = t.fixtures.url("/index.html");

@@ -147,6 +147,19 @@ impl Features {
     }
 
     /// Salva le impostazioni cambiate da questa finestra (non quelle di un'altra finestra).
+    /// Identita' creata in un'altra finestra dopo l'avvio di questa: si legge dal disco.
+    pub fn learn_identity(&mut self, id: &str) -> Option<common::settings::IdentityDef> {
+        let new = Settings::load(&self.settings_path)
+            .0
+            .identities
+            .into_iter()
+            .find(|i| i.id == id)?;
+        // anche nella base: non e' una modifica di questa finestra
+        self.saved.borrow_mut().identities.push(new.clone());
+        self.settings.identities.push(new.clone());
+        Some(new)
+    }
+
     pub fn save(&self) {
         let base = self.saved.borrow().clone();
         match self.settings.save_changes(&base, &self.settings_path) {

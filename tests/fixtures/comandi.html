@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<title>Fixture Comandi</title>
+<style>body{font-family:sans-serif;margin:2em}[role=button],button{display:inline-block;min-width:28px;min-height:24px;margin:4px;padding:4px;border:1px solid #888}</style>
+</head>
+<body>
+<h1>Comandi ambigui</h1>
+<div role="button" tabindex="0" title="Invia" onclick="nota('icona')"><svg width="16" height="16"><circle cx="8" cy="8" r="6"/></svg></div>
+<button type="button" onclick="nota('immagine')"><img alt="Pubblica" src="/photo.png" width="16" height="16"></button>
+<button type="button" id="x9" onclick="nota('muto')"></button>
+<button type="button" onclick="nota('consenso')">Consenti</button>
+<button type="button" onclick="document.querySelector('#stato').textContent='Dettagli aperti'">Dettagli</button>
+<p id="stato"></p>
+<form method="post" action="/nota?modulo">
+<label>Contatto <input type="search" name="contatto"></label>
+<label>Messaggio <textarea name="testo"></textarea></label>
+<button>Condividi</button>
+</form>
+<a href="#" onclick="nota('cestino');return false"><svg width="16" height="16"><rect width="12" height="12"/></svg></a>
+<a href="#" onclick="nota('link consenso');return false">Permetti</a>
+<div role="button" tabindex="0" onclick="nota('scheda')" style="position:relative;width:240px;height:60px">Scheda <button type="button" onclick="nota('dentro')" style="position:absolute;left:100px;top:15px;width:40px;height:30px;margin:0"><svg width="16" height="16"><circle cx="8" cy="8" r="6"/></svg></button></div>
+<section>
+<h2>Documenti</h2>
+<div>Bilancio <button type="button" onclick="nota('tolto bilancio')">Rimuovi</button></div>
+<div>Verbale <button type="button" onclick="nota('tolto verbale')">Rimuovi</button></div>
+</section>
+<ul>
+<li>Riga uno <button type="button" onclick="nota('eliminata uno')">Elimina</button></li>
+<li>Riga due <button type="button" onclick="nota('eliminata due')">Elimina</button></li>
+</ul>
+<form role="search" action="/page2.html"><input type="search" name="q" aria-label="Cerca nel sito"><button>Cerca</button></form>
+<script>const nota = t => fetch('/nota?' + encodeURIComponent(t), { keepalive: true });</script>
+</body>
+</html>

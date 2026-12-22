@@ -1,4 +1,4 @@
-//! Pannello laterale destro "Google & Assistente" (Ctrl+B).
+//! Pannello laterale destro "Google" (Ctrl+B).
 
 use super::{AccountState, GoogleState, GoogleView, Section, calendar, gmail};
 use crate::actions::Action;
@@ -50,7 +50,7 @@ impl GoogleState {
         ui.painter().text(
             pos2(hr.left() + 30.0, hr.center().y),
             Align2::LEFT_CENTER,
-            "Google & Assistente",
+            "Google",
             FontId::proportional(14.5),
             c.text,
         );

@@ -168,20 +168,8 @@ impl BrowserApp {
 
     fn reopen_everything(&mut self) {
         if self.feat.settings.startup != "restore" {
-            let blank_only = self.model.tabs.len() == 1
-                && self
-                    .model
-                    .tabs
-                    .first()
-                    .is_some_and(|t| t.url == super::NEWTAB_URL);
-            if blank_only && let Some(id) = self.model.tabs.first().map(|t| t.id) {
-                self.model.close(id);
-            }
-            // dopo un aggiornamento si ritrova tutto: anche le schede del workspace in uso
-            self.restore_session(true, false);
-            if self.model.tabs.is_empty() {
-                self.model.open(super::NEWTAB_URL, false);
-            }
+            // le schede ci sono gia' tutte: si torna a quella aperta prima dell'aggiornamento
+            self.show_last_active();
         }
     }
 }

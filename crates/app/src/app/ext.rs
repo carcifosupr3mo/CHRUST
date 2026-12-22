@@ -639,6 +639,7 @@ impl BrowserApp {
                 }
                 self.model.workspaces.retain(|w| w.id != arg);
                 self.model.parked.remove(arg);
+                self.model.saved_groups.retain(|(w, _), _| w != arg);
                 self.gweb.signed.remove(arg);
                 self.gweb.mail.remove(arg);
                 self.feat
@@ -805,6 +806,14 @@ impl BrowserApp {
                 st.fraud_shield = flag;
                 if !flag {
                     self.shell.frauds.clear();
+                }
+            }
+            "claude" => {
+                st.claude = flag;
+                if !flag {
+                    self.agent_command("agent_stop", "");
+                    self.claude_command("claude_phone_stop", "");
+                    self.claude_command("claude_new", "");
                 }
             }
             "https_only" => {

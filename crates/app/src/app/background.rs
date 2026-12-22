@@ -124,7 +124,6 @@ impl BrowserApp {
             if self.snapshots_done(limit) {
                 self.bg.quit_by = None;
                 self.save_session();
-                self.publish_window(true);
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             } else {
                 ctx.request_repaint_after(std::time::Duration::from_millis(50));
@@ -163,9 +162,16 @@ impl BrowserApp {
         {
             self.shell.permission_prompt = None;
         }
+        // Claude lavora sulle pagine a schermo: a finestra nascosta non se ne creano
+        if self.window_hidden() && self.agent_waiting() {
+            self.show_window(ctx);
+        }
+        // schede aperte, chiuse o rinominate in un'altra finestra
+        self.shared_tick(ctx);
         // a finestra nascosta `ui()` non gira: eventi WebView (notifiche), Google e gestione
         // risorse (ibernazione/trim delle schede) qui
         if self.window_hidden() && self.bg.boot_passes == 0 {
+            self.session_flush(ctx);
             self.apply_engine_events();
             self.run_finished_tasks();
             self.poll_cloud();
@@ -231,6 +237,7 @@ impl BrowserApp {
             return;
         }
         self.bg.quitting = true;
+        self.claude_quit();
         self.note_flush();
         self.projects_sync();
         self.snapshot_visible();

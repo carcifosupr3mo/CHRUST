@@ -121,3 +121,10 @@
 - [x] 19. Centro multimediale: elenco di tutte le schede che suonano, pausa, volume, silenzia, mini-player sempre in primo piano, salto alla scheda, audio abbassato durante le chiamate; selftest gruppo `media` (15 controlli: 3 schede insieme, mini-player ancora visibile cambiando workspace)
 - [x] 20 (completata). Autodiagnosi e riparazione: controllo di database, impostazioni, archivio, filtri, WebView2, disco; copie buone automatiche, riparazione con originale da parte, rapporto da leggere e condividere; `scripts/prova_guasti.py`: 20 guasti su 14 file, avvio riuscito e spiegato 20 volte su 20
 - [-] 18. Ponte con il telefono: tolto dal piano su richiesta (2026-12-22), mai scritto
+
+## Dopo la 1.6.0 — finestre condivise, gruppi salvati, Claude
+- [x] Stesse schede, gruppi e workspace in ogni finestra; nessuna scheda persa all'avvio, chiudendo una finestra o salvando insieme
+- [x] Gruppi con nome salvati con i loro siti e riapribili
+- [x] Pannello di Claude al posto dell'assistente, ponte MCP, permessi per sito e conferme
+- [x] Prove: gruppi `finestre` e `claude` del selftest, `scripts/prova_finestre.py`
+- [ ] Da provare con un account Claude connesso: conversazione vera e comando dal telefono

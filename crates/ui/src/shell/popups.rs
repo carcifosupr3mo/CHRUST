@@ -31,7 +31,7 @@ pub(super) enum Pop {
 }
 
 /// Riga di menu: icona a sinistra, etichetta, scorciatoia a destra.
-pub(super) fn menu_row(
+pub(crate) fn menu_row(
     ui: &mut egui::Ui,
     glyph: Option<Glyph>,
     label: &str,
@@ -1861,8 +1861,14 @@ impl Shell {
                 Action::OpenPage(NativePage::Google)
             );
             item!(
+                Glyph::Sparkle,
+                "Claude",
+                "Ctrl+Maiusc+A",
+                Action::cmd("claude_toggle", "")
+            );
+            item!(
                 Glyph::PanelRight,
-                "Pannello Google & Assistente",
+                "Pannello Google",
                 "Ctrl+B",
                 Action::GoogleToggleSidebar
             );

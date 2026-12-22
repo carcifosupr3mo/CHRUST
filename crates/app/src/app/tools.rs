@@ -157,6 +157,8 @@ impl BrowserApp {
             "site" => self.sites_command(name, arg),
             "media" => self.media_command(name, arg),
             "health" => self.health_command(name, arg),
+            "claude" => self.claude_command(name, arg),
+            "agent" => self.agent_command(name, arg),
             _ => return false,
         }
         true

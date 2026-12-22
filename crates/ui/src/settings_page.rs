@@ -69,6 +69,7 @@ pub const SWITCHES: &[(&str, &str)] = &[
     ("suggest_google", "Suggerimenti Google"),
     ("https_only", "Solo HTTPS"),
     ("fraud_shield", "Scudo anti-truffa"),
+    ("claude", "Claude puo' usare i siti che consenti"),
     ("keep_sessions", "Conserva gli accessi cambiando Workspace"),
     ("vault_save_prompt", "Proponi di salvare le password"),
     ("timeline", "Registra le istantanee"),
