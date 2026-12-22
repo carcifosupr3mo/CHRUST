@@ -90,7 +90,7 @@
 - Le finestre popup vere (window.open con dimensioni) sono finestre di WebView2: senza barra di Chrust, adblock e scorciatoie.
 
 ## Aggiornamenti firmati
-- **Finche' `crates/app/assets/update_key.pub` non contiene la tua chiave pubblica nessun aggiornamento viene accettato** e la Action si ferma. La chiave la crei tu (guida, "Pubblicare una versione").
+- **Gli aggiornamenti dipendono dalla chiave privata dell'autore**: la pubblica e' in `crates/app/assets/update_key.pub` dalla 1.6.0. Se la privata o la sua password si perdono, le copie installate non accettano piu' aggiornamenti e vanno reinstallate a mano.
 - Le copie fino alla 1.5.0 non conoscono la firma: il primo passaggio a una versione nuova usa ancora solo HTTPS e SHA-256.
 - La firma garantisce che il file l'hai approvato tu, non che il sorgente sia sano: se firmi l'exe compilato da GitHub ti fidi della Action. La procedura consigliata compila e firma in locale.
 - Se il PC si spegne nell'istante tra le due rinomine dell'eseguibile, `Chrust.exe` puo' mancare: basta rinominare `Chrust.exe.old`.
