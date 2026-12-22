@@ -23,6 +23,7 @@ mod ext;
 mod extensions;
 mod gweb;
 mod identity;
+mod macros;
 mod predictor;
 mod projects;
 mod recall;
@@ -33,6 +34,7 @@ mod update;
 mod waking;
 mod webapps;
 pub(crate) use archive::copy_file;
+pub(crate) use macros::Phase;
 pub(crate) use webapps::LINKS_JS;
 
 struct PendingLogin {
@@ -172,6 +174,7 @@ pub struct BrowserApp {
     pub(crate) webapps: webapps::WebApps,
     pub(crate) archive: archive::Archive,
     pub(crate) projects: projects::Projects,
+    pub(crate) macros: macros::Macros,
     /// Identita' eliminate di cui restano da cancellare i dati (serve una pagina di appoggio).
     wipes: Vec<identity::Wipe>,
     wipe_after: Option<u32>,
@@ -428,6 +431,7 @@ impl BrowserApp {
             webapps: Default::default(),
             archive: Default::default(),
             projects: Default::default(),
+            macros: Default::default(),
             wipes: Vec::new(),
             wipe_after: None,
             helpers: 0,
@@ -454,6 +458,7 @@ impl BrowserApp {
         app.load_habits();
         app.load_webapps();
         app.load_projects();
+        app.load_macros();
         app.apply_resource_settings();
         crate::library::set_auto_lock_minutes(app.feat.settings.vault_lock_minutes);
         if app.test.is_none() && !secondary {
@@ -906,6 +911,7 @@ impl BrowserApp {
                         t.url.clone_from(&url);
                         self.session_dirty = true;
                         self.site_opened(tab, &url);
+                        self.macro_navigated(tab, &url);
                     }
                 }
                 EngineEvent::OfflineLink { url } => self.offline_link(&url),
@@ -944,6 +950,7 @@ impl BrowserApp {
                     }
                     if !loading {
                         self.page_loaded(tab);
+                        self.macro_page(tab);
                     }
                 }
                 EngineEvent::NewTab { url, from } => {
@@ -1048,6 +1055,7 @@ impl BrowserApp {
                         tracing::warn!("DevTools {tag} nella scheda {tab}: {e}");
                     }
                     match tag {
+                        macros::TAG_STEP => self.macro_reply(tab, result),
                         webapps::TAG_ICON => self.app_icon(tab, result.as_deref().unwrap_or("")),
                         archive::TAG_TEXT..=archive::TAG_READ => {
                             self.archive_reply(tab, tag, result);
@@ -1364,7 +1372,11 @@ impl BrowserApp {
                 {
                     t.title = title.chars().take(256).collect();
                 }
+                if v["k"] == "dom" {
+                    self.macro_page(tab);
+                }
             }
+            Some("macro") => self.macro_step_in(tab, &v, source),
             Some("cls") => {
                 let url = t.url.clone();
                 let list = |k: &str| -> Vec<String> {
@@ -2722,6 +2734,12 @@ impl BrowserApp {
 
     /// Crea la WebView della scheda con profilo, tema, zoom e silenzio che le spettano.
     fn create_view(&mut self, id: TabId, frame: &eframe::Frame, px: PxRect) -> bool {
+        if self.engine.busy() {
+            // si riprova appena WebView2 ha finito: crearla adesso resterebbe in attesa per sempre
+            self.ctx
+                .request_repaint_after(std::time::Duration::from_millis(5));
+            return false;
+        }
         if self.route_before_open(id) {
             return false;
         }
@@ -2791,7 +2809,12 @@ impl BrowserApp {
     fn sync_views(&mut self, frame: &eframe::Frame) {
         let out = std::mem::take(&mut self.last_output);
         self.run_wipes(frame);
-        if let Some(id) = self.prewarm.take()
+        // dentro una chiamata di WebView2 non si creano pagine: la preparazione aspetta
+        let prewarm = match self.prewarm {
+            Some(_) if self.engine.busy() => None,
+            _ => self.prewarm.take(),
+        };
+        if let Some(id) = prewarm
             && !self.engine.has_tab(id)
             && let Some((_, rect)) = out.panes.first()
         {
@@ -3033,6 +3056,7 @@ impl eframe::App for BrowserApp {
         self.copy_bar_tick();
         self.archive_tick();
         self.projects_tick();
+        self.macros_tick();
         self.refresh_readers();
         let holes = overlay_rects(&ctx);
         if holes != self.overlay_holes {

@@ -233,7 +233,7 @@ impl BrowserApp {
     /// appoggio. Un passo per volta: WebView2 si blocca se crea, elimina e chiude lo stesso
     /// profilo senza tornare al ciclo dei messaggi, o mentre un'altra finestra lo sta lasciando.
     pub(super) fn run_wipes(&mut self, frame: &eframe::Frame) {
-        if self.wipes.is_empty() {
+        if self.wipes.is_empty() || self.engine.busy() {
             return;
         }
         let now = Instant::now();

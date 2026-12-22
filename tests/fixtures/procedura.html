@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<title>Fixture Procedura</title>
+<style>body{font-family:sans-serif;margin:2em}label,p{display:block;margin:.5em 0}.casella input{position:absolute;opacity:0;width:0;height:0}.casella span{display:inline-block;padding:4px 10px;border:1px solid #888}</style>
+</head>
+<body>
+<div id="uno" hidden>
+<h1>Ordine, pagina 1</h1>
+<label>Nome <input id="nome" name="nome"></label>
+<label>Posta <input id="posta" name="posta" type="email"></label>
+<label>Citta <select id="citta" name="citta"><option value="mi">Milano</option><option value="to">Torino</option><option value="rm">Roma</option></select></label>
+<label class="casella"><input id="novita" type="checkbox"><span>Voglio le novita</span></label>
+<label><input type="radio" name="spedizione" value="posta">Posta</label>
+<label><input type="radio" name="spedizione" value="corriere">Corriere</label>
+<p id="bottoni"></p>
+</div>
+<div id="due" hidden>
+<h1>Ordine, pagina 2</h1>
+<form id="modulo">
+<label>Note <textarea id="note" name="note"></textarea></label>
+<button type="button" id="altro">Aggiungi dettagli</button>
+<div id="dettagli"></div>
+<label>Password <input id="chiave" type="password"></label>
+<button id="invia">Conferma ordine</button>
+</form>
+</div>
+<div id="tre" hidden><h1>Fatto</h1></div>
+<script>
+const q = s => document.querySelector(s), nota = t => fetch('/nota?' + encodeURIComponent(t), { keepalive: true });
+const modo = location.search.slice(1), dati = JSON.parse(sessionStorage.dati || '{}');
+const passo = location.hash || '#uno';
+q(passo).hidden = false;
+if (passo === '#uno') {
+  sessionStorage.dati = '{}';
+  const b = document.createElement('button'), altro = document.createElement('button');
+  b.id = 'avanti'; b.textContent = 'Avanti';
+  altro.textContent = 'Avanti veloce'; altro.onclick = () => nota('simile');
+  if (modo === 'elimina') { b.textContent = 'Elimina tutto'; b.onclick = () => nota('eliminato') }
+  else b.onclick = () => {
+    sessionStorage.dati = JSON.stringify({ nome: q('#nome').value, posta: q('#posta').value, citta: q('#citta').value, novita: q('#novita').checked, spedizione: (q('[name=spedizione]:checked') || {}).value });
+    location.href = '/procedura.html?dopo=' + Math.random().toString(36).slice(2, 6) + '#due';
+  };
+  // i pulsanti arrivano tardi, come nelle pagine vere
+  setTimeout(() => { if (modo !== 'manca') q('#bottoni').append(b); q('#bottoni').append(' ', altro) }, 250);
+  if (modo === 'segreto') { q('#nome').type = 'password'; q('#nome').oninput = () => nota('scritto') }
+  if (modo === 'fuori') setTimeout(() => location.href = 'http://altro.localhost:' + location.port + '/procedura.html', 100);
+}
+if (passo === '#due') {
+  q('#altro').onclick = () => setTimeout(() => { q('#dettagli').innerHTML = '<label>Dettagli <input id="extra" name="extra"></label>' }, 200);
+  q('#modulo').onsubmit = e => {
+    e.preventDefault();
+    nota('ricevuto ' + [dati.nome, dati.posta, dati.citta, dati.novita, dati.spedizione, q('#note').value, (q('#extra') || {}).value].join('|'))
+      .then(() => { location.href = '/procedura.html?fine=1#tre' });
+  };
+}
+</script>
+</body>
+</html>

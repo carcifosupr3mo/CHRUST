@@ -281,6 +281,8 @@ pub struct Settings {
     pub extensions: bool,
     /// Siti come app nel menu Start.
     pub web_apps: bool,
+    /// Registratore di azioni.
+    pub macros: bool,
     /// Progetti: schede, note e materiale insieme.
     pub projects: bool,
     /// Pagine salvate per intero (`archive\\`).
@@ -425,6 +427,7 @@ impl Default for Settings {
             timeline: true,
             extensions: true,
             web_apps: true,
+            macros: true,
             projects: true,
             archive: true,
             reader_font: "serif".into(),

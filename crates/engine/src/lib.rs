@@ -7,6 +7,7 @@ pub mod capture;
 pub mod engine;
 pub mod extensions;
 pub mod keys;
+mod nested;
 mod pulse;
 
 pub use extensions::ExtensionInfo;

@@ -10,6 +10,9 @@ mod archive;
 #[path = "projects.rs"]
 mod projects;
 
+#[path = "macros.rs"]
+mod macros;
+
 #[path = "extensions.rs"]
 mod extensions;
 
@@ -58,6 +61,7 @@ pub(super) fn drive_group(t: &mut SelfTest, app: &mut BrowserApp, group: &str) {
         "app" => webapps::drive(t, app),
         "archivio" => archive::drive(t, app),
         "progetti" => projects::drive(t, app),
+        "azioni" => macros::drive(t, app),
         "estensioni" => extensions::drive(t, app),
         "sicura" => safe_mode(t, app),
         "estensioni_vere" => extensions::drive_real(t, app),

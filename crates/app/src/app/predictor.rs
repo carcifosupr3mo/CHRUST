@@ -131,7 +131,7 @@ impl BrowserApp {
             Some("in pausa: finora indovina poco, valgono le regole normali")
         } else if self.res.got_snapshot && self.res.latest.free_pct < 20.0 {
             Some("in pausa: poca memoria libera")
-        } else if on_battery() {
+        } else if self.test.is_none() && on_battery() {
             Some("in pausa: il PC usa la batteria")
         } else {
             None

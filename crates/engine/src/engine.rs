@@ -493,6 +493,7 @@ if(navigator.mediaDevices){['getUserMedia','getDisplayMedia'].forEach(function(k
 if(f){navigator.mediaDevices[k]=function(){return f.apply(this,arguments).then(track)}}})}
 var picked=function(e){if(e.multiple)return Array.prototype.some.call(e.options,function(o){return o.selected!==o.defaultSelected});
 var d=0;for(var i=0;i<e.options.length;i++)if(e.options[i].defaultSelected)d=i;return e.selectedIndex>=0&&e.selectedIndex!==d};
+window.__chrustPw=function(e){return wasPw.has(e)};
 window.__chrustState=function(){var f=[],lost=odd,sens=false,all=document.querySelectorAll('input,textarea,select');
 for(var i=0;i<all.length&&i<2000;i++){var e=all[i],t=(e.type||'').toLowerCase(),box=t==='checkbox'||t==='radio';
 if(/^(submit|button|reset|image)$/.test(t))continue;var ac=(e.getAttribute('autocomplete')||'');
@@ -1105,6 +1106,7 @@ impl Engine {
             );
         });
         let started = std::time::Instant::now();
+        tracing::debug!("tab {id}: creo la WebView, {} gia' vive", self.tabs.len());
         let view = {
             let _awake = crate::pulse::Pulse::start();
             builder.build_as_child(parent)?
@@ -2803,6 +2805,11 @@ impl Engine {
         self.tabs.get(&id).map(|t| t.profile.as_str())
     }
 
+    /// Il frame in corso gira dentro una chiamata di WebView2: ora non si puo' creare una pagina.
+    pub fn busy(&self) -> bool {
+        crate::nested::inside_webview_call()
+    }
+
     /// Pagina vuota e invisibile nel profilo `profile`, per lavori che WebView2 fa solo da li'.
     pub fn helper_tab(
         &mut self,
@@ -2849,6 +2856,10 @@ impl Engine {
 
     /// Destroys the WebView of a tab (drop closes the controller).
     pub fn close_tab(&mut self, id: TabId) -> bool {
+        tracing::debug!(
+            "tab {id}: chiudo la WebView ({})",
+            self.tabs.contains_key(&id)
+        );
         self.notifications.borrow_mut().remove(&id);
         self.editing.borrow_mut().remove(&id);
         self.routes.last.borrow_mut().remove(&id);

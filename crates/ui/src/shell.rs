@@ -92,6 +92,16 @@ impl InfoBar {
     }
 }
 
+/// Barra del registratore di azioni: finche' lavora, "Ferma" e' sempre in vista.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RunBar {
+    pub text: String,
+    /// Scritta del pulsante di arresto.
+    pub stop: String,
+    pub buttons: Vec<(String, Action)>,
+    pub warn: bool,
+}
+
 /// Barra della finestra di un sito usato come app.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AppBar {
@@ -202,6 +212,7 @@ pub struct Shell {
     pub reader: crate::reader::ReaderState,
     /// Barra fissa sopra la pagina attiva (copie salvate).
     pub page_bar: Option<InfoBar>,
+    pub run_bar: Option<RunBar>,
     /// Presente solo nella finestra di un'app: niente schede ne' barre del browser.
     pub app_bar: Option<AppBar>,
     pub sheet_state: crate::sheet::SheetState,
@@ -294,6 +305,7 @@ impl Shell {
             sheets: Default::default(),
             sheet_images: Default::default(),
             app_bar: None,
+            run_bar: None,
             readers: Default::default(),
             reader: Default::default(),
             page_bar: None,
@@ -458,6 +470,39 @@ impl Shell {
     }
 
     /// Draws the whole chrome and returns what the application must do.
+    /// Registrazione o ripetizione in corso, con il pulsante per fermarla.
+    fn run_bar_ui(&self, ui: &mut egui::Ui, c: &Colors, out: &mut ShellOutput) {
+        let Some(bar) = &self.run_bar else {
+            return;
+        };
+        let red = egui::Color32::from_rgb(0xC6, 0x28, 0x28);
+        egui::Panel::top("run_bar")
+            .show_separator_line(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(c.surface_hover)
+                    .stroke(Stroke::new(1.0, if bar.warn { c.accent } else { c.border }))
+                    .inner_margin(egui::Margin::symmetric(12, 6)),
+            )
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    // per primo: resta in vista anche in una finestra stretta
+                    let stop = egui::RichText::new(&bar.stop).color(egui::Color32::WHITE);
+                    let stop = ui.add(egui::Button::new(stop).fill(red));
+                    crate::a11y::button(&stop, &bar.stop);
+                    if stop.clicked() {
+                        out.actions.push(Action::cmd("macro_stop", ""));
+                    }
+                    for (label, action) in &bar.buttons {
+                        if ui.button(label).clicked() {
+                            out.actions.push(action.clone());
+                        }
+                    }
+                    ui.label(egui::RichText::new(&bar.text).size(12.5).color(c.text));
+                });
+            });
+    }
+
     /// Le due barre in alto della finestra normale.
     fn top_bars(
         &mut self,
@@ -584,6 +629,7 @@ impl Shell {
                     .show(ui, |ui| self.notice_bar(ui, &bar, &colors, &mut out));
             }
 
+            self.run_bar_ui(ui, &colors, &mut out);
             if let Some(bar) = &self.page_bar {
                 egui::Panel::top("page_bar")
                     .show_separator_line(false)
@@ -678,6 +724,10 @@ impl Shell {
                     )
                     .show(ui, |ui| self.find_bar(ui, &colors, &mut out));
             }
+        }
+
+        if self.fullscreen {
+            self.run_bar_ui(ui, &colors, &mut out);
         }
 
         let mut content = Rect::NOTHING;

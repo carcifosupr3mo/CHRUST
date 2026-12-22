@@ -167,3 +167,11 @@
 - Le note modificate in Obsidian non tornano in Chrust: l'esportazione va in un verso solo.
 - L'esportazione contiene il testo delle pagine archiviate, non la copia completa ne' le immagini; i file scaricati sono collegamenti alla loro posizione, non copie.
 - **Non verificato:** l'apertura della cartella dentro Obsidian, che non e' installato su questo PC. Il formato (titoli, collegamenti `[[...]]`, evidenziazioni `==...==`) segue la sua documentazione.
+
+## Registratore di azioni
+- Solo la pagina principale: niente azioni dentro riquadri (iframe) di altri siti, trascinamenti, caricamento di file o menu che si aprono solo passando il mouse.
+- Un pulsante che invia o elimina senza dirlo (per esempio solo un'icona senza nome) puo' non essere riconosciuto: aggiungi tu "Chiedi conferma" nel passaggio.
+- Se un collegamento apre un'altra scheda, la procedura va in pausa: registra il sito in una scheda sola.
+- Il riconoscimento di pagamenti e controlli anti-robot si basa sui segni piu' comuni: resta attento a cio' che confermi.
+- Alcuni siti vietano l'automazione nelle loro condizioni d'uso: valuta tu dove usarla.
+- **Non verificato:** siti veri. La prova usa due pagine locali che imitano un modulo d'ordine.

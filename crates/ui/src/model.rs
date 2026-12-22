@@ -32,6 +32,7 @@ pub enum Tool {
     Apps,
     Archive,
     Projects,
+    Macros,
 }
 
 /// Copia completa di una pagina salvata: `chrust://copia/<uid>` (una WebView isolata).
@@ -40,7 +41,7 @@ pub const COPY_URL: &str = "chrust://copia/";
 pub const READER_URL: &str = "chrust://lettura/";
 
 /// (strumento, indirizzo, titolo, descrizione breve)
-pub const TOOLS: [(Tool, &str, &str, &str); 8] = [
+pub const TOOLS: [(Tool, &str, &str, &str); 9] = [
     (
         Tool::Timeline,
         "chrust://timeline",
@@ -88,6 +89,12 @@ pub const TOOLS: [(Tool, &str, &str, &str); 8] = [
         "chrust://projects",
         "Progetti",
         "Schede, note e materiale di un lavoro, da aprire e chiudere insieme",
+    ),
+    (
+        Tool::Macros,
+        "chrust://macros",
+        "Registratore di azioni",
+        "Registra una sequenza ripetitiva su un sito e ripetila",
     ),
 ];
 

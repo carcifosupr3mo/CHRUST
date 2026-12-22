@@ -223,6 +223,8 @@ fn data_paths(selftest: bool) -> anyhow::Result<AppPaths> {
             return Ok(AppPaths::with_root(dir));
         }
         let dir = std::env::temp_dir().join(format!("Chrust-selftest-{}", std::process::id()));
+        // resti di una prova interrotta che aveva lo stesso numero di processo
+        let _ = std::fs::remove_dir_all(&dir);
         return Ok(AppPaths::with_root(dir));
     }
     match std::env::var_os("CHRUST_DATA_DIR").filter(|d| !d.is_empty()) {

@@ -117,6 +117,7 @@ impl BrowserApp {
             Tool::Apps => self.apps_sheet(),
             Tool::Archive => self.archive_sheet(),
             Tool::Projects => self.projects_sheet(),
+            Tool::Macros => self.macros_sheet(),
         }
     }
 
@@ -125,7 +126,7 @@ impl BrowserApp {
         match tool {
             Tool::Timeline => self.timeline_reload(),
             Tool::Memory => self.memory_opened(),
-            Tool::Rules | Tool::Extensions | Tool::Apps => {}
+            Tool::Rules | Tool::Extensions | Tool::Apps | Tool::Macros => {}
             Tool::Sync => self.sync_opened(),
             Tool::Archive => self.archive_reload(),
             Tool::Projects => self.project_reload(),
@@ -146,6 +147,7 @@ impl BrowserApp {
             // a ogni tasto: senza ridisegnare la pagina, o il cursore salterebbe
             "project" if name == "project_note_text" => self.note_typed(arg),
             "project" => self.projects_command(name, arg),
+            "macro" => self.macros_command(name, arg),
             _ => return false,
         }
         true

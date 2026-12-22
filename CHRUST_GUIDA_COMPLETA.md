@@ -308,6 +308,19 @@ In `chrust://projects` (o da Ctrl+K scrivendo il nome) raccogli tutto il materia
 - **Materiale:** i download e le pagine archiviate partiti dalle schede del progetto si aggiungono da soli; segnalibri e altro si cercano e si aggiungono.
 - **Esporta per Obsidian** crea una cartella Markdown. Un file che hai modificato a mano non viene mai sovrascritto: la versione nuova si scrive accanto, con "da Chrust" nel nome.
 
+### Registratore di azioni
+
+Per rifare con un clic una sequenza noiosa su un sito. Pagina `chrust://macros`.
+
+1. Apri il sito, poi premi **Registra su ...** e approva quel sito. Fai i passaggi come al solito; se finisci su un altro sito, scegli se approvarlo.
+2. **Ferma e salva**: i passaggi si possono spostare, togliere e modificare. **Rendi variabile** fa chiedere un testo a ogni avvio.
+3. **Avvia**, anche più volte di seguito.
+
+- Prima di ogni invio o eliminazione compare la domanda: senza il tuo sì non succede nulla.
+- Se un elemento manca, è cambiato o non è chiaro quale sia, la procedura si ferma e spiega a quale passaggio.
+- Password, codici, pagamenti e controlli anti-robot non si registrano mai: in quei punti tocca a te.
+- **Ferma** resta sempre visibile in alto. Le regole automatiche non possono avviare una procedura.
+
 ### Estensioni
 Menu → **Estensioni**, o l'icona del puzzle. Chrust usa estensioni Chromium **scompattate**: scarica il file .zip dal sito dell'autore, estrailo e scegli la cartella che contiene `manifest.json`.
 
