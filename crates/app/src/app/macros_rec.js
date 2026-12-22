@@ -2,8 +2,7 @@
 // non si registrano: al loro posto resta un passaggio "tocca a te".
 if (window.__chrustRec !== KEY && window === top) {
   window.__chrustRec = KEY;
-  const post = window.ipc.postMessage.bind(window.ipc);
-  const say = step => post(JSON.stringify({ t: 'macro', key: KEY, step }));
+  const say = step => window.__chrustStep(JSON.stringify({ key: KEY, step }));
   let typing = null, enter = 0, asked = false;
   const human = why => { if (!asked) { asked = true; say({ kind: 'tu', value: why }) } };
   const guarded = e => {
@@ -31,8 +30,8 @@ if (window.__chrustRec !== KEY && window === top) {
   on('change', ev => {
     const e = ev.target;
     if (typing === e) { flush(); return }
-    if (e.tagName === 'SELECT') { if (!guarded(e)) say({ kind: 'scegli', target: describe(e), value: e.multiple ? '' : e.value }); return }
-    if (/^(checkbox|radio)$/.test(e.type)) { flush(); if (!guarded(e)) say({ kind: 'spunta', target: describe(e), value: String(e.checked) }) }
+    if (e.tagName === 'SELECT') { if (!guarded(e)) say({ kind: 'scegli', target: describe(e), value: e.multiple ? '' : e.value, send: picksSend(e, e.selectedOptions[0]), kill: picksKill(e, e.selectedOptions[0]) }); return }
+    if (/^(checkbox|radio)$/.test(e.type)) { flush(); if (!guarded(e)) say({ kind: 'spunta', target: describe(e), value: String(e.checked), send: sendWord.test(labelOf(e)), kill: killWord.test(labelOf(e)) }) }
   });
   on('keydown', ev => {
     const e = ev.target;

@@ -170,13 +170,50 @@ pub(super) fn drive(t: &mut SelfTest, app: &mut BrowserApp) {
                 app.cmd("shield_back", &tab.to_string());
             }
         }
+        // una pagina che fa di tutto per non farsi scoprire: messaggi bloccati, password in un
+        // riquadro nascosto dentro la pagina e comparsa solo dopo
+        11 => {
+            let back = app
+                .model
+                .active_tab()
+                .is_some_and(|x| x.url.ends_with("/page1.html"));
+            if until(t, fraud.is_none() && back, "torna_indietro", String::new()) {
+                let to = t.fixtures.url_on("paypal-verifica.com", "/truffa.html");
+                let _ = app.engine.load_url(tab, &to);
+                t.memo.numbers = vec![0.0];
+            }
+        }
+        12 => {
+            // coperta dal primo momento, e poi sempre
+            if fraud.is_some() {
+                t.memo.numbers[0] += 1.0;
+            } else if t.memo.numbers[0] > 0.0 {
+                t.check("mai_scoperta_dalla_pagina", false, "");
+                t.finish();
+                return;
+            }
+            if t.step_started.elapsed().as_secs() < 5 {
+                return;
+            }
+            let loaded = app
+                .model
+                .active_tab()
+                .is_some_and(|x| x.url.contains("/truffa.html"));
+            t.check(
+                "mai_scoperta_dalla_pagina",
+                loaded && t.memo.numbers[0] > 20.0 && !app.engine.is_visible(tab),
+                format!("{:?}", t.memo.numbers),
+            );
+            app.cmd("shield_back", &tab.to_string());
+            t.next();
+        }
         _ => {
             let ok = fraud.is_none()
                 && app
                     .model
                     .active_tab()
                     .is_some_and(|x| x.url.ends_with("/page1.html"));
-            if until(t, ok, "torna_indietro", String::new()) {
+            if until(t, ok, "torna_indietro_ancora", String::new()) {
                 t.finish();
             }
         }

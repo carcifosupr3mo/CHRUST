@@ -350,11 +350,13 @@ fn main() -> anyhow::Result<()> {
     if explicit_setup {
         return setup_ui::run_setup(&cli, true);
     }
-    let paths = match cli
-        .data_dir
-        .clone()
-        .filter(|d| d.is_absolute() && d.is_dir())
-    {
+    // i collegamenti di Chrust cominciano cosi': un indirizzo aperto da un altro programma non
+    // puo' indicare una cartella, ne' una di rete
+    let ours = std::env::args().nth(1).as_deref() == Some("--portable");
+    let local = |d: &std::path::PathBuf| {
+        d.is_absolute() && !d.as_os_str().to_string_lossy().starts_with("\\\\") && d.is_dir()
+    };
+    let paths = match cli.data_dir.clone().filter(|d| ours && local(d)) {
         Some(d) if cli.app.is_some() => AppPaths::with_root(d),
         _ => data_paths(cli.selftest)?,
     };

@@ -18,6 +18,8 @@ use ui::sheet::{Button, Card, Field, Part, Row, Sheet, Tone};
 use ui::shell::RunBar;
 
 pub(super) const TAG_STEP: u64 = 9_140;
+/// Funzione del mondo isolato che manda i passaggi.
+const BINDING: &str = "__chrustStep";
 const COMMON_JS: &str = include_str!("macros.js");
 const RECORD_JS: &str = include_str!("macros_rec.js");
 const RUN_JS: &str = include_str!("macros_run.js");
@@ -102,6 +104,14 @@ pub(crate) enum Phase {
     Human(String),
 }
 
+/// Domanda all'utente: vale per quell'elemento, in quella pagina, e basta.
+#[derive(Debug, Clone, PartialEq)]
+struct Asked {
+    name: String,
+    url: String,
+    navs: u32,
+}
+
 pub(crate) struct Run {
     pub(crate) tab: TabId,
     mac: Macro,
@@ -114,7 +124,9 @@ pub(crate) struct Run {
     until: Instant,
     navs: u32,
     navs_before: u32,
-    confirmed: Option<String>,
+    /// Cio' che l'utente ha approvato: elemento, pagina e numero di navigazioni.
+    confirmed: Option<Asked>,
+    asked_about: Option<Asked>,
     done: u32,
     times: u32,
     why: String,
@@ -259,6 +271,7 @@ impl BrowserApp {
         if let Err(e) = done {
             self.macros.error = format!("Procedure non salvate: {e}");
         }
+        crate::health::keep(&self.paths, "procedure.bin");
         self.tool_changed(Tool::Macros);
     }
 
@@ -299,11 +312,22 @@ impl BrowserApp {
             "macro_discard" => self.macro_record_end(false),
             "macro_run" => self.macro_start(arg),
             "macro_confirm" => {
+                let tab = self.macros.run.as_ref().map_or(0, |r| r.tab);
+                let url = self.engine.url(tab).unwrap_or_default();
                 if let Some(r) = &mut self.macros.run
-                    && let Phase::Confirm(what) = &r.phase
+                    && matches!(r.phase, Phase::Confirm(_))
                 {
-                    r.confirmed = Some(what.clone());
-                    r.phase = Phase::Act;
+                    // la pagina e' cambiata con la domanda aperta: si guarda e si chiede di nuovo
+                    let same = r
+                        .asked_about
+                        .take()
+                        .filter(|a| a.url == url && a.navs == r.navs);
+                    r.phase = if same.is_some() {
+                        Phase::Act
+                    } else {
+                        Phase::Look
+                    };
+                    r.confirmed = same;
                     r.until = Instant::now() + PATIENCE;
                 }
             }
@@ -488,7 +512,9 @@ impl BrowserApp {
             return;
         };
         // la pagina smette di ascoltare
-        let _ = self.engine.eval(r.tab, "window.__chrustRec=null");
+        let _ = self
+            .engine
+            .eval_isolated(r.tab, "window.__chrustRec=null", 0);
         if !keep {
             return;
         }
@@ -515,6 +541,12 @@ impl BrowserApp {
     /// Una pagina della scheda e' pronta: ci si mette in ascolto, se il sito e' approvato.
     pub(super) fn macro_page(&mut self, tab: TabId) {
         let host = self.page_host(tab);
+        if self.macros.run.as_ref().is_some_and(|r| r.tab == tab) && !host.is_empty() {
+            // da subito si tiene conto dei campi che nascono password e poi si mostrano
+            let _ = self
+                .engine
+                .eval_isolated(tab, &format!("(()=>{{{COMMON_JS}}})()"), 0);
+        }
         let Some(r) = self.macros.rec.as_mut().filter(|r| r.tab == tab) else {
             return;
         };
@@ -530,16 +562,24 @@ impl BrowserApp {
             "(()=>{{const KEY={};{COMMON_JS}\n{RECORD_JS}}})()",
             json!(r.key)
         );
-        let _ = self.engine.eval(tab, &js);
+        if let Err(e) = self.engine.listen_isolated(tab, BINDING) {
+            tracing::warn!("registratore non in ascolto: {e}");
+        }
+        let _ = self.engine.eval_isolated(tab, &js, 0);
     }
 
-    /// Passaggio arrivato dalla pagina.
-    pub(super) fn macro_step_in(&mut self, tab: TabId, v: &Value, source: &str) {
+    /// Passaggio arrivato dal mondo isolato della pagina.
+    pub(super) fn macro_step_in(&mut self, tab: TabId, name: &str, payload: &str) {
+        if name != BINDING || payload.len() > 64 * 1024 {
+            return;
+        }
+        let v: Value = serde_json::from_str(payload).unwrap_or_default();
+        let host = self.page_host(tab);
         let Some(r) = self.macros.rec.as_mut().filter(|r| r.tab == tab) else {
             return;
         };
         if v["key"].as_str() != Some(r.key.as_str())
-            || !r.mac.sites.contains(&host_of(source))
+            || !r.mac.sites.contains(&host)
             || r.mac.steps.len() >= MAX_STEPS
         {
             return;
@@ -654,6 +694,7 @@ impl BrowserApp {
             navs: 0,
             navs_before: 0,
             confirmed: None,
+            asked_about: None,
             done: 0,
             times,
             why: String::new(),
@@ -919,10 +960,7 @@ impl BrowserApp {
         let js = format!(
             "(()=>{{const SEQ={seq},STEP={step},LOOK={look},CHECK={check};{COMMON_JS}\n{RUN_JS}}})()"
         );
-        let ask = json!({"expression": js, "returnByValue": true}).to_string();
-        let _ = self
-            .engine
-            .devtools(tab, "Runtime.evaluate", &ask, TAG_STEP);
+        let _ = self.engine.eval_isolated(tab, &js, TAG_STEP);
     }
 
     /// La pagina ha risposto: si agisce, si chiede conferma, si riprova o ci si ferma.
@@ -932,6 +970,8 @@ impl BrowserApp {
             .and_then(|t| serde_json::from_str::<Value>(&t).ok())
             .and_then(|v| serde_json::from_str(v["result"]["value"].as_str()?).ok())
             .unwrap_or_default();
+        let url = self.engine.url(tab).unwrap_or_default();
+        let host = self.page_host(tab);
         let Some(r) = self.macros.run.as_mut().filter(|r| r.tab == tab) else {
             return;
         };
@@ -943,7 +983,18 @@ impl BrowserApp {
             return;
         }
         r.asked = None;
+        // la pagina che ha risposto dev'essere quella approvata: puo' essere cambiata nel frattempo
+        let from = reply["host"].as_str().unwrap_or("").to_ascii_lowercase();
+        if !r.mac.sites.contains(&host) || !r.mac.sites.contains(&from) {
+            r.next = Instant::now() + RETRY;
+            return;
+        }
         let name = short(reply["name"].as_str().unwrap_or(""), 60);
+        let here = Asked {
+            name: name.clone(),
+            url: url.clone(),
+            navs: r.navs,
+        };
         if reply["ok"] != true {
             let why = reply["why"].as_str().unwrap_or("");
             r.why = format!("{why}\t{}", reply["now"].as_str().unwrap_or(""));
@@ -973,6 +1024,7 @@ impl BrowserApp {
                     } else {
                         format!("\"{name}\"")
                     };
+                    r.asked_about = Some(here);
                     Phase::Confirm(what)
                 } else {
                     Phase::Act
@@ -980,15 +1032,14 @@ impl BrowserApp {
             }
             Phase::Act => {
                 let sends = reply["send"] == true || reply["kill"] == true || s.send || s.kill;
-                let same = r.confirmed.as_ref().is_some_and(|c| c.contains(&name));
+                let same = r.confirmed.as_ref() == Some(&here);
                 if sends && !same {
                     // il pulsante e' cambiato dopo la conferma: si richiede
                     r.phase = Phase::Look;
                     r.confirmed = None;
                     return;
                 }
-                let value = fill(&s.value, &r.vals).unwrap_or_default();
-                self.macro_gesture(tab, &s, &value, &reply);
+                self.macro_gesture(tab, &s, &reply);
             }
             Phase::Check => {
                 r.phase = Phase::Settle(false);
@@ -999,7 +1050,7 @@ impl BrowserApp {
     }
 
     /// I gesti passano dal motore, come quelli veri.
-    fn macro_gesture(&mut self, tab: TabId, s: &Step, value: &str, reply: &Value) {
+    fn macro_gesture(&mut self, tab: TabId, s: &Step, reply: &Value) {
         let send = |app: &Self, method: &str, p: Value| {
             let _ = app.engine.devtools(tab, method, &p.to_string(), 0);
         };
@@ -1016,9 +1067,6 @@ impl BrowserApp {
                             json!({"type": kind, "x": x, "y": y, "button": button, "clickCount": 1}),
                         );
                     }
-                }
-                "scrivi" if !value.is_empty() => {
-                    send(self, "Input.insertText", json!({ "text": value }));
                 }
                 "invio" => {
                     for kind in ["keyDown", "keyUp"] {

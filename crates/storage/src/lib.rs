@@ -16,7 +16,7 @@ pub use copy::{copy_database, restore_database};
 pub use db::{BookmarkRow, Db, DownloadRow, HistoryRow, ImportedBookmark, ImportedVisit, now_ms};
 pub use memory::{Memory, MemoryHit, MemoryStats};
 pub use projects::{ProjectItem, ProjectNote, ProjectRow};
-pub use repair::{database_ok, database_rows, salvage};
+pub use repair::{database_ok, database_rows, forget_missing, salvage};
 pub use timeline::TimelineRow;
 
 #[derive(Debug, thiserror::Error)]

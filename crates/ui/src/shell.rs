@@ -1720,9 +1720,11 @@ fn fraud_page(
     );
     ui.add_space(6.0);
     ui.label(
-        egui::RichText::new("Chiede una password. Non scriverla finche' non hai controllato.")
-            .size(14.0)
-            .color(c.text),
+        egui::RichText::new(
+            "Non scrivere password o altri dati finche' non hai controllato l'indirizzo.",
+        )
+        .size(14.0)
+        .color(c.text),
     );
     ui.add_space(14.0);
     for r in &f.reasons {

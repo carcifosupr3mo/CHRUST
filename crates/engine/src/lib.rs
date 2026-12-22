@@ -6,6 +6,7 @@
 pub mod capture;
 pub mod engine;
 pub mod extensions;
+mod isolated;
 pub mod keys;
 mod nested;
 mod pulse;

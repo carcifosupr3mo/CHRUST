@@ -260,6 +260,50 @@ pub(super) fn drive(t: &mut SelfTest, app: &mut BrowserApp) {
                     .is_some_and(|b| b.stop == "Ferma"),
                 "",
             );
+            // con la domanda aperta la scheda passa a un'altra pagina dello stesso sito
+            let tab = app.macros.run.as_ref().map_or(0, |r| r.tab);
+            let to = t.fixtures.url("/procedura.html?altra#due");
+            let _ = app.engine.load_url(tab, &to);
+            t.goto(70);
+        }
+        70 => {
+            let tab = app.macros.run.as_ref().map_or(0, |r| r.tab);
+            let there = app
+                .model
+                .tab(tab)
+                .is_some_and(|x| x.url.contains("?altra") && !x.loading);
+            if !there || !t.settled(20) {
+                if t.step_started.elapsed() > STEP_TIMEOUT {
+                    until(
+                        t,
+                        false,
+                        "altra_pagina_con_la_domanda_aperta",
+                        String::new(),
+                    );
+                    t.finish();
+                }
+                return;
+            }
+            app.cmd("macro_confirm", "");
+            t.check(
+                "la_conferma_vale_solo_per_quella_pagina",
+                app.macros
+                    .run
+                    .as_ref()
+                    .is_some_and(|r| r.phase == Phase::Look),
+                "",
+            );
+            t.goto(71);
+        }
+        71 => {
+            if !t.settled(40) {
+                return;
+            }
+            t.check(
+                "si_richiede_prima_di_premere",
+                count("ricevuto") == 0 && confirming(app),
+                format!("{:?}", outcome(app)),
+            );
             app.cmd("macro_stop", "");
             t.check(
                 "fermata_senza_inviare",
@@ -268,7 +312,7 @@ pub(super) fn drive(t: &mut SelfTest, app: &mut BrowserApp) {
             );
             start(app, 20);
             t.memo.numbers = vec![t.step_started.elapsed().as_secs_f64()];
-            t.next();
+            t.goto(8);
         }
         // 20 ripetizioni: la conferma la da' il selftest, come farebbe l'utente
         8 => {

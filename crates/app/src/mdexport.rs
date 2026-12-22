@@ -161,7 +161,7 @@ pub fn from_page(text: &str, kinds: &str, marks: &[(usize, usize)]) -> String {
                 line += "==";
                 open = false;
             }
-            if kind != b'c' && matches!(c, '<' | '*' | '_' | '`' | '[' | ']') {
+            if kind != b'c' && matches!(c, '\\' | '<' | '*' | '_' | '`' | '[' | ']') {
                 line.push('\\');
             }
             line.push(*c);
@@ -193,7 +193,7 @@ pub fn from_page(text: &str, kinds: &str, marks: &[(usize, usize)]) -> String {
 pub fn link(title: &str, url: &str) -> String {
     let t: String = title
         .chars()
-        .map(|c| if "[]\n\r".contains(c) { ' ' } else { c })
+        .map(|c| if "[]<>\\`\n\r".contains(c) { ' ' } else { c })
         .collect();
     let u = url
         .replace(' ', "%20")
@@ -274,6 +274,9 @@ mod tests {
             md,
             "# Titolo\n\nUn \\*==testo\\* lungo==\n\n- uno\n- due\n\n```\nlet a = 1;\n```\n\n\\# non un titolo"
         );
+        // un tag scritto nella pagina resta testo, anche con la barra davanti
+        assert_eq!(from_page("\\<img src=x>", "p", &[]), "\\\\\\<img src=x>");
+        assert!(!link("<img src=x>", "https://x.example/").contains('<'));
         assert_eq!(
             link("A [b]", "https://x.example/a (1)"),
             "[A  b](https://x.example/a%20%281%29)"

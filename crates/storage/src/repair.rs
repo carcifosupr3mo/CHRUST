@@ -62,6 +62,19 @@ pub fn database_ok(path: &Path, deep: bool) -> bool {
     }
 }
 
+/// Toglie da una copia di sicurezza le pagine che nella cronologia non ci sono piu'.
+pub fn forget_missing(copy: &Path, live: &Path) -> Result<()> {
+    let c = Connection::open_with_flags(copy, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    c.busy_timeout(Duration::from_secs(5))?;
+    c.execute("ATTACH DATABASE ?1 AS vivo", [live.to_string_lossy()])?;
+    c.execute_batch(
+        "PRAGMA secure_delete = ON;
+         DELETE FROM history WHERE url NOT IN (SELECT url FROM vivo.history);
+         DETACH DATABASE vivo;",
+    )?;
+    Ok(())
+}
+
 /// Righe di dati nel database, 0 se non si legge.
 pub fn database_rows(path: &Path) -> usize {
     let Ok(c) = read_only(path) else { return 0 };

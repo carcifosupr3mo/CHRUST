@@ -31,6 +31,9 @@ const DIFF_LINES: usize = 400;
 
 /// Testo principale della pagina, un tipo e un paragrafo alla volta. Niente valori dei campi.
 const READ_JS: &str = r#"(()=>{
+// alcuni siti copiano la password scritta nell'attributo `value`: per il tempo della copia si toglie
+if(!window.__chrustHold){const h=[...document.querySelectorAll('input[value]')].filter(e=>e.type==='password'||/cc-|one-time/.test(e.autocomplete||'')||(window.__chrustPw&&window.__chrustPw(e))).map(e=>[e,e.getAttribute('value')]);
+h.forEach(([e])=>e.removeAttribute('value'));window.__chrustHold=h;setTimeout(()=>{(window.__chrustHold||[]).forEach(([e,v])=>e.setAttribute('value',v));window.__chrustHold=null},6000)}
 const KIND={H1:'1',H2:'2',H3:'3',H4:'3',H5:'3',H6:'3',P:'p',LI:'l',BLOCKQUOTE:'q',PRE:'c',FIGCAPTION:'q',DT:'3',DD:'p',TD:'p',TH:'3'};
 const SKIP='nav,aside,footer,script,style,noscript,template,form,button,select,textarea,svg,[role=navigation],[role=banner],[role=complementary],[aria-hidden=true],[hidden]';
 const seen=e=>!e.checkVisibility||e.checkVisibility();
@@ -285,6 +288,8 @@ impl BrowserApp {
         let Some(half) = self.archive.saving.remove(&tab) else {
             return;
         };
+        let back = "(window.__chrustHold||[]).forEach(([e,v])=>e.setAttribute('value',v));window.__chrustHold=null";
+        let _ = self.engine.eval(tab, back);
         let (url, title) = self
             .model
             .tab(tab)

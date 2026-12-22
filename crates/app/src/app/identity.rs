@@ -190,6 +190,7 @@ impl BrowserApp {
             && used_once
         {
             tracing::info!("profilo {id} da eliminare: {e}");
+            self.remember_wipe(id);
             self.wipes.push(Wipe {
                 profile: id.to_string(),
                 at: Instant::now() + PAUSE,
@@ -219,6 +220,66 @@ impl BrowserApp {
         self.keepers.retain(|k| self.engine.has_tab(*k));
         self.feat.settings.identities.retain(|i| i.id != id);
         true
+    }
+
+    fn wipes_file(&self) -> std::path::PathBuf {
+        self.paths.root().join("da-eliminare.json")
+    }
+
+    /// Scritto prima di togliere l'identita' dall'elenco: se Chrust si chiude a meta', i dati si
+    /// cancellano al prossimo avvio.
+    fn remember_wipe(&self, id: &str) {
+        let mut list: Vec<String> = std::fs::read(self.wipes_file())
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        if !list.iter().any(|x| x == id) {
+            list.push(id.to_string());
+        }
+        let done = serde_json::to_vec(&list)
+            .ok()
+            .map(|b| common::fsutil::write_atomic(&self.wipes_file(), &b));
+        if !matches!(done, Some(Ok(()))) {
+            tracing::warn!("identita' da eliminare non annotata");
+        }
+    }
+
+    /// All'avvio: i dati rimasti di identita' eliminate. Un'identita' tornata nell'elenco (per
+    /// esempio da una copia di sicurezza) non si tocca.
+    pub(super) fn load_wipes(&mut self) {
+        let Some(list) = std::fs::read(self.wipes_file())
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Vec<String>>(&b).ok())
+        else {
+            return;
+        };
+        let left: Vec<String> = list
+            .into_iter()
+            .filter(|id| {
+                let i = IdentityDef {
+                    id: id.clone(),
+                    ..Default::default()
+                };
+                i.has_safe_id()
+                    && self.model.identity(id).is_none()
+                    && self.identity_data(id).exists()
+            })
+            .collect();
+        if left.is_empty() {
+            let _ = std::fs::remove_file(self.wipes_file());
+            return;
+        }
+        for id in left {
+            self.wipes.push(Wipe {
+                profile: id,
+                // prima la finestra e le schede
+                at: Instant::now() + Duration::from_secs(5),
+                wait_pid: None,
+                tab: None,
+                deleted: false,
+            });
+        }
+        self.ctx.request_repaint_after(Duration::from_secs(5));
     }
 
     /// Elimina identita' e dati per conto di un'altra funzione; `pid`: il processo che la sta

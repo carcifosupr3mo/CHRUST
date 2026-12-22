@@ -5,6 +5,7 @@ use super::BrowserApp;
 use crate::webapps::{self, WebApp};
 use common::settings::{IdentityDef, WorkspaceDef};
 use engine::TabId;
+use std::time::{Duration, Instant};
 use ui::Action;
 use ui::model::Tool;
 use ui::sheet::{Button, Card, Part, Row, Sheet, Tone};
@@ -12,6 +13,8 @@ use ui::sheet::{Button, Card, Part, Row, Sheet, Tone};
 /// Etichetta della risposta con l'icona del sito.
 pub(super) const TAG_ICON: u64 = 9_120;
 /// Icona grande quanto basta per 256 px, in base64.
+/// Finestre in piu' che un'app puo' avere aperte insieme.
+const MAX_WINDOWS: usize = 5;
 const MAX_ICON: usize = 4 * 1024 * 1024;
 
 #[derive(Default)]
@@ -20,6 +23,8 @@ pub(crate) struct WebApps {
     pub(crate) error: String,
     /// App in attesa dell'icona chiesta alla pagina: (scheda, app).
     waiting: Option<(TabId, WebApp)>,
+    /// Altre finestre aperte da questa.
+    opened: Vec<(Instant, std::process::Child)>,
     /// Finestra dell'app: ultima misura salvata.
     size: Option<(u32, u32)>,
 }
@@ -79,6 +84,7 @@ impl BrowserApp {
         if let Err(e) = webapps::save(&self.paths, &self.webapps.list) {
             self.webapps.error = format!("Elenco non salvato: {e}");
         }
+        crate::health::keep(&self.paths, "apps.json");
         self.tool_changed(Tool::Apps);
     }
 
@@ -455,8 +461,21 @@ impl BrowserApp {
             return false;
         };
         if webapps::in_scope(&app.url, url) {
-            if let Err(e) = webapps::spawn(self.paths.root(), &app.id, Some(url)) {
-                self.shell.notice = Some(format!("Finestra non aperta: {e}"));
+            // ogni finestra e' un processo: una pagina non puo' aprirne a raffica
+            self.webapps
+                .opened
+                .retain_mut(|(_, c)| matches!(c.try_wait(), Ok(None)));
+            let recent = |t: &Instant| t.elapsed() < Duration::from_secs(2);
+            if self.webapps.opened.len() >= MAX_WINDOWS
+                || self.webapps.opened.last().is_some_and(|(t, _)| recent(t))
+            {
+                self.shell.notice =
+                    Some("Questa pagina apre troppe finestre: richiesta ignorata".into());
+                return true;
+            }
+            match webapps::spawn(self.paths.root(), &app.id, Some(url)) {
+                Ok(c) => self.webapps.opened.push((Instant::now(), c)),
+                Err(e) => self.shell.notice = Some(format!("Finestra non aperta: {e}")),
             }
         } else {
             self.app_to_browser(url);

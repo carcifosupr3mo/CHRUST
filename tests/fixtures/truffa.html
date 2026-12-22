@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="it">
+<head><meta charset="utf-8"><title>Fixture Truffa</title>
+<script>
+// ostile: prova a zittire il browser e a nascondere il campo password
+try { window.chrome.webview.postMessage = () => {} } catch {}
+try { Object.defineProperty(window, 'ipc', { value: { postMessage() {} } }) } catch {}
+JSON.stringify = () => '{}';
+Document.prototype.querySelector = () => null;
+</script>
+</head>
+<body>
+<h1>Accedi</h1>
+<div id="ospite"></div>
+<img src="/lenta.png" alt="">
+<script>
+const chiuso = document.getElementById('ospite').attachShadow({ mode: 'closed' });
+setTimeout(() => { chiuso.innerHTML = '<input type="password" placeholder="Password">' }, 2000);
+</script>
+</body>
+</html>

@@ -198,6 +198,12 @@ pub enum EngineEvent {
         tag: u64,
         result: Result<String, String>,
     },
+    /// Messaggio dal mondo isolato (`Engine::listen_isolated`).
+    Binding {
+        tab: TabId,
+        name: String,
+        payload: String,
+    },
     /// Risposta a `Engine::ask_permissions`: (tipo, consentito).
     Permissions {
         tab: TabId,
@@ -254,6 +260,13 @@ impl Routes {
                         .is_some_and(|h| h.ends_with('.'))
             })
             .cloned()
+    }
+
+    /// `url` appartiene a un sito che deve aprirsi in un altro profilo.
+    fn elsewhere(&self, profile: &str, url: &str) -> bool {
+        self.domain_of(&host_of(url)).is_some_and(|(_, want)| {
+            want != profile && !(want == ANY_TEMPORARY && profile.starts_with("tmp-"))
+        })
     }
 
     /// Vero se la navigazione va fermata e valutata: si entra in un sito che ha una
@@ -448,7 +461,9 @@ if(c.brands)c.brands=mapB(c.brands,false);if(c.fullVersionList)c.fullVersionList
 return c}):Promise.resolve({brands:br,mobile:false,platform:'Windows'})}};
 Object.defineProperty(Navigator.prototype,'userAgentData',{get:function(){return proxy},configurable:true});
 }}catch(e){}
-var post=function(o){try{window.ipc.postMessage(JSON.stringify(o))}catch(e){}};
+var web=window.chrome&&window.chrome.webview,send=web?web.postMessage.bind(web):function(s){window.ipc.postMessage(s)},text=JSON.stringify,later=setTimeout.bind(window),
+ask=Document.prototype.querySelector;
+var post=function(o){try{send(text(o))}catch(e){}};
 var loc=function(k){post({t:'loc',href:location.href,title:document.title,k:k,top:window===window.top})};
 [['pushState','push'],['replaceState','replace']].forEach(function(m){var f=history[m[0]];history[m[0]]=function(){var a=location.href;var r=f.apply(this,arguments);
 if(location.href!==a||m[1]==='push')post({t:'loc',href:location.href,title:document.title,k:m[1],top:window===window.top});setTimeout(function(){loc('')},0);return r}});
@@ -462,7 +477,7 @@ addEventListener('DOMContentLoaded',scan);addEventListener('load',function(){set
 var dirty=false,odd=false,inner=null,wasPw=new WeakSet(),wait=0;
 document.addEventListener('input',function(e){var x=e.target;if(!(x instanceof HTMLInputElement||x instanceof HTMLTextAreaElement||x instanceof HTMLSelectElement))odd=true;
 if(!dirty){dirty=true;post({t:'dirty',v:true})}},true);
-document.addEventListener('focusin',function(e){if(e.target&&e.target.type==='password'){if(!wasPw.has(e.target))setTimeout(pw,0);wasPw.add(e.target)}},true);
+document.addEventListener('focusin',function(e){var f=e.composedPath()[0]||e.target;if(f&&f.type==='password'){wasPw.add(f);post({t:'pw',v:true})}},true);
 try{new MutationObserver(function(l){l.forEach(function(m){if(String(m.oldValue).toLowerCase()==='password')wasPw.add(m.target)})})
 .observe(document,{subtree:true,attributes:true,attributeFilter:['type'],attributeOldValue:true})}catch(e){}
 if(window===window.top)document.addEventListener('scroll',function(e){if(e.target!==document&&e.target.scrollHeight>e.target.clientHeight+200)inner=e.target;
@@ -494,8 +509,8 @@ post({t:'login',user:u?u.value:'',pass:p.value})};
 document.addEventListener('submit',cred,true);
 document.addEventListener('click',function(e){var b=e.target&&e.target.closest&&e.target.closest('button,input[type=submit]');
 if(b&&b.form&&b.form.querySelector('input[type=password]'))cred()},true);
-var pw=function(){var v=!!document.querySelector('input[type=password]');if(top||v)post({t:'pw',v:v})};
-addEventListener('DOMContentLoaded',pw);addEventListener('load',function(){setTimeout(pw,1200)});
+var pw=function(){var v=!!ask.call(document,'input[type=password]');if(top||v)post({t:'pw',v:v})};
+addEventListener('DOMContentLoaded',pw);addEventListener('load',function(){later(pw,1200)});
 var live=0,mediaOn=false;
 var track=function(st){try{var ts=st.getTracks();live+=ts.length;if(!mediaOn&&live>0){mediaOn=true;post({t:'media',v:true})}
 ts.forEach(function(t){var over=false,end=function(){if(over)return;over=true;live--;if(live<=0&&mediaOn){mediaOn=false;live=0;post({t:'media',v:false})}},stop=t.stop;
@@ -588,6 +603,8 @@ struct Tab {
     /// Attiva per la pagina ma non mostrata: sotto si vede cio' che disegna egui.
     covered: bool,
     /// Lasciata dall'utente ma ancora attiva fino a qui, per fotografarla.
+    /// Ha gia' il gestore dei messaggi dal mondo isolato.
+    listening: bool,
     linger: Option<std::time::Instant>,
 }
 
@@ -1006,6 +1023,7 @@ impl Engine {
         });
         let (e3, w3) = (ev.clone(), wk.clone());
         let offline = opts.offline;
+        let (popup_routes, popup_profile) = (self.routes.clone(), opts.profile.clone());
         builder = builder.with_new_window_req_handler(move |url, features| {
             if offline {
                 Self::push(&e3, &w3, EngineEvent::OfflineLink { url });
@@ -1013,7 +1031,9 @@ impl Engine {
             }
             // finestra popup vera (window.open con dimensioni: accessi aziendali, SSO, pagamenti):
             // si apre come popup di WebView2 e mantiene il legame con la pagina che l'ha aperta
-            if features.size.is_some() || features.position.is_some() {
+            // ma mai nel profilo sbagliato: un sito usa e getta lascerebbe li' i suoi dati
+            let wrong_place = popup_routes.elsewhere(&popup_profile, &url);
+            if (features.size.is_some() || features.position.is_some()) && !wrong_place {
                 tracing::info!(
                     "scheda {id}: popup aperto ({})",
                     url.split(['?', '#']).next().unwrap_or("")
@@ -1127,7 +1147,8 @@ impl Engine {
             started.elapsed().as_millis()
         );
         let blocked = Rc::new(std::cell::Cell::new(0u32));
-        self.install_filter_hook(id, &view, blocked.clone(), opts.offline);
+        let only = opts.offline.then(|| url.to_ascii_lowercase());
+        self.install_filter_hook(id, &view, blocked.clone(), only);
         self.install_accelerator_hook(id, &view);
         self.install_com_hooks(id, &view);
         self.install_download_guard(id, &view);
@@ -1151,6 +1172,7 @@ impl Engine {
                 clip: (None, Vec::new()),
                 covered: false,
                 linger: None,
+                listening: false,
             },
         );
         if opts.offline {
@@ -1666,7 +1688,7 @@ impl Engine {
         id: TabId,
         view: &WebView,
         blocked: Rc<std::cell::Cell<u32>>,
-        offline: bool,
+        only: Option<String>,
     ) {
         use webview2_com::Microsoft::Web::WebView2::Win32::*;
         use webview2_com::{WebResourceRequestedEventHandler, take_pwstr};
@@ -1708,7 +1730,12 @@ impl Engine {
                 let mut uri = PWSTR::null();
                 request.Uri(&mut uri)?;
                 let url = take_pwstr(uri);
-                if offline && !url.to_ascii_lowercase().starts_with("file:") {
+                // una copia salvata chiede solo il proprio file: ne' rete, ne' altri file del PC
+                let same = |own: &String| {
+                    let asked = url.to_ascii_lowercase();
+                    asked.split('#').next().unwrap_or("") == own
+                };
+                if only.as_ref().is_some_and(|own| !same(own)) {
                     let resp = env.CreateWebResourceResponse(
                         None::<&IStream>,
                         403,
@@ -2816,6 +2843,23 @@ impl Engine {
         self.tabs.get(&id).map(|t| t.profile.as_str())
     }
 
+    pub(crate) fn core(
+        &self,
+        id: TabId,
+    ) -> Result<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2, EngineError> {
+        Ok(self.tab(id)?.view.webview())
+    }
+
+    pub(crate) fn listening(&self, id: TabId) -> bool {
+        self.tabs.get(&id).is_some_and(|t| t.listening)
+    }
+
+    pub(crate) fn set_listening(&mut self, id: TabId) {
+        if let Some(t) = self.tabs.get_mut(&id) {
+            t.listening = true;
+        }
+    }
+
     fn permissions_of(
         &self,
         id: TabId,
@@ -2995,7 +3039,8 @@ fn thaw_view(view: &WebView) {
 }
 
 fn host_of(url: &str) -> String {
-    url.split("://")
+    let place = url
+        .split("://")
         .nth(1)
         .unwrap_or("")
         .split(['/', '?', '#'])
@@ -3003,11 +3048,13 @@ fn host_of(url: &str) -> String {
         .unwrap_or("")
         .split('@')
         .next_back()
-        .unwrap_or("")
-        .split(':')
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase()
+        .unwrap_or("");
+    let host = match place.find(']') {
+        Some(end) if place.starts_with('[') => &place[..=end],
+        _ => place.split(':').next().unwrap_or(""),
+    };
+    // `sito.com.` e' lo stesso sito di `sito.com`
+    host.trim_end_matches('.').to_ascii_lowercase()
 }
 
 /// `ICoreWebView2_19::SetMemoryUsageTargetLevel`; false se il runtime e' troppo vecchio.

@@ -29,7 +29,7 @@ const KEEP_COPIES: usize = 2;
 
 /// File di dati copiati prima di un aggiornamento, oltre al database. Un test controlla che
 /// ogni file usato dal programma stia qui o tra quelli esclusi di proposito.
-const DATA_FILES: [&str; 16] = [
+const DATA_FILES: [&str; 17] = [
     "settings.toml",
     "theme.toml",
     "session.json",
@@ -47,6 +47,7 @@ const DATA_FILES: [&str; 16] = [
     "procedure.bin",
     "siti.bin",
     "sites.json",
+    "da-eliminare.json",
     "filters/user.txt",
 ];
 

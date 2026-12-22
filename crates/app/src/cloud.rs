@@ -1074,9 +1074,16 @@ impl Worker {
             .cloned()
             .collect();
         let known_here = known.to_vec();
+        let root = self.root.clone();
         let _ = self.storage.query(move |db| {
             for w in &news {
                 apply_wipe(db, w);
+            }
+            if !news.is_empty() {
+                // cancellata su un altro PC: via anche dalle copie di sicurezza di questo
+                std::thread::spawn(move || {
+                    crate::health::forget_history(&common::paths::AppPaths::with_root(root));
+                });
             }
             // cio' che l'utente ha cancellato mentre la sincronizzazione era in corso: chi l'ha
             // unito non lo sapeva

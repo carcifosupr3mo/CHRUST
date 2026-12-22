@@ -77,6 +77,8 @@ struct Clean {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Traces {
     pub(crate) host: String,
+    /// Origine a cui si riferiscono i permessi mostrati.
+    origin: String,
     tab: TabId,
     pub(crate) cookies: Option<usize>,
     pub(crate) bytes: Option<u64>,
@@ -169,6 +171,7 @@ impl BrowserApp {
         if let Err(e) = done {
             self.shell.notice = Some(format!("Scelta non salvata: {e}"));
         }
+        crate::health::keep(&self.paths, "sites.json");
         self.apply_routes();
         self.tool_changed(Tool::Sites);
     }
@@ -258,8 +261,7 @@ impl BrowserApp {
             "site_permission" => {
                 let tr = self.sites.traces.clone();
                 if let (Ok(kind), true) = (arg.parse::<i32>(), self.engine.has_tab(tr.tab)) {
-                    let url = self.engine.url(tr.tab).unwrap_or_default();
-                    if let Err(e) = self.engine.set_permission(tr.tab, &url, kind, None) {
+                    if let Err(e) = self.engine.set_permission(tr.tab, &tr.origin, kind, None) {
                         self.shell.notice = Some(format!("Permesso non revocato: {e}"));
                     }
                     self.sites.traces.permissions.retain(|(k, _)| *k != kind);
@@ -311,8 +313,18 @@ impl BrowserApp {
             .filter(|t| !t.is_native() && !t.is_temporary() && site(&host_of(&t.url)) == place)
             .map(|t| (t.id, self.profile_of(t)))
             .collect();
-        let mut profiles: BTreeSet<String> = here.iter().map(|(_, p)| p.clone()).collect();
-        profiles.insert(self.model.active_ws.clone());
+        // ovunque possa aver lasciato qualcosa, non solo dove e' aperto adesso
+        let own = |id: &String| !id.starts_with(IdentityDef::SITE) && !IdentityDef::is_temp_id(id);
+        let mut profiles: BTreeSet<String> = self
+            .model
+            .workspaces
+            .iter()
+            .map(|w| w.id.clone())
+            .chain(self.model.identities.iter().map(|i| i.id.clone()))
+            .filter(own)
+            .filter(|id| self.identity_data(id).exists())
+            .collect();
+        profiles.extend(here.iter().map(|(_, p)| p.clone()));
         // le sue schede aperte ripartono al posto giusto, senza dati
         for (tab, _) in here {
             self.engine.close_tab(tab);
@@ -603,8 +615,10 @@ impl BrowserApp {
             self.sites.traces = Traces::default();
             return;
         };
+        let origin = url.splitn(4, '/').take(3).collect::<Vec<_>>().join("/");
         self.sites.traces = Traces {
             host: host_of(&url),
+            origin: origin.clone(),
             tab,
             ..Default::default()
         };
@@ -615,7 +629,6 @@ impl BrowserApp {
         let _ = self
             .engine
             .devtools(tab, "Network.getCookies", &urls, TAG_COOKIES);
-        let origin = url.splitn(4, '/').take(3).collect::<Vec<_>>().join("/");
         let ask = json!({ "origin": origin }).to_string();
         let _ = self
             .engine

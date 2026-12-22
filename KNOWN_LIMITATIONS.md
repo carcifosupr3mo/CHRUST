@@ -178,8 +178,8 @@
 
 ## Scudo anti-truffa
 - Riconosce i nomi, non il contenuto: una copia perfetta su un dominio che non somiglia a nessuno dei tuoi non viene coperta (resta l'avviso della prima volta e SmartScreen).
-- Interviene quando nella pagina c'e' un campo password: un sito che chiede prima solo l'utente viene controllato al passo della password.
-- Se la password sta in un riquadro (iframe), si giudica l'indirizzo della pagina che lo contiene.
+- Un'imitazione viene coperta appena si apre, anche se non chiede ancora una password: su quel sito puoi sempre scegliere "Ho controllato".
+- Le finestrelle aperte da un sito (popup di accesso) non hanno la barra di Chrust e non vengono coperte; ci pensa SmartScreen.
 - "Prima volta" si basa sulla cronologia: con meno di 30 pagine in cronologia, o dopo averla cancellata, l'avviso e' meno preciso.
 - I falsi allarmi noti del set di prova sono `titter.com` e `revolt.tv`: basta approvarli una volta.
 

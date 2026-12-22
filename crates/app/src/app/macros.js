@@ -1,11 +1,23 @@
 // Riconoscimento degli elementi per il registratore di azioni: la stessa logica descrive un
 // elemento mentre si registra e lo ritrova mentre si ripete. Se i segni non portano tutti allo
 // stesso elemento ci si ferma: mai scegliere "quello che somiglia di piu'".
+// Mondo isolato: il sito non vede queste funzioni. Qui si ricordano i campi che sono stati
+// password anche solo per un momento, comparsi prima o dopo.
+const seenPw = window.__chrustSeen || (window.__chrustSeen = (() => {
+  const seen = new WeakSet(), sel = 'input[type=password]';
+  const add = n => { if (n.nodeType !== 1) return; if (n.matches(sel)) seen.add(n); n.querySelectorAll(sel).forEach(e => seen.add(e)) };
+  if (document.documentElement) add(document.documentElement);
+  new MutationObserver(l => l.forEach(m => {
+    if (m.type === 'attributes') { if (String(m.oldValue).toLowerCase() === 'password' || m.target.type === 'password') seen.add(m.target) }
+    else m.addedNodes.forEach(add);
+  })).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['type'], attributeOldValue: true });
+  return seen;
+})());
 const norm = s => String(s || '').replace(/\s+/g, ' ').trim().slice(0, 120);
 const auto = s => /\d{4,}|[0-9a-f]{8,}|^:r|^(ember|react|mui|radix|headlessui)/i.test(s);
 const secretName = /pass|pwd|\bpw\b|\bpin\b|otp|cvv|cvc|csc|iban|secret|segret|one-time|cc-|card.?num|numero.?(di.?|della.?)?carta|(security|verif|auth)\w*.?code|codice.?(di.?)?(sicur|verif|acces)/i;
-const sendWord = /\b(invia|invio|manda|spedisci|pubblica|conferma|ordina|acquista|compra|paga|prenota|iscriviti|firma|accetta|send|submit|publish|post|confirm|order|buy|pay|book|sign|agree|place)\b/i;
-const killWord = /\b(elimina\w*|cancella\w*|rimuov\w*|svuota\w*|distrugg\w*|disdici|disattiva|delete|remove|erase|clear|destroy|discard|deactivate)\b/i;
+const sendWord = /\b(invia|invio|manda|spedisci|pubblica|conferma|ordina|acquista|compra|paga|prenota|iscriviti|firma|accett\w*|condividi|rispondi|trasferisci|versa|procedi|registrati|send|submit|publish|post|confirm|order|buy|pay|book|sign|agree|accept|place|share|reply|transfer|checkout|proceed|register|subscribe)\b/i;
+const killWord = /\b(elimina\w*|cancella\w*|rimuov\w*|svuota\w*|cestin\w*|revoc\w*|disiscriv\w*|blocca|distrugg\w*|disdici|disattiva|delete|remove|erase|clear|destroy|discard|deactivate|trash|bin|revoke|unsubscribe|block|ban|leave)\b/i;
 const vis = e => {
   const r = e.getBoundingClientRect();
   return r.width > 0 && r.height > 0 && (!e.checkVisibility || e.checkVisibility({ checkVisibilityCSS: true }));
@@ -25,8 +37,11 @@ const card = v => {
   if (!/^\d{13,19}$/.test(v)) return false;
   return [...v].reverse().reduce((t, d, i) => t + (i % 2 ? (d * 2 > 9 ? d * 2 - 9 : d * 2) : +d), 0) % 10 === 0;
 };
-// `__chrustPw`: campo che e' stato di tipo password, anche se ora mostra il testo
-const secret = e => e.type === 'password' || !!(window.__chrustPw && window.__chrustPw(e)) || card(e.value) || /cc-|one-time/.test(e.autocomplete || '') || secretName.test(names(e));
+// codici usa e getta: nome esatto, casella da un carattere, o poche cifre
+const codeLike = e => /^(code|codice|token|otp|pin|mfa|totp|2fa)$/i.test(e.name || '') || /^(code|codice|token|otp|pin|mfa|totp|2fa)$/i.test(e.id || '')
+  || (e.tagName === 'INPUT' && (e.maxLength === 1 || (e.inputMode === 'numeric' && e.maxLength >= 4 && e.maxLength <= 8)));
+// `seenPw`: campo che e' stato di tipo password, anche se ora mostra il testo
+const secret = e => e.type === 'password' || seenPw.has(e) || codeLike(e) || card(e.value) || /cc-|one-time/.test(e.autocomplete || '') || secretName.test(names(e));
 // pagina con un controllo "non sono un robot" o con campi di pagamento visibili
 const captcha = () => all('iframe[src*="captcha"],iframe[src*="challenges.cloudflare"],.g-recaptcha,.h-captcha,.cf-turnstile,[id*="captcha" i],[class*="captcha" i]').some(e => vis(e) && !e.closest('.grecaptcha-badge'));
 const paying = () => all('[autocomplete*="cc-"],iframe[src*="stripe.com"],iframe[src*="paypal"],iframe[src*="adyen"]').some(vis);
@@ -80,3 +95,6 @@ const kills = e => {
   const b = e.closest('button,input,a,[role=button]') || e;
   return killWord.test([textOf(b), labelOf(b), b.title, b.id, b.name].join(' '));
 };
+// una voce di menu puo' agire da sola (`onchange`) o chiamarsi "Elimina"
+const picksSend = (e, o) => sendWord.test(labelOf(e) + ' ' + ((o && o.text) || '')) || e.hasAttribute('onchange');
+const picksKill = (e, o) => killWord.test(labelOf(e) + ' ' + ((o && o.text) || ''));

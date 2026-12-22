@@ -196,18 +196,11 @@ pub fn explain(m: &Manifest) -> Vec<(Risk, String)> {
                 .into(),
         ));
     } else if !m.hosts.is_empty() {
-        let list: Vec<String> = m.hosts.iter().take(6).map(|h| shown(h, 80)).collect();
-        let more = if m.hosts.len() > 6 {
-            format!(" e altri {}", m.hosts.len() - 6)
-        } else {
-            String::new()
-        };
+        // tutti: in "e altri 4" potrebbe nascondersi la banca
+        let list: Vec<String> = m.hosts.iter().map(|h| shown(h, 80)).collect();
         out.push((
             Risk::Medium,
-            format!(
-                "Leggere e modificare le pagine di: {}{more}",
-                list.join(", ")
-            ),
+            format!("Leggere e modificare le pagine di: {}", list.join(", ")),
         ));
     }
     let explained = |p: &str| -> (Risk, String) {

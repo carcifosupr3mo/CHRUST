@@ -409,9 +409,31 @@ pub fn remember(paths: &AppPaths) {
     }
 }
 
-/// Cronologia cancellata: non deve restare nella copia buona.
+/// Cronologia cancellata: non deve restare in nessuna copia, o una riparazione la farebbe tornare.
+/// Da chiamare dopo la cancellazione, su un thread.
 pub fn forget_history(paths: &AppPaths) {
-    let _ = std::fs::remove_file(good_dir(paths).join("Chrust.db"));
+    for copy in database_copies(paths) {
+        if let Err(e) = storage::forget_missing(&copy, &paths.db()) {
+            // una copia che non si puo' ripulire non resta
+            tracing::warn!("copia del database eliminata: {e}");
+            let _ = std::fs::remove_file(&copy);
+        }
+    }
+}
+
+/// Il file e' appena stato salvato: la sua copia buona lo segue, cosi' cio' che si elimina non
+/// torna con una riparazione.
+pub fn keep(paths: &AppPaths, file: &str) {
+    let Some(i) = ITEMS.iter().find(|i| i.keep && i.file == file) else {
+        return;
+    };
+    let to = good_dir(paths).join(file);
+    if let Ok(d) = std::fs::read(paths.root().join(file))
+        && healthy(i.shape, &d)
+        && std::fs::create_dir_all(good_dir(paths)).is_ok()
+    {
+        let _ = common::fsutil::write_atomic(&to, &d);
+    }
 }
 
 // ---- controllo su richiesta ------------------------------------------------------------------
@@ -727,7 +749,13 @@ mod tests {
             400
         );
         // senza copia: si parte comunque
+        // cancellata dall'utente: sparisce anche dalle copie
+        storage::Db::open(&p.db())
+            .unwrap()
+            .history_delete_since(0)
+            .unwrap();
         forget_history(&p);
+        assert_eq!(storage::database_rows(&good_dir(&p).join("Chrust.db")), 0);
         std::fs::write(p.db(), b"").unwrap();
         let _ = std::fs::write(p.db(), [7u8; 5000]);
         let done = at_start(&p, false);

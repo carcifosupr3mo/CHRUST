@@ -323,7 +323,7 @@ Per rifare con un clic una sequenza noiosa su un sito. Pagina `chrust://macros`.
 
 ### Scudo anti-truffa
 
-Quando una pagina chiede una password, Chrust controlla se il suo indirizzo imita un sito che conosci: quelli del tuo archivio password e i marchi più copiati.
+Appena apri una pagina, Chrust controlla se il suo indirizzo imita un sito che conosci: quelli del tuo archivio password e i marchi più copiati.
 
 - Se è quasi certamente un falso, la pagina resta coperta e vedi il motivo e il confronto tra l'indirizzo aperto e quello vero. Puoi tornare indietro, andare al sito vero, oppure mostrarla se hai controllato.
 - Se è solo la prima volta che visiti il sito, o la connessione non è cifrata, compare una riga di avviso.
@@ -518,6 +518,7 @@ Compila versioni buone e difettose e aggiorna davvero copie temporanee di Chrust
 | 1.4.0 | gruppi colorati, workspace separati, vista divisa libera, più finestre |
 | 1.4.1 | schede salve negli aggiornamenti, download visibili |
 | 1.5.0 | Solo HTTPS, tracciamento, popup veri, scorciatoie personali, colore |
+| 1.6.0 | aggiornamenti firmati, identità, macchina del tempo, memoria, centro di comando, regole, estensioni, siti come app, archivio e lettura, progetti, registratore di azioni, scudo anti-truffa, siti usa e getta, centro multimediale, autodiagnosi |
 
 ## 18. Cosa è verificato e cosa no
 

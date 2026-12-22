@@ -88,6 +88,7 @@ impl BrowserApp {
         {
             self.exts.error = format!("Elenco non salvato: {e}");
         }
+        crate::health::keep(&self.paths, "extensions.json");
         self.extensions_changed();
     }
 
@@ -235,19 +236,24 @@ impl BrowserApp {
         let Some((from, m)) = self.exts.review.take() else {
             return;
         };
+        // stessa estensione gia' presente: si aggiorna nella stessa cartella, cosi' tiene i dati
+        let old = self.exts.list.iter().find(|e| e.name == m.name).cloned();
+        // valgono le caselle di adesso: dove non e' spuntata si spegne, anche se prima era attiva
+        let had = |id: &str| old.as_ref().is_some_and(|o| o.profiles.contains_key(id));
         let profiles: BTreeMap<String, bool> = self
             .ext_profiles()
             .into_iter()
-            .filter(|(id, _)| form[format!("in:{id}")] == "true")
-            .map(|(id, _)| (id, true))
+            .map(|(id, _)| {
+                let on = form[format!("in:{id}")] == "true";
+                (id, on)
+            })
+            .filter(|(id, on)| *on || had(id))
             .collect();
-        if profiles.is_empty() {
+        if !profiles.values().any(|on| *on) {
             self.exts.error = "Scegli almeno un workspace o un'identita'.".into();
             self.exts.review = Some((from, m));
             return;
         }
-        // stessa estensione gia' presente: si aggiorna nella stessa cartella, cosi' tiene i dati
-        let old = self.exts.list.iter().find(|e| e.name == m.name).cloned();
         let uid = old
             .as_ref()
             .map_or_else(|| common::new_uid()[..12].to_string(), |e| e.uid.clone());
@@ -419,9 +425,19 @@ impl BrowserApp {
                 .with(Part::Separator)
                 .with(Part::Text("Attiva in:".into()));
             let here = self.current_profile();
+            let old = self.exts.list.iter().find(|e| e.name == m.name);
+            if let Some(o) = old {
+                card = card.with(Part::Lines(vec![(
+                    Tone::Warn,
+                    format!(
+                        "Sostituisce \"{} {}\", gia' installata: ne prende i dati e i permessi qui sopra valgono dove resta spuntata.",
+                        o.name, o.version
+                    ),
+                )]));
+            }
             for (id, label) in self.ext_profiles() {
                 card = card.with(Part::Check {
-                    on: id == here,
+                    on: old.map_or(id == here, |o| o.profiles.get(&id) == Some(&true)),
                     id: format!("in:{id}"),
                     label,
                 });

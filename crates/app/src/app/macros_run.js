@@ -1,7 +1,9 @@
 // Un passaggio della ripetizione: ritrova l'elemento, controlla che si possa usare e dice dove
 // premere. I gesti veri li fa il motore; qui si scrive solo dove il motore non puo' (menu a
 // tendina, testo vuoto).
-const out = r => JSON.stringify({ seq: SEQ, ...r });
+const out = r => JSON.stringify({ seq: SEQ, host: location.hostname, url: location.href, ...r });
+// la protezione del clic precedente non deve fermare questo passaggio
+if (window.__chrustGuardOff) { window.__chrustGuardOff(); window.__chrustGuardOff = null }
 if (document.readyState === 'loading') return out({ why: 'carica' });
 if (captcha()) return out({ why: 'captcha' });
 const r = find(STEP.target);
@@ -9,7 +11,12 @@ if (!r.e) return out(r);
 const e = r.e;
 if (secret(e)) return out({ why: 'segreto' });
 if (paying()) return out({ why: 'pagamento' });
-const facts = { name: textOf(e) || labelOf(e) || e.name || e.id || e.tagName.toLowerCase(), send: STEP.kind === 'invio' || (STEP.kind === 'clic' && sends(e)), kill: STEP.kind === 'clic' && kills(e) };
+const voce = STEP.kind === 'scegli' ? [...e.options].find(o => o.value === STEP.value || norm(o.text) === STEP.value) : null;
+const facts = {
+  name: textOf(e) || labelOf(e) || e.name || e.id || e.tagName.toLowerCase(),
+  send: STEP.kind === 'invio' || (STEP.kind === 'clic' && sends(e)) || (STEP.kind === 'scegli' && picksSend(e, voce)) || (STEP.kind === 'spunta' && sendWord.test(labelOf(e))),
+  kill: (STEP.kind === 'clic' && kills(e)) || (STEP.kind === 'scegli' && picksKill(e, voce)) || (STEP.kind === 'spunta' && killWord.test(labelOf(e))),
+};
 if (CHECK && STEP.kind === 'spunta') return out({ ok: String(e.checked) === STEP.value, ...facts });
 if (CHECK) {
   const now = e.isContentEditable ? e.innerText : e.value;
@@ -35,7 +42,15 @@ if (STEP.kind === 'scrivi' || STEP.kind === 'invio') {
   if (document.activeElement !== e && !e.contains(document.activeElement)) return out({ why: 'fuoco' });
   if (STEP.kind === 'scrivi') {
     if (e.isContentEditable) getSelection().selectAllChildren(e); else if (e.select) e.select();
-    if (!STEP.value) document.execCommand('delete');
+    // si scrive qui, nel campo appena controllato: niente tasti che un cambio di fuoco dirotti
+    if (document.activeElement === e || e.contains(document.activeElement)) document.execCommand(STEP.value ? 'insertText' : 'delete', false, STEP.value);
+    if (!e.isContentEditable && e.value !== STEP.value) {
+      const p = e.tagName === 'TEXTAREA' ? HTMLTextAreaElement : HTMLInputElement;
+      Object.getOwnPropertyDescriptor(p.prototype, 'value').set.call(e, STEP.value);
+      e.dispatchEvent(new Event('input', { bubbles: true }));
+      e.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    return out({ ok: true, done: true, ...facts });
   }
   return out({ ok: true, ...facts });
 }
@@ -44,4 +59,13 @@ const x = b.left + b.width / 2, y = b.top + b.height / 2;
 const top_ = document.elementFromPoint(x, y);
 const mine = top_ && (e === top_ || e.contains(top_) || (e.labels && [...e.labels].some(l => l.contains(top_))));
 if (!mine) return out({ why: 'coperto' });
+// il clic che sta per arrivare vale solo su questo elemento: se la pagina ne mette un altro sotto
+// il puntatore, non passa
+const inside = t => t instanceof Node && (e === t || e.contains(t) || (e.labels && [...e.labels].some(l => l.contains(t))));
+const guard = ev => { if (ev.isTrusted && !inside(ev.composedPath()[0])) { ev.preventDefault(); ev.stopImmediatePropagation() } };
+const kinds = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'];
+const off = () => kinds.forEach(n => removeEventListener(n, guard, true));
+window.__chrustGuardOff = off;
+kinds.forEach(n => addEventListener(n, guard, true));
+setTimeout(off, 700);
 return out({ ok: true, x, y, ...facts });

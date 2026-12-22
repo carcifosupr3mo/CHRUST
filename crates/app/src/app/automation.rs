@@ -126,6 +126,7 @@ impl BrowserApp {
         if let Err(e) = common::fsutil::write_atomic(&self.rules_path(), text.as_bytes()) {
             self.shell.notice = Some(format!("Regole non salvate: {e}"));
         }
+        crate::health::keep(&self.paths, "rules.json");
         self.apply_routes();
         self.tool_changed(Tool::Rules);
     }

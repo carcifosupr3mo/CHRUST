@@ -84,7 +84,12 @@ pub fn host_of(url: &str) -> String {
     let rest = url.split("://").nth(1).unwrap_or(url);
     let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
     let host = host.rsplit('@').next().unwrap_or(host);
-    host.split(':').next().unwrap_or(host).to_ascii_lowercase()
+    // `[2001:db8::1]:8080`: i due punti fanno parte dell'indirizzo
+    let host = match host.find(']') {
+        Some(end) if host.starts_with('[') => &host[..=end],
+        _ => host.split(':').next().unwrap_or(host),
+    };
+    host.trim_end_matches('.').to_ascii_lowercase()
 }
 
 impl Features {

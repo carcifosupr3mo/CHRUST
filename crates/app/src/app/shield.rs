@@ -73,7 +73,55 @@ impl BrowserApp {
         }
     }
 
-    /// La pagina della scheda chiede una password: e' davvero chi dice di essere?
+    /// Host come lo giudica lo scudo e se la connessione e' cifrata.
+    fn shield_host(&self, url: &str) -> (String, bool) {
+        let host = host_of(url);
+        // le pagine del selftest stanno su `<dominio>.localhost`
+        if self.test.is_some()
+            && let Some(h) = host.strip_suffix(".localhost")
+        {
+            return (h.to_string(), true);
+        }
+        (host, url.starts_with("https://"))
+    }
+
+    /// La scheda ha aperto `url`. Un'imitazione si copre subito, dal solo indirizzo: la pagina non
+    /// puo' impedirlo, ritardarlo o toglierlo, qualunque cosa faccia con i suoi campi.
+    pub(super) fn shield_navigated(&mut self, tab: TabId, url: &str) {
+        let (host, https) = self.shield_host(url);
+        if self.shell.frauds.get(&tab).is_some_and(|f| f.raw == host) {
+            return;
+        }
+        self.shield_clear(tab);
+        if !self.feat.settings.fraud_shield
+            || !crate::webapps::is_web(url)
+            || self.feat.settings.trusted_sites.contains(&site(&host))
+        {
+            return;
+        }
+        if let Some(v) = lookalike::check(&host, https, &self.shield.known, true)
+            && v.level == Level::Danger
+        {
+            self.shield_cover(tab, &host, &v);
+        }
+    }
+
+    fn shield_cover(&mut self, tab: TabId, host: &str, v: &lookalike::Verdict) {
+        tracing::info!("scudo: pagina coperta ({:?})", v.reasons);
+        self.engine.set_editing(tab, false);
+        self.shell.frauds.insert(
+            tab,
+            Fraud {
+                host: lookalike::readable(host),
+                raw: host.to_string(),
+                real: v.real.clone().unwrap_or_default(),
+                reasons: v.reasons.iter().map(|r| r.text().to_string()).collect(),
+            },
+        );
+        self.ctx.request_repaint();
+    }
+
+    /// La pagina chiede una password: se il sito e' nuovo o in chiaro si avvisa.
     pub(super) fn shield_check(&mut self, tab: TabId) {
         if !self.feat.settings.fraud_shield {
             return;
@@ -83,13 +131,7 @@ impl BrowserApp {
         if !crate::webapps::is_web(&url) {
             return;
         }
-        let (mut host, mut https) = (host_of(&url), url.starts_with("https://"));
-        // le pagine del selftest stanno su `<dominio>.localhost`
-        if self.test.is_some()
-            && let Some(h) = host.strip_suffix(".localhost")
-        {
-            (host, https) = (h.to_string(), true);
-        }
+        let (host, https) = self.shield_host(&url);
         let place = site(&host);
         if self.feat.settings.trusted_sites.contains(&place) {
             return;
@@ -120,18 +162,7 @@ impl BrowserApp {
         let shown = lookalike::readable(host);
         let place = site(host);
         if v.level == Level::Danger {
-            tracing::info!("scudo: pagina coperta ({:?})", v.reasons);
-            self.engine.set_editing(tab, false);
-            self.shell.frauds.insert(
-                tab,
-                Fraud {
-                    host: shown,
-                    raw: host.to_string(),
-                    real: v.real.unwrap_or_default(),
-                    reasons: v.reasons.iter().map(|r| r.text().to_string()).collect(),
-                },
-            );
-            self.ctx.request_repaint();
+            self.shield_cover(tab, host, &v);
             return;
         }
         // un solo avviso alla volta, con il motivo piu' serio per primo

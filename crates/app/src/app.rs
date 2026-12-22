@@ -479,6 +479,7 @@ impl BrowserApp {
         app.load_sites();
         if !secondary {
             app.health_started();
+            app.load_wipes();
         }
         app.apply_resource_settings();
         crate::library::set_auto_lock_minutes(app.feat.settings.vault_lock_minutes);
@@ -934,7 +935,7 @@ impl BrowserApp {
                         self.session_dirty = true;
                         self.site_opened(tab, &url);
                         self.macro_navigated(tab, &url);
-                        self.shield_clear(tab);
+                        self.shield_navigated(tab, &url);
                         // la pagina che usava microfono o fotocamera non c'e' piu'
                         if let Some(t) = self.model.tab_mut(tab) {
                             t.media_capture = false;
@@ -1095,6 +1096,9 @@ impl BrowserApp {
                         }
                         _ => {}
                     }
+                }
+                EngineEvent::Binding { tab, name, payload } => {
+                    self.macro_step_in(tab, &name, &payload);
                 }
                 EngineEvent::Permissions { tab, origin, list } => {
                     self.site_permissions(tab, &origin, list);
@@ -1408,7 +1412,6 @@ impl BrowserApp {
                     self.macro_page(tab);
                 }
             }
-            Some("macro") => self.macro_step_in(tab, &v, source),
             Some("cls") => {
                 let url = t.url.clone();
                 let list = |k: &str| -> Vec<String> {
@@ -2164,12 +2167,10 @@ impl BrowserApp {
                 // la memoria personale segue le cancellazioni della cronologia
                 match &other {
                     Action::HistoryClear => {
-                        crate::health::forget_history(&self.paths);
                         self.memory_clear();
                         self.forget_habits();
                     }
                     Action::HistoryDelete(id) => {
-                        crate::health::forget_history(&self.paths);
                         let url = self.lib.data.history.iter().find(|h| h.id == *id);
                         if let Some(url) = url.map(|h| h.url.clone()) {
                             self.memory_forget_url(&url);
@@ -2191,8 +2192,27 @@ impl BrowserApp {
                 if let Some(n) = self.lib.handle(&other, &env) {
                     self.shell.notice = Some(n);
                 }
+                if matches!(other, Action::HistoryClear | Action::HistoryDelete(_)) {
+                    self.history_erased();
+                }
             }
         }
+    }
+
+    /// Dopo una cancellazione dalla cronologia: anche le copie di sicurezza la dimenticano.
+    fn history_erased(&self) {
+        // in coda al database, quindi a cancellazione avvenuta
+        self.query(
+            |_| Ok(()),
+            |app, ()| {
+                let paths = app.paths.clone();
+                app.later(
+                    "copie-cronologia",
+                    move || crate::health::forget_history(&paths),
+                    |_, ()| {},
+                );
+            },
+        );
     }
 
     fn apply_dark_scripts(&mut self) {
