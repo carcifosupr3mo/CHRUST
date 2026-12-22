@@ -2,3 +2,4 @@
 # Si crea con:  cargo run --release -p release_sign -- chiave --file <fuori dal repository>
 # Per cambiare chiave: aggiungi la nuova sotto la vecchia, pubblica una versione firmata con la
 # vecchia, poi togli la vecchia.
+492eb88da5206bbec155ab7c31873ff73eea0c05dc4adf3e71b00227909f6f4d
