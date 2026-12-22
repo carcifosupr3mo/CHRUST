@@ -7,6 +7,7 @@ mod cloud;
 mod dialogs;
 mod features;
 mod fixtures;
+mod health;
 mod install;
 mod library;
 mod lookalike;
@@ -409,6 +410,10 @@ fn main() -> anyhow::Result<()> {
     updater::simulate_fault("avvio", &paths);
 
     if (!cli.selftest || selftest_dir().is_some()) && !cli.new_window {
+        // con un'altra finestra aperta (un'app) i file sono in uso: niente riparazioni
+        if reaper::running(&paths).is_none() {
+            health::at_start(&paths, startup::interrupted(&paths));
+        }
         // durante la prova di un aggiornamento decide il sorvegliante, non la modalita' sicura
         let automatic = !update_guard::on_trial()
             && common::settings::Settings::load(&paths.settings())

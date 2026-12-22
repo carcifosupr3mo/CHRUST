@@ -346,6 +346,12 @@ Quando scegli una durata, ciò che il sito aveva già lasciato viene eliminato e
 - **Mini-player** apre il video in una finestrella sempre in primo piano, dove il sito lo permette. Resta visibile anche cambiando workspace.
 - Durante una chiamata in una scheda gli altri audio si abbassano, poi tornano com'erano. Si spegne nella stessa pagina.
 
+### Autodiagnosi
+
+A ogni avvio Chrust controlla i suoi file. Se ne trova uno rovinato lo mette da parte, rimette l'ultima copia buona e te lo dice.
+
+In `chrust://health` puoi controllare tutto quando vuoi (database, impostazioni, archivio password, filtri, WebView2, spazio su disco), riparare con un clic e leggere un **rapporto** da condividere: contiene solo versioni, esiti e interruttori, nessun indirizzo, password, nome o percorso.
+
 ### Estensioni
 Menu → **Estensioni**, o l'icona del puzzle. Chrust usa estensioni Chromium **scompattate**: scarica il file .zip dal sito dell'autore, estrailo e scegli la cartella che contiene `manifest.json`.
 

@@ -52,7 +52,7 @@ const DATA_FILES: [&str; 16] = [
 
 /// Non si copiano: (file, motivo).
 #[cfg(test)]
-const NOT_COPIED: [(&str, &str); 7] = [
+const NOT_COPIED: [(&str, &str); 9] = [
     ("Chrust.db", "copiato a parte, con l'API di SQLite"),
     (
         "memoria.db",
@@ -62,6 +62,11 @@ const NOT_COPIED: [(&str, &str); 7] = [
     ("profilo.uso", "vale solo per il processo in corso"),
     ("webview.pid", "vale solo per il processo in corso"),
     ("avvio.txt", "conta gli avvii falliti, non e' un dato"),
+    ("ripara.txt", "richiesta di controllo al prossimo avvio"),
+    (
+        "prova-scrittura.tmp",
+        "dura un istante, durante l'autodiagnosi",
+    ),
     ("no-install-prompt", "risposta a una domanda gia' fatta"),
 ];
 

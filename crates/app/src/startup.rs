@@ -30,6 +30,11 @@ fn failed_starts(paths: &AppPaths) -> u32 {
         .unwrap_or(0)
 }
 
+/// L'ultima volta Chrust non e' arrivato in fondo.
+pub fn interrupted(paths: &AppPaths) -> bool {
+    failed_starts(paths) > 0
+}
+
 /// Registra l'avvio e decide la modalita'. `forced`: `--safe-mode`; `automatic`: impostazione
 /// "Modalita' sicura dopo tre avvii falliti".
 pub fn begin(paths: &AppPaths, forced: bool, automatic: bool) -> bool {

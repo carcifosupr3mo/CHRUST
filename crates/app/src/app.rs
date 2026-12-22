@@ -22,6 +22,7 @@ mod center;
 mod ext;
 mod extensions;
 mod gweb;
+mod health;
 mod identity;
 mod macros;
 mod media;
@@ -37,8 +38,11 @@ mod update;
 mod waking;
 mod webapps;
 pub(crate) use archive::copy_file;
+pub(crate) use center::toml_table;
 pub(crate) use macros::Phase;
 pub(crate) use sites::Keep;
+pub(crate) use sync::lost_locally;
+pub(crate) use tools::when;
 pub(crate) use webapps::LINKS_JS;
 
 struct PendingLogin {
@@ -182,6 +186,7 @@ pub struct BrowserApp {
     pub(crate) shield: shield::Shield,
     pub(crate) sites: sites::Sites,
     pub(crate) media: media::Media,
+    pub(crate) health: health::Health,
     /// Identita' eliminate di cui restano da cancellare i dati (serve una pagina di appoggio).
     wipes: Vec<identity::Wipe>,
     wipe_after: Option<u32>,
@@ -442,6 +447,7 @@ impl BrowserApp {
             shield: Default::default(),
             sites: Default::default(),
             media: Default::default(),
+            health: Default::default(),
             wipes: Vec::new(),
             wipe_after: None,
             helpers: 0,
@@ -471,6 +477,9 @@ impl BrowserApp {
         app.load_macros();
         app.load_shield();
         app.load_sites();
+        if !secondary {
+            app.health_started();
+        }
         app.apply_resource_settings();
         crate::library::set_auto_lock_minutes(app.feat.settings.vault_lock_minutes);
         if app.test.is_none() && !secondary {
@@ -781,6 +790,7 @@ impl BrowserApp {
             self.healthy = true;
             crate::update_guard::confirm(&self.paths);
             crate::startup::succeeded(&self.paths);
+            self.health_remember();
         } else {
             ctx.request_repaint_after(left.max(std::time::Duration::from_millis(500)));
         }
@@ -2154,10 +2164,12 @@ impl BrowserApp {
                 // la memoria personale segue le cancellazioni della cronologia
                 match &other {
                     Action::HistoryClear => {
+                        crate::health::forget_history(&self.paths);
                         self.memory_clear();
                         self.forget_habits();
                     }
                     Action::HistoryDelete(id) => {
+                        crate::health::forget_history(&self.paths);
                         let url = self.lib.data.history.iter().find(|h| h.id == *id);
                         if let Some(url) = url.map(|h| h.url.clone()) {
                             self.memory_forget_url(&url);

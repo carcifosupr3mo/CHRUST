@@ -164,6 +164,11 @@ pub const LOCAL_KEYS: [&str; 25] = [
     "predictor",
 ];
 
+/// Il testo e' un file TOML leggibile.
+pub fn is_toml(text: &str) -> bool {
+    text.parse::<toml::Table>().is_ok()
+}
+
 /// Testo canonico di un valore, per confrontarlo e sincronizzarlo.
 pub fn to_text<T: Serialize>(v: &T) -> Option<String> {
     toml::to_string(v).ok()
@@ -614,6 +619,12 @@ impl Settings {
                 Err(e) => (Self::default(), Some(e.to_string())),
             },
         }
+    }
+
+    /// Il testo di un file di impostazioni che si puo' usare cosi' com'e'.
+    pub fn readable(text: &str) -> bool {
+        toml::from_str::<Settings>(text)
+            .is_ok_and(|s| s.workspaces.iter().all(WorkspaceDef::has_safe_id))
     }
 
     /// Atomic save (temp file + rename).

@@ -346,7 +346,7 @@ impl BrowserApp {
     }
 }
 
-fn toml_table(
+pub(crate) fn toml_table(
     st: &common::settings::Settings,
 ) -> Option<serde_json::Map<String, serde_json::Value>> {
     match serde_json::to_value(st).ok()? {

@@ -59,6 +59,28 @@ fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+/// Numero di build di Windows, per esempio `26200`.
+pub fn windows_build() -> Option<String> {
+    use windows::Win32::System::Registry::HKEY_LOCAL_MACHINE;
+    let mut buf = [0u16; 32];
+    let mut size = size_of_val(&buf) as u32;
+    // SAFETY: `buf` e `size` sono validi e `size` e' la dimensione esatta del buffer in byte.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            w!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"),
+            w!("CurrentBuildNumber"),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    };
+    let len = buf.iter().position(|c| *c == 0).unwrap_or(0);
+    let text = String::from_utf16_lossy(&buf[..len]);
+    (status == ERROR_SUCCESS && text.bytes().all(|b| b.is_ascii_digit())).then_some(text)
+}
+
 pub fn install_dir() -> Option<PathBuf> {
     let base = std::env::var_os("LOCALAPPDATA")?;
     Some(PathBuf::from(base).join("Programs").join("Chrust"))

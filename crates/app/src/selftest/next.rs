@@ -22,6 +22,9 @@ mod sites;
 #[path = "media.rs"]
 mod media;
 
+#[path = "health.rs"]
+mod health;
+
 #[path = "extensions.rs"]
 mod extensions;
 
@@ -74,6 +77,7 @@ pub(super) fn drive_group(t: &mut SelfTest, app: &mut BrowserApp, group: &str) {
         "scudo" => shield::drive(t, app),
         "siti" => sites::drive(t, app),
         "media" => media::drive(t, app),
+        "guasti" => health::drive(t, app),
         "estensioni" => extensions::drive(t, app),
         "sicura" => safe_mode(t, app),
         "estensioni_vere" => extensions::drive_real(t, app),

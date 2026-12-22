@@ -195,3 +195,10 @@
 - Il mini-player c'e' solo dove il sito lo permette; i video protetti possono rifiutarlo. Chrust non lo forza.
 - La chiamata si riconosce quando una scheda di Chrust usa microfono o fotocamera: le chiamate di altri programmi non contano.
 - **Non verificato:** una chiamata vera (la prova simula l'avviso di microfono in uso) e siti video veri.
+
+## Autodiagnosi
+- Le copie buone nascono dopo il primo avvio riuscito con questa versione: prima di allora un file rovinato riparte dai valori iniziali.
+- Se il database e' rovinato, cio' che era nelle pagine danneggiate e non nella copia va perso; il file originale resta in `backup\\riparazioni`.
+- Con un'app (funzione 12) aperta prima di Chrust le riparazioni si rimandano: i file sono in uso.
+- Le estensioni, gli script e le pagine archiviate non vengono controllati uno per uno.
+- `backup\\riparazioni` non si svuota da sola: contiene i tuoi file originali.

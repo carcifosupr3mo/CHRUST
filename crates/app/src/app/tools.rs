@@ -120,6 +120,7 @@ impl BrowserApp {
             Tool::Macros => self.macros_sheet(),
             Tool::Sites => self.sites_sheet(),
             Tool::Media => self.media_sheet(),
+            Tool::Health => self.health_sheet(),
         }
     }
 
@@ -133,6 +134,7 @@ impl BrowserApp {
             Tool::Archive => self.archive_reload(),
             Tool::Projects => self.project_reload(),
             Tool::Sites => self.sites_opened(),
+            Tool::Health => self.health_run(),
         }
         self.tool_changed(tool);
     }
@@ -154,6 +156,7 @@ impl BrowserApp {
             "shield" => self.shield_command(name, arg),
             "site" => self.sites_command(name, arg),
             "media" => self.media_command(name, arg),
+            "health" => self.health_command(name, arg),
             _ => return false,
         }
         true

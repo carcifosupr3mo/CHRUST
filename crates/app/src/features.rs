@@ -126,6 +126,11 @@ impl Features {
     }
 
     /// Usa `ws` come workspace attivo solo in questa finestra (non conta come modifica).
+    /// 1 se il blocco annunci ha i suoi filtri, 0 altrimenti.
+    pub fn filters_ready(&self) -> usize {
+        usize::from(self.adblock.is_ready())
+    }
+
     pub fn start_in_workspace(&mut self, ws: &str) {
         let Some(w) = self.settings.workspaces.iter().find(|w| w.id == ws) else {
             return;

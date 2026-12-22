@@ -81,6 +81,7 @@ pub fn tool_glyph(t: crate::model::Tool) -> Glyph {
         Tool::Macros => Glyph::Swap,
         Tool::Sites => Glyph::Globe,
         Tool::Media => Glyph::Waves,
+        Tool::Health => Glyph::Pulse,
     }
 }
 
