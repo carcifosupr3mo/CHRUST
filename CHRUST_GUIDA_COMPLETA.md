@@ -339,6 +339,13 @@ In `chrust://sites` vedi il sito aperto per ultimo: tracker bloccati, cookie, da
 
 Quando scegli una durata, ciò che il sito aveva già lasciato viene eliminato e devi rifare l'accesso. Gli altri siti non si toccano mai.
 
+### Centro multimediale
+
+`chrust://media` (o Ctrl+K, "Centro multimediale") elenca tutto ciò che suona, in qualunque workspace: pausa, volume, silenzia e salto alla scheda.
+
+- **Mini-player** apre il video in una finestrella sempre in primo piano, dove il sito lo permette. Resta visibile anche cambiando workspace.
+- Durante una chiamata in una scheda gli altri audio si abbassano, poi tornano com'erano. Si spegne nella stessa pagina.
+
 ### Estensioni
 Menu → **Estensioni**, o l'icona del puzzle. Chrust usa estensioni Chromium **scompattate**: scarica il file .zip dal sito dell'autore, estrailo e scegli la cartella che contiene `manifest.json`.
 

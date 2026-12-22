@@ -119,6 +119,7 @@ impl BrowserApp {
             Tool::Projects => self.projects_sheet(),
             Tool::Macros => self.macros_sheet(),
             Tool::Sites => self.sites_sheet(),
+            Tool::Media => self.media_sheet(),
         }
     }
 
@@ -127,7 +128,7 @@ impl BrowserApp {
         match tool {
             Tool::Timeline => self.timeline_reload(),
             Tool::Memory => self.memory_opened(),
-            Tool::Rules | Tool::Extensions | Tool::Apps | Tool::Macros => {}
+            Tool::Rules | Tool::Extensions | Tool::Apps | Tool::Macros | Tool::Media => {}
             Tool::Sync => self.sync_opened(),
             Tool::Archive => self.archive_reload(),
             Tool::Projects => self.project_reload(),
@@ -152,6 +153,7 @@ impl BrowserApp {
             "macro" => self.macros_command(name, arg),
             "shield" => self.shield_command(name, arg),
             "site" => self.sites_command(name, arg),
+            "media" => self.media_command(name, arg),
             _ => return false,
         }
         true

@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="it">
+<head><meta charset="utf-8"><title>Traccia</title></head>
+<body>
+<video id="v" autoplay muted playsinline width="320" height="180"></video>
+<audio id="a" src="/tone.wav" autoplay loop></audio>
+<script>
+document.title = 'Traccia ' + (location.search.slice(1) || '1');
+const a = document.getElementById('a'), v = document.getElementById('v');
+a.volume = 0.05;
+v.volume = 0.05;
+// un video vero senza file: il disegno di un orologio
+const c = document.createElement('canvas'); c.width = 320; c.height = 180;
+const g = c.getContext('2d');
+setInterval(() => { g.fillStyle = '#134'; g.fillRect(0, 0, 320, 180); g.fillStyle = '#fff'; g.font = '40px sans-serif'; g.fillText(new Date().toLocaleTimeString(), 60, 100) }, 200);
+v.srcObject = c.captureStream(10);
+v.play().catch(() => {});
+a.play().catch(() => {});
+</script>
+</body>
+</html>

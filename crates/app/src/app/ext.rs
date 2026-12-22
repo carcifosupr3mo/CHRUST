@@ -993,6 +993,8 @@ impl BrowserApp {
             "projects" => self.projects_command("project_enabled", value),
             "macros" => self.macros_command("macro_enabled", value),
             "disposable_sites" => self.sites_command("site_enabled", value),
+            "media_center" => self.media_command("media_enabled", value),
+            "duck_in_calls" => self.media_command("media_duck", value),
             "reader_font" if ["sans", "serif", "mono"].contains(&value) => {
                 st.reader_font = value.into();
             }

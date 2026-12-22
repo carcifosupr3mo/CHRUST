@@ -118,4 +118,5 @@
 - [x] 15. Registratore di azioni: registrazione con gesti veri, passaggi modificabili, variabili e ripetizioni, siti approvati uno per uno, conferme e arresto sempre visibile; selftest gruppo `azioni` (27 controlli: procedura di 10 passaggi riuscita 20 volte su 20)
 - [x] 16. Scudo anti-truffa: controlli solo locali, pagina coperta con motivo e confronto, siti approvati, interruttore nelle impostazioni; selftest gruppo `scudo` (16 controlli) e set di prova con 60 imitazioni e oltre 8000 siti veri
 - [x] 17. Siti usa e getta: ricorda sempre, fino alla chiusura della scheda o per 1, 7, 30, 90 giorni; pannello `chrust://sites` con tracker bloccati, cookie, dati e permessi revocabili; selftest gruppo `siti` (30 controlli)
+- [x] 19. Centro multimediale: elenco di tutte le schede che suonano, pausa, volume, silenzia, mini-player sempre in primo piano, salto alla scheda, audio abbassato durante le chiamate; selftest gruppo `media` (15 controlli: 3 schede insieme, mini-player ancora visibile cambiando workspace)
 - [-] 18. Ponte con il telefono: tolto dal piano su richiesta (2026-12-22), mai scritto

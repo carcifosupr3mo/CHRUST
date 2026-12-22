@@ -60,6 +60,13 @@ pub enum Part {
         on: bool,
     },
     Buttons(Vec<Button>),
+    /// Cursore da 0 a 100: a ogni spostamento manda `Cmd { name: cmd, arg: "arg\tvalore" }`.
+    Slider {
+        cmd: String,
+        arg: String,
+        label: String,
+        value: u8,
+    },
     /// Parti visibili solo se il campo `id` della pagina ha uno di questi valori.
     If {
         id: String,
@@ -502,6 +509,26 @@ impl SheetState {
                 {
                     *current = v.to_string();
                 }
+            }
+            Part::Slider {
+                cmd,
+                arg,
+                label,
+                value,
+            } => {
+                // si muove qui; l'app riceve il valore quando cambia e lo rimanda quando vale
+                let key = format!("{cmd}:{arg}");
+                let current = self.value(tool, &key, &value.to_string());
+                let mut v = current.parse::<u8>().unwrap_or(*value);
+                ui.horizontal(|ui| {
+                    ui.add_space(18.0);
+                    ui.label(RichText::new(label).size(12.0).color(c.text_dim));
+                    let s = ui.add(egui::Slider::new(&mut v, 0..=100).suffix("%"));
+                    if s.changed() {
+                        *current = v.to_string();
+                        actions.push(Action::cmd(cmd, format!("{arg}\t{v}")));
+                    }
+                });
             }
             Part::If { id, is, parts } => {
                 let now = self.values.get(&(tool, id.clone()));

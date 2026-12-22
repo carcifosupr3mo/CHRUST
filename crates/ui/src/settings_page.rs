@@ -79,6 +79,11 @@ pub const SWITCHES: &[(&str, &str)] = &[
     ("projects", "Progetti"),
     ("macros", "Registratore di azioni"),
     ("disposable_sites", "Siti usa e getta"),
+    ("media_center", "Centro multimediale"),
+    (
+        "duck_in_calls",
+        "Abbassa gli altri audio durante una chiamata",
+    ),
     ("predictor", "Prepara le schede probabili"),
 ];
 

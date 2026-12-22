@@ -325,6 +325,13 @@ impl BrowserApp {
         }
         self.engine.hide_all();
         for id in ids {
+            // suona, o ha il mini-player: resta com'e', solo fuori dalla vista
+            if self.media_alive(*id) {
+                if !self.keepers.contains(id) {
+                    self.keepers.push(*id);
+                }
+                continue;
+            }
             self.res.pending_hibernate.remove(id);
             self.wake.forget(*id);
             self.shell.previews.remove(id);
@@ -350,8 +357,13 @@ impl BrowserApp {
             .collect();
         for id in back {
             self.keepers.retain(|k| *k != id);
+            let playing = self.media_alive(id);
             if let Some(t) = self.model.tab_mut(id) {
-                t.state = TabState::Frozen;
+                t.state = if playing {
+                    TabState::Active
+                } else {
+                    TabState::Frozen
+                };
                 let muted = t.muted;
                 let _ = self.engine.set_muted(id, muted);
             }
@@ -360,7 +372,11 @@ impl BrowserApp {
 
     pub(super) fn close_keepers(&mut self) {
         for id in std::mem::take(&mut self.keepers) {
-            self.engine.close_tab(id);
+            if self.media_alive(id) {
+                self.keepers.push(id);
+            } else {
+                self.engine.close_tab(id);
+            }
         }
     }
 

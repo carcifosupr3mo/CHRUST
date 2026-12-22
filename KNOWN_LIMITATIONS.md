@@ -189,3 +189,9 @@
 - La pulizia del profilo comune conosce gli indirizzi presenti in cronologia: se l'hai cancellata, dati di sottodomini mai piu' visitati possono restare. La durata scelta dopo elimina invece tutto.
 - I dati di un tracker salvati visitando altri siti non si toccano: appartengono a quei siti.
 - Le durate valgono solo su questo PC e non si sincronizzano. Le scadenze si controllano mentre Chrust e' aperto.
+
+## Centro multimediale
+- Un sito che suona senza un elemento audio o video (giochi, sintetizzatori) o dentro un riquadro di un altro sito si puo' solo silenziare: pausa e volume non lo raggiungono.
+- Il mini-player c'e' solo dove il sito lo permette; i video protetti possono rifiutarlo. Chrust non lo forza.
+- La chiamata si riconosce quando una scheda di Chrust usa microfono o fotocamera: le chiamate di altri programmi non contano.
+- **Non verificato:** una chiamata vera (la prova simula l'avviso di microfono in uso) e siti video veri.

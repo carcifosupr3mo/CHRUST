@@ -24,6 +24,7 @@ mod extensions;
 mod gweb;
 mod identity;
 mod macros;
+mod media;
 mod predictor;
 mod projects;
 mod recall;
@@ -180,6 +181,7 @@ pub struct BrowserApp {
     pub(crate) macros: macros::Macros,
     pub(crate) shield: shield::Shield,
     pub(crate) sites: sites::Sites,
+    pub(crate) media: media::Media,
     /// Identita' eliminate di cui restano da cancellare i dati (serve una pagina di appoggio).
     wipes: Vec<identity::Wipe>,
     wipe_after: Option<u32>,
@@ -439,6 +441,7 @@ impl BrowserApp {
             macros: Default::default(),
             shield: Default::default(),
             sites: Default::default(),
+            media: Default::default(),
             wipes: Vec::new(),
             wipe_after: None,
             helpers: 0,
@@ -922,6 +925,10 @@ impl BrowserApp {
                         self.site_opened(tab, &url);
                         self.macro_navigated(tab, &url);
                         self.shield_clear(tab);
+                        // la pagina che usava microfono o fotocamera non c'e' piu'
+                        if let Some(t) = self.model.tab_mut(tab) {
+                            t.media_capture = false;
+                        }
                     }
                 }
                 EngineEvent::OfflineLink { url } => self.offline_link(&url),
@@ -990,9 +997,7 @@ impl BrowserApp {
                     }
                 }
                 EngineEvent::Audio { tab, playing } => {
-                    if let Some(t) = self.model.tab_mut(tab) {
-                        t.audio = playing;
-                    }
+                    self.media_audio(tab, playing);
                 }
                 EngineEvent::ImageMenu {
                     tab,
@@ -1067,6 +1072,7 @@ impl BrowserApp {
                     match tag {
                         macros::TAG_STEP => self.macro_reply(tab, result),
                         webapps::TAG_ICON => self.app_icon(tab, result.as_deref().unwrap_or("")),
+                        media::TAG_STATE | media::TAG_PIP => self.media_reply(tab, tag, &result),
                         sites::TAG_COOKIES..=sites::TAG_CLEAN => {
                             self.sites_reply(tab, tag, &result);
                         }
@@ -3091,6 +3097,7 @@ impl eframe::App for BrowserApp {
         self.projects_tick();
         self.macros_tick();
         self.shield_tick();
+        self.media_tick();
         self.refresh_readers();
         let holes = overlay_rects(&ctx);
         if holes != self.overlay_holes {

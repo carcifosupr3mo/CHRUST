@@ -498,7 +498,8 @@ var pw=function(){var v=!!document.querySelector('input[type=password]');if(top|
 addEventListener('DOMContentLoaded',pw);addEventListener('load',function(){setTimeout(pw,1200)});
 var live=0,mediaOn=false;
 var track=function(st){try{var ts=st.getTracks();live+=ts.length;if(!mediaOn&&live>0){mediaOn=true;post({t:'media',v:true})}
-ts.forEach(function(t){t.addEventListener('ended',function(){live--;if(live<=0&&mediaOn){mediaOn=false;live=0;post({t:'media',v:false})}})})}catch(e){}return st};
+ts.forEach(function(t){var over=false,end=function(){if(over)return;over=true;live--;if(live<=0&&mediaOn){mediaOn=false;live=0;post({t:'media',v:false})}},stop=t.stop;
+t.addEventListener('ended',end);t.stop=function(){stop.call(t);end()}})}catch(e){}return st};
 if(navigator.mediaDevices){['getUserMedia','getDisplayMedia'].forEach(function(k){var f=navigator.mediaDevices[k];
 if(f){navigator.mediaDevices[k]=function(){return f.apply(this,arguments).then(track)}}})}
 var picked=function(e){if(e.multiple)return Array.prototype.some.call(e.options,function(o){return o.selected!==o.defaultSelected});

@@ -286,6 +286,10 @@ pub struct Settings {
     pub web_apps: bool,
     /// Registratore di azioni.
     pub macros: bool,
+    /// Centro multimediale: l'audio continua cambiando workspace.
+    pub media_center: bool,
+    /// Durante una chiamata gli altri audio si abbassano.
+    pub duck_in_calls: bool,
     /// Siti usa e getta (`chrust://sites`).
     pub disposable_sites: bool,
     /// Progetti: schede, note e materiale insieme.
@@ -437,6 +441,8 @@ impl Default for Settings {
             extensions: true,
             web_apps: true,
             macros: true,
+            media_center: true,
+            duck_in_calls: true,
             disposable_sites: true,
             projects: true,
             archive: true,
