@@ -27,6 +27,7 @@ mod macros;
 mod predictor;
 mod projects;
 mod recall;
+mod shield;
 pub(crate) mod sync;
 mod timeline;
 mod tools;
@@ -175,6 +176,7 @@ pub struct BrowserApp {
     pub(crate) archive: archive::Archive,
     pub(crate) projects: projects::Projects,
     pub(crate) macros: macros::Macros,
+    pub(crate) shield: shield::Shield,
     /// Identita' eliminate di cui restano da cancellare i dati (serve una pagina di appoggio).
     wipes: Vec<identity::Wipe>,
     wipe_after: Option<u32>,
@@ -432,6 +434,7 @@ impl BrowserApp {
             archive: Default::default(),
             projects: Default::default(),
             macros: Default::default(),
+            shield: Default::default(),
             wipes: Vec::new(),
             wipe_after: None,
             helpers: 0,
@@ -459,6 +462,7 @@ impl BrowserApp {
         app.load_webapps();
         app.load_projects();
         app.load_macros();
+        app.load_shield();
         app.apply_resource_settings();
         crate::library::set_auto_lock_minutes(app.feat.settings.vault_lock_minutes);
         if app.test.is_none() && !secondary {
@@ -912,6 +916,7 @@ impl BrowserApp {
                         self.session_dirty = true;
                         self.site_opened(tab, &url);
                         self.macro_navigated(tab, &url);
+                        self.shield_clear(tab);
                     }
                 }
                 EngineEvent::OfflineLink { url } => self.offline_link(&url),
@@ -1447,10 +1452,15 @@ impl BrowserApp {
             Some("dirty") if same_doc => t.dirty = v["v"].as_bool().unwrap_or(false),
             Some("media") if same_doc => t.media_capture = v["v"].as_bool().unwrap_or(false),
             Some("pw") => {
+                let asks = v["v"].as_bool().unwrap_or(false);
+                if asks {
+                    // anche da un riquadro: conta la pagina che lo contiene
+                    self.shield_check(tab);
+                }
                 if self.trusted_top_url(tab, source).is_none() {
                     return;
                 }
-                if v["v"].as_bool().unwrap_or(false) {
+                if asks {
                     self.password_tabs.insert(tab);
                 } else {
                     self.password_tabs.remove(&tab);
@@ -3057,6 +3067,7 @@ impl eframe::App for BrowserApp {
         self.archive_tick();
         self.projects_tick();
         self.macros_tick();
+        self.shield_tick();
         self.refresh_readers();
         let holes = overlay_rects(&ctx);
         if holes != self.overlay_holes {

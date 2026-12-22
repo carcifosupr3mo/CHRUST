@@ -308,6 +308,10 @@ pub struct Settings {
     /// Suggerimenti live Google Autocomplete nella barra indirizzi: opt-in (GDPR/LPD), perche'
     /// invia a Google il testo digitato. Gli indirizzi non vengono mai inviati.
     pub suggest_google: bool,
+    /// Scudo anti-truffa: avvisa se un sito che chiede una password ne imita un altro.
+    pub fraud_shield: bool,
+    /// Siti approvati dopo un avviso dello scudo.
+    pub trusted_sites: Vec<String>,
     /// "Solo HTTPS": i siti pubblici aperti in http:// passano a https:// (avviso se non va).
     pub https_only: bool,
     /// Protezione dal tracciamento di WebView2: "basic" | "balanced" | "strict".
@@ -441,6 +445,8 @@ impl Default for Settings {
             memory_excluded: vec![],
             theme_from_wallpaper: true,
             suggest_google: false,
+            fraud_shield: true,
+            trusted_sites: Vec::new(),
             https_only: true,
             tracking_prevention: "balanced".into(),
             accent_color: String::new(),

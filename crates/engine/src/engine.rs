@@ -452,7 +452,7 @@ addEventListener('DOMContentLoaded',scan);addEventListener('load',function(){set
 var dirty=false,odd=false,inner=null,wasPw=new WeakSet(),wait=0;
 document.addEventListener('input',function(e){var x=e.target;if(!(x instanceof HTMLInputElement||x instanceof HTMLTextAreaElement||x instanceof HTMLSelectElement))odd=true;
 if(!dirty){dirty=true;post({t:'dirty',v:true})}},true);
-document.addEventListener('focusin',function(e){if(e.target&&e.target.type==='password')wasPw.add(e.target)},true);
+document.addEventListener('focusin',function(e){if(e.target&&e.target.type==='password'){if(!wasPw.has(e.target))setTimeout(pw,0);wasPw.add(e.target)}},true);
 try{new MutationObserver(function(l){l.forEach(function(m){if(String(m.oldValue).toLowerCase()==='password')wasPw.add(m.target)})})
 .observe(document,{subtree:true,attributes:true,attributeFilter:['type'],attributeOldValue:true})}catch(e){}
 if(window===window.top)document.addEventListener('scroll',function(e){if(e.target!==document&&e.target.scrollHeight>e.target.clientHeight+200)inner=e.target;
@@ -484,7 +484,7 @@ post({t:'login',user:u?u.value:'',pass:p.value})};
 document.addEventListener('submit',cred,true);
 document.addEventListener('click',function(e){var b=e.target&&e.target.closest&&e.target.closest('button,input[type=submit]');
 if(b&&b.form&&b.form.querySelector('input[type=password]'))cred()},true);
-var pw=function(){if(top)post({t:'pw',v:!!document.querySelector('input[type=password]')})};
+var pw=function(){var v=!!document.querySelector('input[type=password]');if(top||v)post({t:'pw',v:v})};
 addEventListener('DOMContentLoaded',pw);addEventListener('load',function(){setTimeout(pw,1200)});
 var live=0,mediaOn=false;
 var track=function(st){try{var ts=st.getTracks();live+=ts.length;if(!mediaOn&&live>0){mediaOn=true;post({t:'media',v:true})}

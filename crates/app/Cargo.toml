@@ -37,6 +37,7 @@ windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_System_Co
 base64 = "0.23.1"
 psl = "2.1.280"
 url = "2.5"
+idna = "1"
 percent-encoding = "2.3"
 
 [features]

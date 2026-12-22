@@ -2565,6 +2565,11 @@ impl Shell {
             };
             let focused = split_on && model.split.as_ref().is_some_and(|s| s.focus == pane);
             let body = self.pane_frame(ui, card, &t, pane, split_on, focused, model, c, out);
+            if let Some(f) = self.frauds.get(&id) {
+                // niente posto per la pagina: resta nascosta e non riceve tasti
+                super::fraud_page(ui, body, id, f, c, out);
+                continue;
+            }
             rects.push((id, body));
             if let Some(image) = self.previews.get(&id) {
                 // larga quanto il riquadro, allineata in alto come la pagina

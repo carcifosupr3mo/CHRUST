@@ -321,6 +321,14 @@ Per rifare con un clic una sequenza noiosa su un sito. Pagina `chrust://macros`.
 - Password, codici, pagamenti e controlli anti-robot non si registrano mai: in quei punti tocca a te.
 - **Ferma** resta sempre visibile in alto. Le regole automatiche non possono avviare una procedura.
 
+### Scudo anti-truffa
+
+Quando una pagina chiede una password, Chrust controlla se il suo indirizzo imita un sito che conosci: quelli del tuo archivio password e i marchi più copiati.
+
+- Se è quasi certamente un falso, la pagina resta coperta e vedi il motivo e il confronto tra l'indirizzo aperto e quello vero. Puoi tornare indietro, andare al sito vero, oppure mostrarla se hai controllato.
+- Se è solo la prima volta che visiti il sito, o la connessione non è cifrata, compare una riga di avviso.
+- Il controllo avviene solo su questo PC e si aggiunge a SmartScreen. Si spegne in Impostazioni, "Navigazione sicura", dove puoi anche dimenticare i siti approvati.
+
 ### Estensioni
 Menu → **Estensioni**, o l'icona del puzzle. Chrust usa estensioni Chromium **scompattate**: scarica il file .zip dal sito dell'autore, estrailo e scegli la cartella che contiene `manifest.json`.
 

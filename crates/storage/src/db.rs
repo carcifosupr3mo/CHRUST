@@ -267,6 +267,28 @@ impl Db {
             .optional()?)
     }
 
+    /// Il sito (dominio registrabile) era gia' stato visitato prima di `before`?
+    pub fn history_knows(&self, site: &str, before: i64) -> Result<bool> {
+        if site.is_empty() {
+            return Ok(false);
+        }
+        // l'host finisce con `site`: `//site` o `.site`, seguito da porta, percorso o fine
+        let mut st = self.conn.prepare_cached(
+            "SELECT url FROM history WHERE instr(url, ?1) > 0 AND (last_visit < ?2 OR visits > 2)",
+        )?;
+        let mut rows = st.query(params![site, before])?;
+        while let Some(r) = rows.next()? {
+            let url: String = r.get(0)?;
+            let host = url.split_once("://").map_or("", |(_, u)| {
+                u.split(['/', '?', '#', ':']).next().unwrap_or("")
+            });
+            if host == site || host.strip_suffix(site).is_some_and(|h| h.ends_with('.')) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub fn history_count(&self) -> Result<i64> {
         Ok(self
             .conn
@@ -722,6 +744,22 @@ mod tests {
         d.history_set_title("https://news.example.com/a", "Titolo nuovo")
             .unwrap();
         assert_eq!(d.history_search("nuovo", 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_site_is_known_only_from_earlier_visits() {
+        let mut db = Db::open_in_memory().unwrap();
+        db.history_visit("https://www.banca.example/a", "A", 100)
+            .unwrap();
+        db.history_visit("https://altro.example/?u=falsa.example", "B", 100)
+            .unwrap();
+        db.history_visit("https://falsa.example/login", "C", 900)
+            .unwrap();
+        assert!(db.history_knows("banca.example", 500).unwrap());
+        // citato in un altro indirizzo, o visitato solo adesso: non e' conosciuto
+        assert!(!db.history_knows("falsa.example", 500).unwrap());
+        assert!(!db.history_knows("anca.example", 500).unwrap());
+        assert!(!db.history_knows("", 500).unwrap());
     }
 
     #[test]

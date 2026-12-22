@@ -272,6 +272,7 @@ dependencies = [
  "engine",
  "extensions",
  "google_hub",
+ "idna",
  "image",
  "importer",
  "percent-encoding",

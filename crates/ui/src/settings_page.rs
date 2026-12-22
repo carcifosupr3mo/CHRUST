@@ -68,6 +68,7 @@ pub const SWITCHES: &[(&str, &str)] = &[
     ("adblock_enabled", "Blocco annunci globale"),
     ("suggest_google", "Suggerimenti Google"),
     ("https_only", "Solo HTTPS"),
+    ("fraud_shield", "Scudo anti-truffa"),
     ("keep_sessions", "Conserva gli accessi cambiando Workspace"),
     ("vault_save_prompt", "Proponi di salvare le password"),
     ("timeline", "Registra le istantanee"),
@@ -1017,6 +1018,29 @@ impl SettingsState {
                 st.https_only,
             ) {
                 actions.push(set("https_only", x.to_string()));
+            }
+            ui.add_space(6.0);
+            if let Some(x) = widgets::toggle_row(
+                ui,
+                c,
+                "fraud_shield",
+                "Scudo anti-truffa",
+                Some(
+                    "Copre le pagine che chiedono una password imitando un sito che conosci. Si aggiunge a SmartScreen; il controllo avviene solo su questo PC",
+                ),
+                st.fraud_shield,
+            ) {
+                actions.push(set("fraud_shield", x.to_string()));
+            }
+            if !st.trusted_sites.is_empty()
+                && widgets::secondary_button(
+                    ui,
+                    c,
+                    &format!("Dimentica i siti approvati ({})", st.trusted_sites.len()),
+                )
+                .clicked()
+            {
+                actions.push(Action::cmd("shield_forget", ""));
             }
             ui.add_space(6.0);
             widgets::row(

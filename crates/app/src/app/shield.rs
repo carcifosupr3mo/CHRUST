@@ -1,0 +1,204 @@
+//! Scudo anti-truffa: controlla, solo sul PC, i siti che chiedono una password.
+//!
+//! I domini dell'archivio password servono da riferimento anche con l'archivio bloccato: restano in
+//! `siti.bin`, cifrato con DPAPI. L'archivio, gia' prima, non compila mai un sito che somiglia.
+
+use super::BrowserApp;
+use crate::features::host_of;
+use crate::lookalike::{self, Level, Reason};
+use crate::webapps::site;
+use engine::TabId;
+use std::path::PathBuf;
+use ui::Action;
+use ui::model::NEWTAB_URL;
+use ui::shell::{Fraud, InfoBar};
+
+/// Sotto questo numero di pagine in cronologia "mai visitato" non vuol dire nulla.
+const ENOUGH_HISTORY: i64 = 30;
+/// Visite fatte adesso: non provano che il sito fosse gia' conosciuto.
+const NOW_MS: i64 = 10 * 60_000;
+
+#[derive(Default)]
+pub(crate) struct Shield {
+    /// Domini registrabili dell'archivio password.
+    pub(crate) known: Vec<String>,
+    /// Voci dell'archivio all'ultimo aggiornamento.
+    learned: Option<usize>,
+}
+
+impl BrowserApp {
+    fn shield_file(&self) -> PathBuf {
+        self.paths.root().join("siti.bin")
+    }
+
+    pub(super) fn load_shield(&mut self) {
+        self.shield.known = std::fs::read(self.shield_file())
+            .ok()
+            .and_then(|b| vault::dpapi::unprotect(&b).ok())
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+    }
+
+    /// Archivio appena sbloccato, o cambiato: i suoi domini diventano il riferimento.
+    pub(super) fn shield_learn(&mut self) {
+        let Some(entries) = self.lib.vault_entries() else {
+            self.shield.learned = None;
+            return;
+        };
+        let mut sites: Vec<String> = entries
+            .iter()
+            .filter(|e| !e.deleted)
+            .map(|e| site(&host_of(&e.origin)))
+            .filter(|s| !s.is_empty())
+            .collect();
+        sites.sort();
+        sites.dedup();
+        self.shield.learned = self.lib.vault_count();
+        if sites == self.shield.known {
+            return;
+        }
+        let saved = serde_json::to_vec(&sites)
+            .ok()
+            .and_then(|b| vault::dpapi::protect(&b).ok())
+            .map(|b| common::fsutil::write_atomic(&self.shield_file(), &b));
+        if !matches!(saved, Some(Ok(()))) {
+            tracing::warn!("domini dell'archivio non salvati per lo scudo");
+        }
+        self.shield.known = sites;
+    }
+
+    pub(super) fn shield_tick(&mut self) {
+        if self.lib.vault_count() != self.shield.learned {
+            self.shield_learn();
+        }
+    }
+
+    /// La pagina della scheda chiede una password: e' davvero chi dice di essere?
+    pub(super) fn shield_check(&mut self, tab: TabId) {
+        if !self.feat.settings.fraud_shield {
+            return;
+        }
+        self.shield_learn();
+        let url = self.engine.url(tab).unwrap_or_default();
+        if !crate::webapps::is_web(&url) {
+            return;
+        }
+        let (mut host, mut https) = (host_of(&url), url.starts_with("https://"));
+        // le pagine del selftest stanno su `<dominio>.localhost`
+        if self.test.is_some()
+            && let Some(h) = host.strip_suffix(".localhost")
+        {
+            (host, https) = (h.to_string(), true);
+        }
+        let place = site(&host);
+        if self.feat.settings.trusted_sites.contains(&place) {
+            return;
+        }
+        let real_place = if self.test.is_some() {
+            host_of(&url)
+        } else {
+            place
+        };
+        self.query(
+            move |db| {
+                let old = db.history_count()? < ENOUGH_HISTORY
+                    || db.history_knows(&real_place, storage::now_ms() - NOW_MS)?;
+                Ok(old)
+            },
+            move |app, seen| app.shield_verdict(tab, &url, &host, https, seen),
+        );
+    }
+
+    fn shield_verdict(&mut self, tab: TabId, url: &str, host: &str, https: bool, seen: bool) {
+        // nel frattempo la scheda puo' essere andata altrove
+        if self.engine.url(tab).ok().as_deref().map(host_of) != Some(host_of(url)) {
+            return;
+        }
+        let Some(v) = lookalike::check(host, https, &self.shield.known, seen) else {
+            return;
+        };
+        let shown = lookalike::readable(host);
+        let place = site(host);
+        if v.level == Level::Danger {
+            tracing::info!("scudo: pagina coperta ({:?})", v.reasons);
+            self.engine.set_editing(tab, false);
+            self.shell.frauds.insert(
+                tab,
+                Fraud {
+                    host: shown,
+                    raw: host.to_string(),
+                    real: v.real.unwrap_or_default(),
+                    reasons: v.reasons.iter().map(|r| r.text().to_string()).collect(),
+                },
+            );
+            self.ctx.request_repaint();
+            return;
+        }
+        // un solo avviso alla volta, con il motivo piu' serio per primo
+        let text = v.reasons.iter().map(Reason::text).collect::<Vec<_>>();
+        self.shell.info_bar(InfoBar::new(
+            &format!("shield{tab}"),
+            &format!(
+                "{shown}: {} Controlla l'indirizzo prima di scrivere.",
+                text.join(" ")
+            ),
+            &[(
+                "E' il sito giusto",
+                Action::cmd("shield_trust", format!("{tab}\t{place}")),
+            )],
+        ));
+    }
+
+    /// La scheda ha cambiato pagina: il giudizio di prima non vale piu'.
+    pub(super) fn shield_clear(&mut self, tab: TabId) {
+        self.shell.frauds.remove(&tab);
+        self.shell.close_info_bar(&format!("shield{tab}"));
+    }
+
+    pub(super) fn shield_command(&mut self, name: &str, arg: &str) {
+        let (tab, rest) = arg.split_once('\t').unwrap_or((arg, ""));
+        let tab: TabId = tab.parse().unwrap_or(0);
+        match name {
+            // il sito approvato non si controlla piu'
+            "shield_trust" => {
+                let place = if rest.is_empty() {
+                    self.shell.frauds.get(&tab).map(|f| site(&f.raw))
+                } else {
+                    Some(rest.to_string())
+                };
+                let list = &mut self.feat.settings.trusted_sites;
+                if let Some(p) = place.filter(|p| !p.is_empty() && !list.contains(p)) {
+                    list.push(p);
+                    self.feat.save();
+                    self.refresh_settings_view();
+                }
+                self.shield_clear(tab);
+            }
+            "shield_back" => {
+                self.shield_clear(tab);
+                if self.engine.can_go_back(tab) {
+                    let _ = self.engine.go_back(tab);
+                } else {
+                    // nessuna pagina prima: al suo posto una scheda nuova
+                    self.open_url(NEWTAB_URL, false);
+                    self.close_tab(tab);
+                }
+            }
+            "shield_real" => {
+                let real = self.shell.frauds.get(&tab).map(|f| f.real.clone());
+                if let Some(r) = real.filter(|r| !r.is_empty()) {
+                    self.shield_clear(tab);
+                    self.open_from(tab, &format!("https://{r}/"), false);
+                    self.close_tab(tab);
+                }
+            }
+            "shield_forget" => {
+                self.feat.settings.trusted_sites.clear();
+                self.feat.save();
+                self.refresh_settings_view();
+                self.shell.notice = Some("Siti approvati dimenticati".into());
+            }
+            _ => {}
+        }
+    }
+}

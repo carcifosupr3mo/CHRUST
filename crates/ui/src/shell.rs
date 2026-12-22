@@ -92,6 +92,18 @@ impl InfoBar {
     }
 }
 
+/// Sito che ne imita un altro: la sua pagina resta coperta finche' l'utente non decide.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Fraud {
+    /// Indirizzo come si legge.
+    pub host: String,
+    /// Indirizzo com'e' scritto davvero (`xn--...` se contiene altri alfabeti).
+    pub raw: String,
+    /// Dominio vero a cui somiglia; vuoto se non si sa.
+    pub real: String,
+    pub reasons: Vec<String>,
+}
+
 /// Barra del registratore di azioni: finche' lavora, "Ferma" e' sempre in vista.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RunBar {
@@ -213,6 +225,7 @@ pub struct Shell {
     /// Barra fissa sopra la pagina attiva (copie salvate).
     pub page_bar: Option<InfoBar>,
     pub run_bar: Option<RunBar>,
+    pub frauds: std::collections::HashMap<TabId, Fraud>,
     /// Presente solo nella finestra di un'app: niente schede ne' barre del browser.
     pub app_bar: Option<AppBar>,
     pub sheet_state: crate::sheet::SheetState,
@@ -306,6 +319,7 @@ impl Shell {
             sheet_images: Default::default(),
             app_bar: None,
             run_bar: None,
+            frauds: Default::default(),
             readers: Default::default(),
             reader: Default::default(),
             page_bar: None,
@@ -1648,6 +1662,141 @@ fn crash_page(ui: &mut egui::Ui, rect: Rect, t: &TabModel, c: &Colors, out: &mut
     if child.button("Ricarica scheda").clicked() {
         out.actions.push(Action::Recover(t.id));
     }
+}
+
+/// Lettere di `a` che non si ritrovano, nello stesso ordine, in `b`.
+fn differing(a: &str, b: &str) -> Vec<bool> {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let w = b.len() + 1;
+    let mut t = vec![0u16; (a.len() + 1) * w];
+    for i in (0..a.len()).rev() {
+        for j in (0..b.len()).rev() {
+            t[i * w + j] = if a[i] == b[j] {
+                t[(i + 1) * w + j + 1] + 1
+            } else {
+                t[(i + 1) * w + j].max(t[i * w + j + 1])
+            };
+        }
+    }
+    let mut out = vec![true; a.len()];
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() && j < b.len() {
+        if a[i] == b[j] {
+            out[i] = false;
+            i += 1;
+            j += 1;
+        } else if t[(i + 1) * w + j] >= t[i * w + j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    out
+}
+
+/// Avviso dello scudo al posto della pagina: motivo, confronto tra i due indirizzi e scelta.
+fn fraud_page(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    tab: TabId,
+    f: &Fraud,
+    c: &Colors,
+    out: &mut ShellOutput,
+) {
+    let red = egui::Color32::from_rgb(0xC6, 0x28, 0x28);
+    ui.painter().rect_filled(rect, 0.0, c.surface);
+    let w = (rect.width() - 48.0).clamp(200.0, 620.0);
+    let x = rect.center().x - w / 2.0;
+    let top = rect.top() + (rect.height() * 0.14).min(90.0);
+    let col = Rect::from_min_max(pos2(x, top), pos2(x + w, rect.bottom()));
+    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(col));
+    ui.set_clip_rect(rect.intersect(ui.clip_rect()));
+    let ui = &mut ui;
+    ui.label(
+        egui::RichText::new("Questo sito potrebbe essere falso")
+            .size(24.0)
+            .strong()
+            .color(red),
+    );
+    ui.add_space(6.0);
+    ui.label(
+        egui::RichText::new("Chiede una password. Non scriverla finche' non hai controllato.")
+            .size(14.0)
+            .color(c.text),
+    );
+    ui.add_space(14.0);
+    for r in &f.reasons {
+        ui.label(egui::RichText::new(r).size(13.5).color(c.text));
+    }
+    ui.add_space(14.0);
+    let font = |s: f32| egui::FontId::monospace(s);
+    let row = |ui: &mut egui::Ui, name: &str, job: egui::text::LayoutJob| {
+        ui.horizontal(|ui| {
+            ui.add_sized(
+                [120.0, 26.0],
+                egui::Label::new(egui::RichText::new(name).size(12.5).color(c.text_dim)),
+            );
+            ui.label(job);
+        });
+    };
+    let mut open = egui::text::LayoutJob::default();
+    let marks = differing(&f.host, &f.real);
+    for (ch, bad) in f.host.chars().zip(marks) {
+        let bad = bad && !f.real.is_empty();
+        open.append(
+            &ch.to_string(),
+            0.0,
+            egui::TextFormat {
+                font_id: font(18.0),
+                color: if bad { egui::Color32::WHITE } else { c.text },
+                background: if bad { red } else { egui::Color32::TRANSPARENT },
+                ..Default::default()
+            },
+        );
+    }
+    row(ui, "Aperto adesso", open);
+    if !f.real.is_empty() {
+        let real = egui::text::LayoutJob::simple_singleline(f.real.clone(), font(18.0), c.text);
+        row(ui, "Sito vero", real);
+    }
+    if f.raw != f.host {
+        ui.label(
+            egui::RichText::new(format!("Scritto davvero cosi': {}", f.raw))
+                .size(12.0)
+                .color(c.text_dim),
+        );
+    }
+    ui.add_space(20.0);
+    let id = tab.to_string();
+    ui.horizontal_wrapped(|ui| {
+        if crate::widgets::primary_button(ui, c, "Torna indietro").clicked() {
+            out.actions.push(Action::cmd("shield_back", &id));
+        }
+        if !f.real.is_empty()
+            && crate::widgets::secondary_button(ui, c, &format!("Vai a {}", f.real)).clicked()
+        {
+            out.actions.push(Action::cmd("shield_real", &id));
+        }
+    });
+    ui.add_space(26.0);
+    if ui
+        .link(
+            egui::RichText::new("Ho controllato: e' il sito giusto, mostra la pagina")
+                .size(12.0)
+                .color(c.text_dim),
+        )
+        .clicked()
+    {
+        out.actions.push(Action::cmd("shield_trust", &id));
+    }
+    ui.add_space(8.0);
+    ui.label(
+        egui::RichText::new(
+            "Il controllo avviene solo su questo PC: nessun indirizzo viene inviato.",
+        )
+        .size(11.5)
+        .color(c.text_dim),
+    );
 }
 
 fn host_letter(t: &TabModel) -> String {

@@ -148,6 +148,7 @@ impl BrowserApp {
             "project" if name == "project_note_text" => self.note_typed(arg),
             "project" => self.projects_command(name, arg),
             "macro" => self.macros_command(name, arg),
+            "shield" => self.shield_command(name, arg),
             _ => return false,
         }
         true

@@ -801,6 +801,12 @@ impl BrowserApp {
                     .collect();
                 ui::omnibox::set_user_shortcuts(&st.omnibox_shortcuts);
             }
+            "fraud_shield" => {
+                st.fraud_shield = flag;
+                if !flag {
+                    self.shell.frauds.clear();
+                }
+            }
             "https_only" => {
                 st.https_only = flag;
                 self.engine.set_https_only(flag);

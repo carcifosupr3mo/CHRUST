@@ -309,6 +309,11 @@ impl Library {
         n
     }
 
+    /// Quante voci ha l'archivio aperto (anche eliminate); `None` se e' bloccato.
+    pub fn vault_count(&self) -> Option<usize> {
+        self.vault.as_ref().map(|v| v.all_records().len())
+    }
+
     pub fn vault_unlocked(&self) -> bool {
         self.vault.is_some()
     }

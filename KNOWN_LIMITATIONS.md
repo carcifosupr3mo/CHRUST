@@ -175,3 +175,10 @@
 - Il riconoscimento di pagamenti e controlli anti-robot si basa sui segni piu' comuni: resta attento a cio' che confermi.
 - Alcuni siti vietano l'automazione nelle loro condizioni d'uso: valuta tu dove usarla.
 - **Non verificato:** siti veri. La prova usa due pagine locali che imitano un modulo d'ordine.
+
+## Scudo anti-truffa
+- Riconosce i nomi, non il contenuto: una copia perfetta su un dominio che non somiglia a nessuno dei tuoi non viene coperta (resta l'avviso della prima volta e SmartScreen).
+- Interviene quando nella pagina c'e' un campo password: un sito che chiede prima solo l'utente viene controllato al passo della password.
+- Se la password sta in un riquadro (iframe), si giudica l'indirizzo della pagina che lo contiene.
+- "Prima volta" si basa sulla cronologia: con meno di 30 pagine in cronologia, o dopo averla cancellata, l'avviso e' meno preciso.
+- I falsi allarmi noti del set di prova sono `titter.com` e `revolt.tv`: basta approvarli una volta.

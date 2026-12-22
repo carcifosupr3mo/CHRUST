@@ -116,4 +116,5 @@
 - [x] 13. Archivio offline e lettura: copia MHTML con data e indirizzo, modalita' lettura (F9) con carattere, misura, larghezza ed evidenziazioni, confronto tra due versioni, ricerca da Ctrl+K; selftest gruppo `archivio` (31 controlli, con il server che non risponde piu')
 - [x] 14. Progetti: schede, note Markdown salvate mentre si scrive, segnalibri, download e pagine archiviate; apertura e chiusura con un clic o da Ctrl+K, esportazione per Obsidian; selftest gruppo `progetti` (24 controlli) e riavvio vero con `scripts/prova_progetti.py` (8 + 17 controlli)
 - [x] 15. Registratore di azioni: registrazione con gesti veri, passaggi modificabili, variabili e ripetizioni, siti approvati uno per uno, conferme e arresto sempre visibile; selftest gruppo `azioni` (27 controlli: procedura di 10 passaggi riuscita 20 volte su 20)
+- [x] 16. Scudo anti-truffa: controlli solo locali, pagina coperta con motivo e confronto, siti approvati, interruttore nelle impostazioni; selftest gruppo `scudo` (16 controlli) e set di prova con 60 imitazioni e oltre 8000 siti veri
 - [-] 18. Ponte con il telefono: tolto dal piano su richiesta (2026-12-22), mai scritto
