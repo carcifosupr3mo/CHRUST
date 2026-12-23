@@ -66,6 +66,9 @@ return JSON.stringify({url:location.href,title:(meta('og:title')||document.title
 const PATIENCE: Duration = Duration::from_secs(5);
 
 struct Half {
+    /// Indirizzo della scheda al momento della richiesta: quello noto a Chrust, mai quello che
+    /// la pagina dichiara di avere.
+    url: String,
     asked: Instant,
     again: bool,
     text: Option<String>,
@@ -87,6 +90,8 @@ pub(crate) struct Archive {
     /// Letture di pagine non salvate: numero progressivo e scheda di partenza.
     live: u64,
     live_tab: HashMap<String, TabId>,
+    /// Letture chieste e non ancora arrivate: scheda e indirizzo che aveva.
+    live_asked: HashMap<TabId, String>,
     loading: Option<String>,
 }
 
@@ -208,9 +213,11 @@ impl BrowserApp {
         if self.archive.saving.contains_key(&tab) {
             return;
         }
+        let url = self.tab_address(tab).unwrap_or_default();
         self.archive.saving.insert(
             tab,
             Half {
+                url,
                 asked: Instant::now(),
                 again: false,
                 text: None,
@@ -290,10 +297,19 @@ impl BrowserApp {
         };
         let back = "(window.__chrustHold||[]).forEach(([e,v])=>e.setAttribute('value',v));window.__chrustHold=null";
         let _ = self.engine.eval(tab, back);
-        let (url, title) = self
+        // la scheda e' andata altrove mentre si salvava: il testo non e' di quell'indirizzo
+        let url = half.url.clone();
+        if !self
+            .tab_address(tab)
+            .is_some_and(|now| crate::snapshot::same_page(&now, &url))
+        {
+            self.shell.notice = Some("Pagina non salvata: la scheda ha cambiato pagina".into());
+            return;
+        }
+        let title = self
             .model
             .tab(tab)
-            .map(|t| (t.url.clone(), t.title.clone()))
+            .map(|t| t.title.clone())
             .unwrap_or_default();
         let paths = self.paths.clone();
         self.later(
@@ -371,6 +387,7 @@ impl BrowserApp {
             move |db| db.archive_delete(&id),
             |app, _| app.archive_reload(),
         );
+        self.erased(&["archive"]);
     }
 
     // ---- lettura -----------------------------------------------------------------------------
@@ -387,22 +404,41 @@ impl BrowserApp {
             return;
         }
         let read = json!({"expression": READ_JS, "returnByValue": true}).to_string();
-        if !crate::webapps::is_web(&url)
-            || self
-                .engine
+        let asked = self.tab_address(tab).filter(|_| {
+            self.engine
                 .devtools(tab, "Runtime.evaluate", &read, TAG_READ)
-                .is_err()
-        {
-            self.shell.notice = Some("Apri prima una pagina web da leggere".into());
+                .is_ok()
+        });
+        match asked {
+            Some(u) => {
+                self.archive.live_asked.insert(tab, u);
+            }
+            None => self.shell.notice = Some("Apri prima una pagina web da leggere".into()),
         }
     }
 
+    /// Indirizzo web della scheda come lo conosce Chrust, senza credenziali.
+    fn tab_address(&self, tab: TabId) -> Option<String> {
+        let t = self.model.tab(tab).filter(|t| !t.is_native())?;
+        Some(super::strip_userinfo(&t.url)).filter(|u| crate::webapps::is_web(u))
+    }
+
     fn live_ready(&mut self, tab: TabId, result: Result<String, String>) {
+        // l'indirizzo e' quello della scheda quando si e' chiesto, non quello detto dalla pagina
+        let asked = self.archive.live_asked.remove(&tab);
+        let here = self.tab_address(tab);
+        let Some(url) = asked.filter(|u| {
+            here.as_deref()
+                .is_some_and(|now| crate::snapshot::same_page(now, u))
+        }) else {
+            return;
+        };
         let read = result.ok().and_then(|r| parse_read(&r));
-        let Some(r) = read.filter(|r| r.text.chars().count() > 80) else {
+        let Some(mut r) = read.filter(|r| r.text.chars().count() > 80) else {
             self.shell.notice = Some("In questa pagina non c'e' un testo da leggere".into());
             return;
         };
+        r.url = url;
         self.archive.live += 1;
         let uid = format!("pagina{}", self.archive.live);
         self.archive.live_tab.insert(uid.clone(), tab);
@@ -729,6 +765,7 @@ impl BrowserApp {
                             when(d.row.at),
                             d.row.url.chars().take(90).collect::<String>()
                         ),
+                        // copie salvate da versioni che credevano all'indirizzo della pagina
                         &[
                             ("Leggi", Action::cmd("archive_read", &uid)),
                             (
@@ -739,7 +776,7 @@ impl BrowserApp {
                                     split: false,
                                 },
                             ),
-                        ],
+                        ][..1 + usize::from(crate::webapps::is_web(&d.row.url))],
                     ));
                 }
             },
@@ -803,20 +840,16 @@ fn write_page(
         return Err("il motore non ha dato una copia".into());
     }
     let read = half.text.as_deref().and_then(parse_read);
-    let (url, title, text, kinds) = match read {
+    // l'indirizzo resta quello della scheda: lo script gira dentro la pagina, che puo' fargli
+    // dichiarare quello di un altro sito
+    let (title, text, kinds) = match read {
         Some(r) => (
-            r.url,
             if r.title.is_empty() { title } else { r.title },
             r.text,
             r.kinds,
         ),
         // immagini, PDF e pagine senza testo: resta la copia
-        None => (
-            url,
-            title,
-            "(nessun testo in questa pagina)".into(),
-            "p".into(),
-        ),
+        None => (title, "(nessun testo in questa pagina)".into(), "p".into()),
     };
     let uid = common::new_uid();
     let file = copy_file(paths, &uid).ok_or("nome non valido")?;

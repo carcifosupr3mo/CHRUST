@@ -584,7 +584,8 @@ impl TabModel {
         {
             p.title().into()
         } else if self.title.is_empty() {
-            self.url.clone()
+            // mai le credenziali dell'indirizzo, mai un indirizzo smisurato
+            crate::safe_text::elide_end(&crate::safe_text::display_url(&self.url), 200)
         } else {
             self.title.clone()
         }

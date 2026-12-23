@@ -53,8 +53,7 @@ pub fn build_engine_from_dir(dir: &std::path::Path, blocker: &AdBlocker) {
     let easylist = pick(LIST_FILES[0].0, EASYLIST);
     let easyprivacy = pick(LIST_FILES[1].0, EASYPRIVACY);
     let ublock = pick(LIST_FILES[2].0, UBLOCK);
-    let key = easylist.len() + easyprivacy.len() + ublock.len() + user.len() * 7919;
-    let cache = dir.join(format!("engine-{key}.dat"));
+    let cache = dir.join(engine_file(&[&easylist, &easyprivacy, &ublock, &user]));
     let t0 = std::time::Instant::now();
     let engine = blocker::load_or_build(
         &cache,
@@ -66,7 +65,42 @@ pub fn build_engine_from_dir(dir: &std::path::Path, blocker: &AdBlocker) {
         ],
     );
     blocker.set_engine(engine);
+    // i motori di liste che non si usano piu'
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with("engine-") && name.ends_with(".dat") && e.path() != cache {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
     tracing::info!("adblock ready in {} ms", t0.elapsed().as_millis());
+}
+
+/// Nome del motore gia' pronto: dipende dal contenuto delle liste, non solo dalla lunghezza, e
+/// dalla versione di Chrust.
+fn engine_file(lists: &[&str]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(env!("CARGO_PKG_VERSION"));
+    for l in lists {
+        h.update((l.len() as u64).to_le_bytes());
+        h.update(l);
+    }
+    let id: String = h
+        .finalize()
+        .iter()
+        .take(8)
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("engine-{id}.dat")
+}
+
+#[cfg(test)]
+#[test]
+fn a_list_of_the_same_length_is_another_engine() {
+    let a = engine_file(&["x", "||a.test^"]);
+    assert_ne!(a, engine_file(&["x", "||b.test^"]));
+    assert_ne!(a, engine_file(&["x|", "|a.test^"]));
+    assert_eq!(a, engine_file(&["x", "||a.test^"]));
 }
 
 pub struct Features {
@@ -198,7 +232,9 @@ impl Features {
             (self.script_count, self.css_count) = (0, 0);
             return Vec::new();
         }
-        let disabled = &self.settings.disabled_userscripts;
+        // spenti dalla persona, oppure arrivati da un altro PC e non ancora accesi qui
+        let st = &self.settings;
+        let disabled = &[&st.disabled_userscripts[..], &st.pending_scripts[..]].concat();
         let scripts = userscript::load_scripts(&paths.userscripts(), disabled);
         let css = userscript::load_css(&paths.usercss(), disabled);
         self.script_count = scripts.len();

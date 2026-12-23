@@ -528,7 +528,10 @@ impl Shell {
                 glyphs::draw(p, icon, c.text, g);
                 let tx = r.left() + 42.0;
                 let max_w = r.right() - tx - 30.0;
-                let name = p.layout(d.name(), FontId::proportional(13.5), c.text, max_w);
+                // sempre in vista la fine del nome: l'estensione dice che cos'e' davvero
+                let font = FontId::proportional(13.5);
+                let name = crate::widgets::fit_file_name(p, &d.name(), &font, max_w);
+                let name = p.layout(name, font, c.text, max_w);
                 let name_h = name.size().y.min(18.0);
                 p.with_clip_rect(Rect::from_min_size(
                     pos2(tx, r.top() + 8.0),
@@ -663,6 +666,7 @@ impl Shell {
             a.y
         };
         let web = src.starts_with("http://") || src.starts_with("https://");
+        let openable = crate::safe_text::is_openable_image(&src);
         let has = |n: &str| commands.iter().any(|c| c == n);
         let mut pick: Option<ImageCmd> = None;
         let rect = popup(ui, "image_menu", pos2(x, y), width, c, |ui| {
@@ -671,7 +675,7 @@ impl Shell {
                     Glyph::Window,
                     "Apri immagine in una nuova scheda",
                     ImageCmd::Open,
-                    true,
+                    openable,
                 ),
                 (
                     Glyph::Download,
@@ -1427,12 +1431,14 @@ impl Shell {
     ) -> Rect {
         let pos = self.pop_pos(ui, 270.0, false);
         let t = model.active_tab().cloned();
+        // il sito, non le credenziali dell'indirizzo: `https://banca.it@truffa.example/`
         let host = t
             .as_ref()
-            .and_then(|t| t.url.split("://").nth(1).map(str::to_string))
-            .map(|h| h.split(['/', '?', '#']).next().unwrap_or("").to_string())
+            .filter(|t| t.url.contains("://"))
+            .map(|t| crate::safe_text::url_authority(&t.url).to_string())
             .unwrap_or_default();
-        let secure = t.as_ref().is_some_and(|t| t.url.starts_with("https://"));
+        let bad_cert = t.as_ref().is_some_and(|t| self.bad_cert(&t.url));
+        let secure = !bad_cert && t.as_ref().is_some_and(|t| t.url.starts_with("https://"));
         let url = t.as_ref().map(|t| t.url.clone()).unwrap_or_default();
         let blocked = t.as_ref().map_or(0, |t| t.blocked);
         popup(ui, "site_info", pos, 270.0, c, |ui| {
@@ -1452,6 +1458,8 @@ impl Shell {
                 Align2::LEFT_CENTER,
                 if secure {
                     "Connessione protetta (HTTPS)"
+                } else if bad_cert {
+                    "Certificato non valido"
                 } else {
                     "Connessione non protetta"
                 },

@@ -105,6 +105,7 @@ impl Db {
 
     pub fn timeline_clear(&mut self) -> Result<()> {
         self.conn.execute("DELETE FROM timeline", [])?;
+        self.scrub();
         Ok(())
     }
 }

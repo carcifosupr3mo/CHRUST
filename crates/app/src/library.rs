@@ -62,6 +62,8 @@ pub struct Library {
     wake: Arc<dyn Fn() + Send + Sync>,
     history_query: String,
     clipboard_clear_at: Option<Instant>,
+    /// Numero degli appunti dopo aver copiato una password: si svuotano solo se e' ancora quello.
+    clipboard_secret: Option<u32>,
     pending_bookmark_url: Option<String>,
     zoom_cache: std::collections::HashMap<String, f64>,
 }
@@ -164,6 +166,7 @@ impl Library {
             wake,
             history_query: String::new(),
             clipboard_clear_at: None,
+            clipboard_secret: None,
             pending_bookmark_url: None,
             zoom_cache: std::collections::HashMap::new(),
         };
@@ -336,6 +339,16 @@ impl Library {
             v.find_for_origin(url)
                 .iter()
                 .any(|e| e.username == username && e.password == password)
+        })
+    }
+
+    /// C'e' gia' una password salvata per questo utente su questo sito (salvarne un'altra la
+    /// sostituisce).
+    pub fn vault_has_user(&self, url: &str, username: &str) -> bool {
+        self.vault.as_ref().is_some_and(|v| {
+            v.find_for_origin(url)
+                .iter()
+                .any(|e| e.username == username)
         })
     }
 
@@ -520,9 +533,20 @@ impl Library {
                 self.data.message = Some("Verifica Windows Hello non riuscita".into());
             }
         }
+        notice.or(self.timers(ctx))
+    }
+
+    /// Password da togliere dagli appunti e archivio da bloccare per inattivita'. Va chiamata
+    /// anche a finestra nascosta, quando `tick` non gira: altrimenti chi copia una password e
+    /// manda Chrust nell'area di notifica la lascia negli appunti, con l'archivio aperto.
+    pub fn timers(&mut self, ctx: &egui::Context) -> Option<String> {
+        let mut notice = None;
         if let Some(at) = self.clipboard_clear_at {
             if Instant::now() >= at {
-                ctx.copy_text(String::new());
+                match self.clipboard_secret.take() {
+                    Some(seq) => crate::dialogs::clear_clipboard_if_unchanged(seq),
+                    None => ctx.copy_text(String::new()),
+                }
                 self.clipboard_clear_at = None;
             } else {
                 ctx.request_repaint_after(at - Instant::now());
@@ -539,6 +563,29 @@ impl Library {
             }
         }
         notice
+    }
+
+    /// La sessione di Windows si e' bloccata: archivio chiuso e password via dagli appunti.
+    pub fn session_locked(&mut self) {
+        if let Some(seq) = self.clipboard_secret.take() {
+            crate::dialogs::clear_clipboard_if_unchanged(seq);
+            self.clipboard_clear_at = None;
+        }
+        if self.vault.is_some() {
+            self.lock();
+        }
+    }
+
+    /// Password negli appunti: fuori dalla cronologia di Windows, via dopo 30 secondi.
+    fn copy_secret(&mut self, env: &Env<'_>, text: &str) -> String {
+        self.clipboard_secret = crate::dialogs::write_clipboard_secret(env.hwnd, text);
+        if self.clipboard_secret.is_none() {
+            // appunti occupati da un altro programma: almeno la copia normale
+            env.ctx.copy_text(text.to_string());
+        }
+        self.clipboard_clear_at = Some(Instant::now() + CLIPBOARD_CLEAR);
+        env.ctx.request_repaint_after(CLIPBOARD_CLEAR);
+        "Password copiata (cancellazione dopo 30 s)".into()
     }
 
     pub fn lock(&mut self) {
@@ -623,7 +670,7 @@ impl Library {
                 self.dirty = true;
             }
             Action::DownloadReveal(path) => {
-                let _ = std::process::Command::new("explorer")
+                let _ = std::process::Command::new(common::sys::system_tool("explorer.exe"))
                     .arg(format!("/select,{path}"))
                     .spawn();
             }
@@ -642,7 +689,7 @@ impl Library {
                 if !p.is_file() {
                     return Some("File non trovato: spostato o eliminato".into());
                 }
-                if let Err(e) = std::process::Command::new("explorer").arg(p).spawn() {
+                if let Err(e) = common::sys::open_with_explorer(p) {
                     return Some(format!("Apertura non riuscita: {e}"));
                 }
             }
@@ -656,6 +703,7 @@ impl Library {
                 crate::dialogs::write_clipboard_text(env.hwnd, text);
                 env.ctx.copy_text(text.clone());
                 self.clipboard_clear_at = None;
+                self.clipboard_secret = None;
                 return Some("Copiato negli appunti".into());
             }
             a => return self.handle_vault(a, env),
@@ -757,8 +805,15 @@ impl Library {
         match action {
             Action::VaultCreate(master) | Action::VaultUnlock(master) => {
                 let create = matches!(action, Action::VaultCreate(_));
+                if create && !vault::master_acceptable(master) {
+                    self.data.message = Some(
+                        "Password principale troppo debole: usa almeno 8 caratteri misti (lettere, numeri, simboli) o una frase lunga".into(),
+                    );
+                    self.dirty = true;
+                    return None;
+                }
                 let (master, path, profile, tx, wake) = (
-                    master.clone(),
+                    zeroize::Zeroizing::new(master.clone()),
                     self.vault_path.clone(),
                     self.kdf_profile.clone(),
                     self.tx.clone(),
@@ -812,6 +867,10 @@ impl Library {
                         None => Err("archivio bloccato".into()),
                     }
                 } else {
+                    // anche dalle copie fatte prima degli aggiornamenti: spento vuol dire spento
+                    if let Some(root) = self.key_path.parent() {
+                        crate::update_guard::forget_in_copies(root, "vault.key");
+                    }
                     match std::fs::remove_file(&self.key_path) {
                         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
                         _ => Ok(()),
@@ -849,16 +908,18 @@ impl Library {
                     })
                 });
                 if let Some(text) = value {
+                    if *password {
+                        return Some(self.copy_secret(env, &text));
+                    }
                     crate::dialogs::write_clipboard_text(env.hwnd, &text);
                     env.ctx.copy_text(text);
-                    if *password {
-                        self.clipboard_clear_at = Some(Instant::now() + CLIPBOARD_CLEAR);
-                        return Some("Password copiata (cancellazione dopo 30 s)".into());
-                    }
                     self.clipboard_clear_at = None;
+                    self.clipboard_secret = None;
                     return Some("Nome utente copiato negli appunti".into());
                 }
             }
+            // la password appena generata diventera' quella vera di un account
+            Action::CopySecret(text) => return Some(self.copy_secret(env, text)),
             Action::VaultGenerate { length, symbols } => {
                 let opts = vault::generator::GenOptions {
                     length: usize::from(*length),

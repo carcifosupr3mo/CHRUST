@@ -175,13 +175,11 @@ impl SetupApp {
             cmd.arg("--portable");
         }
         if let Some(u) = &self.initial_url {
-            cmd.arg(u);
+            cmd.arg("--url").arg(u);
         }
         let _ = cmd.spawn();
         if !portable && self.open_default_apps {
-            let _ = std::process::Command::new("cmd")
-                .args(["/C", "start", "", "ms-settings:defaultapps"])
-                .spawn();
+            let _ = common::sys::open_default_apps();
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }

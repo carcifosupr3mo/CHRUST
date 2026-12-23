@@ -308,9 +308,7 @@ pub fn drive(t: &mut SelfTest, app: &mut BrowserApp, ctx: &egui::Context, _frame
         }
         13 => {
             if t.settled(8) {
-                let _ = app
-                    .engine
-                    .eval(t.tabs[0], "document.getElementById('blank').click()");
+                eval_gesture(app, t.tabs[0], "document.getElementById('blank').click()");
                 t.next();
             }
         }
@@ -1247,6 +1245,14 @@ fn shot(t: &mut SelfTest, app: &BrowserApp, name: &str) {
 
 const MASTER: &str = "Master-Test-2026!";
 const SITE_PASSWORD: &str = "S3cret!pass-77";
+
+/// Esegue `js` come se nascesse da un clic della persona: solo cosi' una pagina apre finestre.
+fn eval_gesture(app: &BrowserApp, tab: TabId, js: &str) {
+    let p = serde_json::json!({ "expression": js, "userGesture": true });
+    let _ = app
+        .engine
+        .devtools(tab, "Runtime.evaluate", &p.to_string(), 0);
+}
 
 fn eval_value(app: &mut BrowserApp, tab: TabId, tag: u64, js: &str) {
     let _ = app.engine.eval_cb(tab, js, tag);
@@ -2588,23 +2594,18 @@ fn drive_phase7(t: &mut SelfTest, app: &mut BrowserApp) {
             }
         }
         FORGED_UPDATE => {
-            if matches!(
-                app.shell.update,
-                Some(ui::shell::UpdateView::Available { .. })
-            ) && !app.updater.downloading
-            {
-                app.apply(Action::UpdateInstall);
-            }
-            let failed = matches!(
-                &app.shell.update,
-                Some(ui::shell::UpdateView::Failed { message }) if message.contains("firma")
-            );
+            // la firma si controlla prima ancora di annunciare la versione: nessun popup
+            let told = app.shell.notice.clone().unwrap_or_default();
+            let failed = told.contains("firma") && app.shell.update.is_none();
             if failed || t.step_started.elapsed() > STEP_TIMEOUT {
                 t.check(
                     "update_forged_signature_refused",
-                    failed,
-                    format!("{:?}", app.shell.update),
+                    failed && app.upd.release.is_none(),
+                    format!("{told} {:?}", app.shell.update),
                 );
+                app.shell.update = Some(ui::shell::UpdateView::Failed {
+                    message: "firma non valida".into(),
+                });
                 t.goto(160);
             }
         }

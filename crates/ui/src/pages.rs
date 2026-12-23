@@ -151,11 +151,7 @@ fn host_color(s: &str) -> Color32 {
 }
 
 fn host_of(url: &str) -> &str {
-    let s = url.split("://").nth(1).unwrap_or(url);
-    s.split(['/', '?', '#'])
-        .next()
-        .unwrap_or(s)
-        .trim_start_matches("www.")
+    crate::safe_text::url_authority(url).trim_start_matches("www.")
 }
 
 /// Cerchio colorato con l'iniziale del dominio.
@@ -515,7 +511,7 @@ impl PagesState {
                     ui.add_space(4.0);
                     widgets::password_field(ui, c, &mut self.master_confirm, "Conferma", 300.0);
                     ui.add_space(8.0);
-                    let ok = self.master.len() >= 8 && self.master == self.master_confirm;
+                    let ok = self.master.chars().count() >= 8 && self.master == self.master_confirm;
                     ui.add_enabled_ui(ok, |ui| {
                         if widgets::primary_button(ui, c, "Crea archivio").clicked() {
                             actions.push(Action::VaultCreate(std::mem::take(&mut self.master)));
@@ -694,7 +690,7 @@ impl PagesState {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(g).monospace().color(c.text));
                             if widgets::secondary_button(ui, c, "Copia").clicked() {
-                                actions.push(Action::CopyText(g.clone()));
+                                actions.push(Action::CopySecret(g.clone()));
                             }
                         });
                     }
@@ -853,7 +849,9 @@ fn downloads(ui: &mut egui::Ui, data: &PagesData, c: &Colors, actions: &mut Vec<
                     glyph_badge(ui, Glyph::Download, col);
                     ui.add_space(6.0);
                     let tw = (ui.available_width() - if wide { 330.0 } else { 150.0 }).max(60.0);
-                    two_lines(ui, c, tw, &name, host_of(&d.url));
+                    let font = egui::FontId::proportional(13.5);
+                    let shown = widgets::fit_file_name(ui.painter(), &name, &font, tw - 4.0);
+                    two_lines(ui, c, tw, &shown, host_of(&d.url));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add_space(6.0);
                         if d.state == "done" && widgets::secondary_button(ui, c, "Mostra").clicked()

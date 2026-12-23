@@ -322,7 +322,14 @@ impl ClaudeState {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(RichText::new(&ask.title).size(13.5).strong().color(c.text));
-                ui.label(RichText::new(&ask.detail).size(12.0).color(c.text_dim));
+                // il testo puo' essere lungo (cio' che Claude vuole scrivere o spedire): scorre,
+                // e i pulsanti restano sempre visibili
+                egui::ScrollArea::vertical()
+                    .id_salt("cl_ask_scroll")
+                    .max_height(96.0)
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(&ask.detail).size(12.0).color(c.text_dim));
+                    });
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
                     if widgets::primary_button(ui, c, &ask.yes).clicked() {

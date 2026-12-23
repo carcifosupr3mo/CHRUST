@@ -151,6 +151,7 @@ impl Updater {
         let wake = self.wake.clone();
         let auto = self.auto.clone();
         let ep = self.endpoints.clone();
+        let keys = self.keys.clone();
         let spawned = std::thread::Builder::new()
             .name("updater".into())
             .spawn(move || {
@@ -161,7 +162,7 @@ impl Updater {
                 };
                 loop {
                     if manual || auto.load(Ordering::Relaxed) {
-                        let _ = tx.send(check_msg(&ep, manual));
+                        let _ = tx.send(check_msg(&ep, &keys, manual));
                         wake();
                     }
                     manual = match poke_rx.recv_timeout(RECHECK) {
@@ -197,10 +198,11 @@ impl Updater {
         let tx = self.tx.clone();
         let wake = self.wake.clone();
         let ep = self.endpoints.clone();
+        let keys = self.keys.clone();
         let _ = std::thread::Builder::new()
             .name("updater-check".into())
             .spawn(move || {
-                let _ = tx.send(check_msg(&ep, true));
+                let _ = tx.send(check_msg(&ep, &keys, true));
                 wake();
             });
     }
@@ -258,8 +260,8 @@ fn agent(timeout: Duration) -> ureq::Agent {
         .into()
 }
 
-fn check_msg(ep: &Endpoints, manual: bool) -> Msg {
-    match fetch_latest(ep) {
+fn check_msg(ep: &Endpoints, keys: &[PublicKey], manual: bool) -> Msg {
+    match fetch_latest(ep, keys) {
         Ok(Some(release)) => Msg::Available { release, manual },
         Ok(None) => Msg::UpToDate { manual },
         Err(e) => {
@@ -272,8 +274,9 @@ fn check_msg(ep: &Endpoints, manual: bool) -> Msg {
     }
 }
 
-fn fetch_latest(ep: &Endpoints) -> Result<Option<Release>> {
-    let mut resp = agent(Duration::from_secs(20))
+fn fetch_latest(ep: &Endpoints, keys: &[PublicKey]) -> Result<Option<Release>> {
+    let agent = agent(Duration::from_secs(20));
+    let mut resp = agent
         .get(&ep.latest_api)
         .header("Accept", "application/vnd.github+json")
         .call()
@@ -286,7 +289,47 @@ fn fetch_latest(ep: &Endpoints) -> Result<Option<Release>> {
         .context("risposta di GitHub non leggibile")?;
     let json: serde_json::Value =
         serde_json::from_str(&text).context("risposta di GitHub non valida")?;
-    parse_release(&json, crate::install::VERSION, &ep.download_prefix)
+    let found = parse_release(&json, crate::install::VERSION, &ep.download_prefix)?;
+    // prima di dirlo alla persona: la versione l'ha firmata l'autore? Chi entrasse nell'account
+    // GitHub, senza la chiave, non fa comparire nemmeno l'avviso
+    if let Some(rel) = &found {
+        signed_digest(&agent, ep, keys, rel)?;
+    }
+    Ok(found)
+}
+
+/// SHA-256 dichiarato e firma di `rel`, dopo aver controllato che la firma sia dell'autore.
+fn signed_digest(
+    agent: &ureq::Agent,
+    ep: &Endpoints,
+    keys: &[PublicKey],
+    rel: &Release,
+) -> Result<(String, String)> {
+    let expected = match &rel.sha256 {
+        Some(h) => h.clone(),
+        None => {
+            let url = rel.sum_url.as_deref().context("SHA-256 mancante")?;
+            if !asset_url_ok(url, &ep.download_prefix, SUM_ASSET) {
+                bail!("indirizzo dello SHA-256 non attendibile");
+            }
+            let text = small_text(agent, url, "SHA-256")?;
+            parse_hex_digest(&text).context("file SHA-256 non valido")?
+        }
+    };
+    if !asset_url_ok(&rel.sig_url, &ep.download_prefix, SIG_ASSET) {
+        bail!("indirizzo della firma non attendibile");
+    }
+    let signature = small_text(agent, &rel.sig_url, "firma")?;
+    release_sign::verify(keys, &rel.version, &expected, &signature)?;
+    Ok((expected, signature))
+}
+
+/// Solo numeri e punti: la versione finisce nel popup, e un "1.8.0-clicca qui" e' testo libero.
+fn plain_version(v: &str) -> bool {
+    v.len() <= 32
+        && v.split('.').count() >= 2
+        && v.split('.')
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Estrae la release se e' piu' nuova di `current` e pubblica un `Chrust.exe` valido.
@@ -304,6 +347,9 @@ pub fn parse_release(
     let version = tag.trim().trim_start_matches(['v', 'V']).to_string();
     if !is_newer(&version, current) {
         return Ok(None);
+    }
+    if !plain_version(&version) {
+        bail!("numero di versione non valido");
     }
     let assets = json["assets"].as_array().context("release senza file")?;
     let find = |name: &str| assets.iter().find(|a| a["name"].as_str() == Some(name));
@@ -335,7 +381,7 @@ pub fn parse_release(
         .as_str()
         .unwrap_or("")
         .chars()
-        .filter(|c| !c.is_control() || *c == '\n')
+        .filter(|c| !ui::safe_text::is_deceptive(*c) || *c == '\n')
         .take(600)
         .collect();
     Ok(Some(Release {
@@ -422,23 +468,8 @@ fn download_release(
     progress: impl Fn(u64, u64),
 ) -> Result<Staged> {
     let agent = agent(Duration::from_secs(30 * 60));
-    let expected = match &rel.sha256 {
-        Some(h) => h.clone(),
-        None => {
-            let url = rel.sum_url.as_deref().context("SHA-256 mancante")?;
-            if !asset_url_ok(url, &ep.download_prefix, SUM_ASSET) {
-                bail!("indirizzo dello SHA-256 non attendibile");
-            }
-            let text = small_text(&agent, url, "SHA-256")?;
-            parse_hex_digest(&text).context("file SHA-256 non valido")?
-        }
-    };
-    if !asset_url_ok(&rel.sig_url, &ep.download_prefix, SIG_ASSET) {
-        bail!("indirizzo della firma non attendibile");
-    }
     // prima la firma, poi il file: senza una firma valida non si scarica nulla
-    let signature = small_text(&agent, &rel.sig_url, "firma")?;
-    release_sign::verify(keys, &rel.version, &expected, &signature)?;
+    let (expected, signature) = signed_digest(&agent, ep, keys, rel)?;
     if !asset_url_ok(&rel.exe_url, &ep.download_prefix, ASSET) {
         bail!("indirizzo di download non attendibile");
     }

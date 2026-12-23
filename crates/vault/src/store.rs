@@ -55,10 +55,32 @@ pub enum Strength {
     Strong,
 }
 
-pub fn password_strength(p: &str) -> Strength {
-    const COMMON: [&str; 8] = [
-        "password", "123456", "12345678", "qwerty", "admin", "letmein", "welcome", "111111",
+const COMMON: [&str; 8] = [
+    "password", "123456", "12345678", "qwerty", "admin", "letmein", "welcome", "111111",
+];
+
+/// Regola per una password principale nuova: da lei dipende tutto cio' che c'e' nell'archivio, e
+/// chi ne copia il file puo' provarne quante ne vuole. Una frase lunga va bene anche se e' tutta
+/// minuscola.
+pub fn master_acceptable(p: &str) -> bool {
+    let n = p.chars().count();
+    let lower = p.to_lowercase();
+    // "password" e simili contano solo se sono quasi tutta la password
+    let common = COMMON.iter().any(|c| lower.contains(c) && n < c.len() + 6);
+    let mut seen: Vec<char> = p.chars().collect();
+    seen.sort_unstable();
+    seen.dedup();
+    let kinds: [fn(char) -> bool; 4] = [
+        char::is_lowercase,
+        char::is_uppercase,
+        |c| c.is_ascii_digit(),
+        |c| !c.is_alphanumeric(),
     ];
+    let kinds = kinds.iter().filter(|k| p.chars().any(**k)).count();
+    n >= 8 && !common && seen.len() >= 5 && (kinds >= 2 || n >= 16)
+}
+
+pub fn password_strength(p: &str) -> Strength {
     let lower = p.to_lowercase();
     if p.chars().count() < 8 || COMMON.iter().any(|c| lower.contains(c)) {
         return Strength::Weak;
@@ -265,7 +287,7 @@ impl Vault {
     }
 
     pub fn key_from_protected(blob: &[u8]) -> Result<KeyBytes> {
-        let raw = Zeroizing::new(crate::dpapi::unprotect(blob)?);
+        let raw = crate::dpapi::unprotect(blob)?;
         let mut k = Zeroizing::new([0u8; 32]);
         if raw.len() != 32 {
             return Err(VaultError::Corrupt("bad protected key".into()));
@@ -383,6 +405,7 @@ impl Vault {
             .iter_mut()
             .find(|e| !e.deleted && e.origin == origin && e.username == username)
         {
+            zeroize::Zeroize::zeroize(&mut e.password);
             e.password = password.to_string();
             e.updated_at = now_ms();
             let id = e.id.clone();
@@ -539,6 +562,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d.join("vault.bin")
+    }
+
+    #[test]
+    fn a_new_master_password_is_not_trivial() {
+        for bad in [
+            "aaaaaaaa",
+            "password",
+            "Password1",
+            "12345678",
+            "\u{e8}\u{e8}\u{e8}\u{e8}",
+            "abcdefgh",
+            "abababab1",
+        ] {
+            assert!(!master_acceptable(bad), "{bad}");
+        }
+        for ok in [
+            "Master-Test-2026!",
+            "cavallo batteria graffetta",
+            "tre gatti neri sul tetto",
+            "Zx9!kfPq",
+        ] {
+            assert!(master_acceptable(ok), "{ok}");
+        }
     }
 
     #[test]

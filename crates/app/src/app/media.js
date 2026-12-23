@@ -6,8 +6,9 @@ if (!window.__chrustMedia) {
   const all = () => {
     const out = [];
     const walk = d => {
-      d.querySelectorAll('video,audio').forEach(e => out.push(e));
-      d.querySelectorAll('iframe').forEach(i => { try { if (i.contentDocument) walk(i.contentDocument) } catch { /* altro sito */ } });
+      const find = css => Document.prototype.querySelectorAll.call(d, css);
+      find('video,audio').forEach(e => out.push(e));
+      find('iframe').forEach(i => { try { if (i.contentDocument) walk(i.contentDocument) } catch { /* altro sito */ } });
     };
     walk(document);
     return out;

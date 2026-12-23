@@ -105,6 +105,9 @@ pub(super) fn drive(t: &mut SelfTest, app: &mut BrowserApp) {
                     a.own_identity && app.model.identity(&a.identity).is_some(),
                     "",
                 );
+                // le finestre delle app aprono i collegamenti senza un clic vero (`ordine`)
+                app.feat.settings.popup_sites = vec!["localhost".into(), "127.0.0.1".into()];
+                app.feat.save();
                 let form = json!({"app_name": "Prova uno", "app_identity": "new"});
                 app.cmd("app_create", &form.to_string());
             }

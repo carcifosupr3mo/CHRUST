@@ -128,3 +128,8 @@
 - [x] Pannello di Claude al posto dell'assistente, ponte MCP, permessi per sito e conferme
 - [x] Prove: gruppi `finestre` e `claude` del selftest, `scripts/prova_finestre.py`
 - [ ] Da provare con un account Claude connesso: conversazione vera e comando dal telefono
+
+## Revisione di sicurezza completa (2026-12-23)
+- [x] Audit di tutto il codice con verifica indipendente di ogni rilievo, correzioni e prove nuove
+- [x] Revisione finale delle correzioni (6 rilievi, corretti)
+- [ ] Da pubblicare: serve una versione nuova, firmata dall'autore

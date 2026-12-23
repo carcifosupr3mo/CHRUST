@@ -60,7 +60,7 @@ impl Shadow {
                 },
                 // sempre dopo la versione da cui si e' partiti, anche con l'orologio indietro
                 Some(s) => Record {
-                    updated_at: now.max(s.updated_at + 1),
+                    updated_at: now.max(s.updated_at.saturating_add(1)),
                     value: Some(v.clone()),
                 },
                 None => Record {
@@ -79,7 +79,7 @@ impl Shadow {
                 continue;
             }
             let updated_at = match (&s.here, s.deleted) {
-                (Some(_), _) => now.max(s.updated_at + 1),
+                (Some(_), _) => now.max(s.updated_at.saturating_add(1)),
                 (None, true) => s.updated_at,
                 // c'e' altrove ma qui non si e' potuta applicare: resta com'e'
                 (None, false) => continue,

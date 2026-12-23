@@ -7,7 +7,9 @@ const out = r => JSON.stringify({ host: location.hostname, url: location.href, t
 const refs = window.__chrustRefs || (window.__chrustRefs = { n: 0, of: new WeakMap(), at: new Map() });
 refs.n = Math.max(refs.n, ARGS.start);
 // caratteri invisibili o che capovolgono il testo: servono solo a nascondere istruzioni
-const clean = s => String(s || '').replace(/[\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]|[\u{E0000}-\u{E007F}]/gu, '');
+const clean = s => String(s || '').replace(/[\u2028\u2029]/g, ' ').replace(/[\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B-\u200F\u202A-\u202E\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF9-\uFFFB]|[\u{E0000}-\u{E0FFF}]/gu, '');
+// per i confronti con cio' che la persona ha approvato: come `norm`, ma senza tagliare
+const flat = s => String(s || '').replace(/\s+/g, ' ').trim();
 const refOf = e => {
   let n = refs.of.get(e);
   if (!n) { n = ++refs.n; refs.of.set(e, n); refs.at.set(n, new WeakRef(e)) }
@@ -130,8 +132,9 @@ const seeks = e => {
 const near = e => {
   const b = holder(e), own = norm(nameOf(b));
   // altri comandi con la stessa scritta (uno per riga): il contesto deve distinguere questo
-  const root = b.getRootNode().querySelectorAll ? b.getRootNode() : document;
-  const alike = [...root.querySelectorAll(ACTIVE)].filter(x => usable(x) && norm(nameOf(x)) === own && (x === b || (!b.contains(x) && !x.contains(b))));
+  // i metodi si prendono dal prototipo: la pagina puo' oscurare quelli del documento
+  const root = b.getRootNode();
+  const alike = [...(root instanceof Document ? qsa : DocumentFragment.prototype.querySelectorAll).call(root, ACTIVE)].filter(x => usable(x) && norm(nameOf(x)) === own && (x === b || (!b.contains(x) && !x.contains(b))));
   let box = b;
   for (let p = b.parentElement; p && p !== document.body && p !== document.documentElement; p = p.parentElement) {
     if (alike.some(x => x !== b && p.contains(x))) break;
@@ -142,6 +145,18 @@ const near = e => {
   if (b.tagName === 'A') try { const u = new URL(b.href); to = u.host === location.host ? '' : ` (porta a ${u.host || u.protocol})` } catch {}
   const which = alike.length > 1 ? ` (${alike.indexOf(b) + 1} di ${alike.length})` : '';
   return norm(clean(box.innerText || '')).replace(/"/g, "'") + which + to;
+};
+/// Che cosa partirebbe premendo: i campi compilati del modulo, mai quelli riservati.
+const contents = e => {
+  const b = holder(e), f = b.form;
+  let list = f ? [...f.elements] : [];
+  for (let p = b.parentElement, i = 0; !f && p && p !== document.body && i < 6 && !list.length; p = p.parentElement, i++)
+    list = [...p.querySelectorAll('input,textarea,select,[contenteditable=""],[contenteditable=true]')];
+  const all_ = list.filter(x => x !== b && vis(x) && (editable(x) || x.tagName === 'SELECT') && !secret(x)).map(x => {
+    const v = flat(x.tagName === 'SELECT' ? (x.selectedOptions[0] || {}).text : x.isContentEditable ? x.innerText : x.value);
+    return v && clean(`${nameOf(x)}: ${v.length > 90 ? v.slice(0, 89) + '…' : v}`);
+  }).filter(Boolean);
+  return { fields: all_.slice(0, 6), more: Math.max(0, all_.length - 6) };
 };
 /// Contorno attorno al comando mentre la persona decide.
 const unmark = () => { if (window.__chrustMark) { window.__chrustMark.remove(); window.__chrustMark = null } };
@@ -164,6 +179,8 @@ const risks = e => {
     && b.getAttribute('role') !== 'button' && !b.hasAttribute('onclick');
   if (!link && !/^(checkbox|radio)$/.test(b.type) && !known(b)) return true;
   if (gate && !link && !editable(b)) return true;
+  // un interruttore cambia subito un'impostazione
+  if (b.getAttribute('role') === 'switch' || e.getAttribute('role') === 'switch') return true;
   const button = b.tagName === 'BUTTON' || b.getAttribute('role') === 'button' || /^(submit|button)$/.test(b.type) || (b.tagName === 'A' && !link);
   return kills(b) || sends(b) || killWord.test(said) || sendWord.test(said) || (!link && grantWord.test(said)) || (button && pushWord.test(said));
 };
@@ -197,12 +214,12 @@ const act = () => {
     : ARGS.kind === 'clic' ? risks(e) : false;
   if (risky && !ARGS.sure && !ARGS.look) return out({ why: enter ? 'conferma-invio' : 'conferma', name, near: around() });
   // la persona ha approvato QUESTO pulsante: se la scritta e' cambiata non vale piu'
-  if ((ARGS.sure || ARGS.look) && norm(name) !== norm(ARGS.name)) return out({ why: 'cambiato', name, near: around() });
+  if ((ARGS.sure || ARGS.look) && flat(name) !== flat(ARGS.name)) return out({ why: 'cambiato', name, near: around() });
   // piu' pulsanti uguali (una riga ciascuno): dal telefono la persona ha approvato questo testo
-  if ((ARGS.sure || ARGS.look) && norm(ARGS.near) !== norm(around())) return out({ why: 'contesto', name, near: around() });
+  if ((ARGS.sure || ARGS.look) && flat(ARGS.near) !== flat(around())) return out({ why: 'contesto', name, near: around() });
   const place = vis(e) ? e : [...(e.labels || [])].find(vis) || e;
   place.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
-  if (ARGS.look) { mark(place); return out({ ok: true, name, near: around() }) }
+  if (ARGS.look) { mark(place); return out({ ok: true, name, near: around(), ...contents(e) }) }
   if (pick) {
     e.value = options[0].value;
     e.dispatchEvent(new Event('input', { bubbles: true }));
@@ -229,8 +246,10 @@ const act = () => {
   const inside = t => t instanceof Node && (e === t || e.contains(t) || place.contains(t) || [...(e.labels || [])].some(l => l.contains(t)));
   const hit = deepAt(x, y);
   if (!inside(hit)) return out({ why: 'coperto' });
+  // un riquadro di un altro sito sotto il puntatore: il clic andrebbe a lui
+  if (framed(hit, [e, place], x, y)) return out({ why: 'riquadro' });
   // il clic cadrebbe su un altro comando contenuto in questo, che nessuno ha controllato
-  const inner = hit.closest ? hit.closest(LEAF) : null;
+  const inner = hit.closest ? hit.closest(ACTIVE) : null;
   if (inner && inner !== e && e.contains(inner) && risks(inner)) return out({ why: 'annidato', name: clean(nameOf(inner)) });
   // il clic in arrivo vale solo su questo elemento
   const guard = ev => { if (ev.isTrusted && !inside(ev.composedPath()[0])) { ev.preventDefault(); ev.stopImmediatePropagation() } };
@@ -251,5 +270,7 @@ const scroll = () => {
   return out({ ok: true, y: Math.round(scrollY), height: area.scrollHeight, end: scrollY + innerHeight >= area.scrollHeight - 4 });
 };
 
+// controllo e azione nello stesso istante: la scheda puo' essere passata a un altro sito
+if (location.hostname.toLowerCase().replace(/\.$/, '') !== ARGS.host) return out({ why: 'altrove' });
 if (document.readyState === 'loading') return out({ why: 'carica' });
 return ARGS.kind === 'leggi' ? read() : ARGS.kind === 'scorri' ? scroll() : act();

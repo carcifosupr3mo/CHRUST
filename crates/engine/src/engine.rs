@@ -6,11 +6,12 @@ use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 use wry::dpi::{PhysicalPosition, PhysicalSize};
 use wry::raw_window_handle::HasWindowHandle;
 use wry::{
-    NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder,
-    WebViewBuilderExtWindows, WebViewExtWindows,
+    PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows,
+    WebViewExtWindows,
 };
 
 pub type TabId = u64;
@@ -73,6 +74,21 @@ pub enum EngineEvent {
     },
     NewTab {
         from: TabId,
+        url: String,
+    },
+    /// La pagina ha chiesto una finestra senza che la persona facesse nulla: non si e' aperta.
+    PopupBlocked {
+        tab: TabId,
+        url: String,
+    },
+    /// Durante un'azione di Claude la scheda voleva passare a un sito non consentito: fermata.
+    AgentBlocked {
+        tab: TabId,
+        host: String,
+    },
+    /// Il certificato del sito non e' valido (la pagina di avviso e' di WebView2).
+    CertError {
+        tab: TabId,
         url: String,
     },
     DownloadStarted {
@@ -384,16 +400,31 @@ pub struct RamPolicy {
     pub gpu: bool,
     /// Riproduzione con audio senza gesto dell'utente (default: policy standard di Chromium).
     pub autoplay: bool,
+    /// RAM del PC in GB (0 = non nota): se non scarseggia, JavaScript e cache non vengono
+    /// ristretti.
+    pub ram_gb: u64,
 }
 
+/// Fino a questa RAM (o se non e' nota) restano tutti i risparmi.
+const TIGHT_RAM_GB: u64 = 8;
+/// Cache su disco dei siti gia' visti: non occupa RAM. Con 64 MB si riempie in poche visite
+/// e le pagine si riscaricano da capo.
+const FAST_CACHE: &str = "--disk-cache-size=536870912 --media-cache-size=268435456";
+const SMALL_CACHE: &str = "--disk-cache-size=67108864 --media-cache-size=33554432";
+
 /// Argomenti Chromium dell'ambiente condiviso (un solo browser process, meno renderer).
+///
+/// In Ultra-Risparmio e sui PC con poca RAM anche V8 e la cache su disco sono ristretti (heap
+/// compatto: ~35 MB in meno su una web app pesante come WhatsApp). Sugli altri no: con
+/// `--optimize-for-size` lo stesso JavaScript impiega circa il 50% in piu' (misurato).
 pub fn browser_args(policy: RamPolicy) -> String {
     let limit = if policy.ultra { 2 } else { 4 };
-    // heap V8 compatto: ~35 MB in meno su una web app pesante come WhatsApp
-    let js = if policy.ultra {
-        "\"--optimize-for-size --max-lazy\""
-    } else {
-        "--optimize-for-size"
+    let tight = policy.ultra || policy.ram_gb <= TIGHT_RAM_GB;
+    let cache = if tight { SMALL_CACHE } else { FAST_CACHE };
+    let js = match (policy.ultra, tight) {
+        (true, _) => " --js-flags=\"--optimize-for-size --max-lazy\"",
+        (false, true) => " --js-flags=--optimize-for-size",
+        (false, false) => "",
     };
     // Niente `--disable-site-isolation-trials`: l'isolamento dei siti (difesa Spectre) resta
     // attivo anche in Ultra. SmartScreen (reputazione download/phishing) resta attivo.
@@ -411,8 +442,7 @@ pub fn browser_args(policy: RamPolicy) -> String {
     };
     format!(
         "--disable-features=msWebOOUI,msPdfOOUI,SpareRendererForSitePerProcess,BackForwardCache,Prerender2,Translate \
-         --process-per-site --renderer-process-limit={limit} \
-         --disk-cache-size=67108864 --media-cache-size=33554432 --js-flags={js}{ultra}{gpu}{autoplay}"
+         --process-per-site --renderer-process-limit={limit} {cache}{js}{ultra}{gpu}{autoplay}"
     )
 }
 
@@ -423,6 +453,92 @@ type Queue = Rc<RefCell<VecDeque<EngineEvent>>>;
 type Waker = std::sync::Arc<dyn Fn() + Send + Sync>;
 
 const MAX_IPC_BYTES: usize = 64 * 1024;
+
+/// Quanto puo' scrivere a Chrust una scheda in un secondo. Le pagine normali mandano pochi
+/// messaggi (posizione, titolo, classi da nascondere): oltre questo e' una pagina che vuole
+/// tenere occupato il thread che disegna tutto il browser.
+const IPC_PER_SECOND: u32 = 200;
+const IPC_BYTES_PER_SECOND: usize = 1024 * 1024;
+
+#[derive(Default)]
+struct IpcBudget {
+    since: Option<Instant>,
+    messages: u32,
+    bytes: usize,
+}
+
+impl IpcBudget {
+    fn allow(&mut self, now: Instant, len: usize) -> bool {
+        if self
+            .since
+            .is_none_or(|s| now.duration_since(s) >= Duration::from_secs(1))
+        {
+            *self = Self {
+                since: Some(now),
+                ..Self::default()
+            };
+        }
+        self.messages += 1;
+        self.bytes += len;
+        self.messages <= IPC_PER_SECOND && self.bytes <= IPC_BYTES_PER_SECOND
+    }
+}
+
+/// La scheda su cui Claude sta agendo e gli host (minuscoli) in cui puo' andare.
+pub type AgentScope = Option<(TabId, std::collections::HashSet<String>)>;
+
+/// Vero se durante l'azione di Claude questa navigazione va fermata.
+fn agent_blocks(scope: &AgentScope, tab: TabId, url: &str) -> bool {
+    let Some((_, hosts)) = scope.as_ref().filter(|(t, _)| *t == tab) else {
+        return false;
+    };
+    let low = url.get(..8).unwrap_or(url).to_ascii_lowercase();
+    (low.starts_with("https://") || low.starts_with("http://"))
+        && !hosts.contains(
+            host_of(url)
+                .trim_end_matches('.')
+                .to_ascii_lowercase()
+                .as_str(),
+        )
+}
+
+/// Che cosa fare di una finestra chiesta dalla pagina.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Popup {
+    /// Copia salvata: i collegamenti li decide la persona.
+    Offline,
+    /// Nessun gesto e nessun permesso: non si apre.
+    Blocked,
+    /// Scheda di Chrust.
+    Tab,
+    /// Finestra popup vera di WebView2 (`window.open` con dimensioni: accessi, pagamenti).
+    Window,
+}
+
+/// `wanted`: nata da un gesto della persona, o da un sito a cui l'ha permesso. La finestra vera
+/// mantiene il legame con la pagina che l'ha aperta, ma mai nel profilo sbagliato: un sito usa
+/// e getta lascerebbe li' i suoi dati.
+fn popup_decision(offline: bool, wanted: bool, sized: bool, wrong_place: bool) -> Popup {
+    if offline {
+        Popup::Offline
+    } else if !wanted {
+        Popup::Blocked
+    } else if sized && !wrong_place {
+        Popup::Window
+    } else {
+        Popup::Tab
+    }
+}
+
+/// `host` e' uno dei siti permessi, o un suo sottodominio.
+fn popup_site_allowed(sites: &[String], host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    let host = host.split(':').next().unwrap_or("");
+    !host.is_empty()
+        && sites.iter().any(|s| {
+            host == s || (host.ends_with(s.as_str()) && host[..host.len() - s.len()].ends_with('.'))
+        })
+}
 
 /// Restituisce `(user_agent, sec_ch_ua, sec_ch_ua_full)` privi di qualsiasi riferimento a Edge,
 /// mantenendo la versione reale del motore Chromium e aggiungendo il brand `Chrust`.
@@ -650,6 +766,10 @@ pub struct Engine {
     /// Cartella dati WebView2 (marker delle migrazioni per profilo).
     data_dir: PathBuf,
     routes: Rc<Routes>,
+    /// Siti a cui la persona ha permesso di aprire finestre anche senza un suo gesto.
+    popup_sites: Rc<RefCell<Vec<String>>>,
+    /// Azione di Claude in corso: la sua scheda e i siti in cui puo' andare.
+    agent_scope: Rc<RefCell<AgentScope>>,
     /// Combinazioni di tasti che spettano al browser anche dentro le pagine.
     reserved_keys: Rc<RefCell<Vec<Reserved>>>,
     /// Schede in cui si sta scrivendo in un editor della pagina.
@@ -887,6 +1007,8 @@ impl Engine {
             next_download: Rc::new(std::cell::Cell::new(1)),
             ask_download_path: Rc::new(std::cell::Cell::new(false)),
             routes: Default::default(),
+            popup_sites: Default::default(),
+            agent_scope: Default::default(),
             reserved_keys: Default::default(),
             editing: Default::default(),
             https: Rc::new(HttpsGuard::default()),
@@ -930,6 +1052,102 @@ impl Engine {
         waker();
     }
 
+    /// Finche' e' impostato, la scheda puo' andare solo su quei siti: un link, uno script o un
+    /// reindirizzamento non portano Claude dove la persona non l'ha consentito.
+    pub fn set_agent_scope(&self, scope: AgentScope) {
+        *self.agent_scope.borrow_mut() = scope;
+    }
+
+    /// Siti che possono aprire finestre senza un gesto (vale anche per i loro sottodomini).
+    pub fn set_popup_sites(&self, hosts: &[String]) {
+        *self.popup_sites.borrow_mut() = hosts.iter().map(|h| h.to_ascii_lowercase()).collect();
+    }
+
+    /// Finestre chieste dalla pagina (`window.open`, `target=_blank`). WebView2 non ha un blocco
+    /// dei popup: decide chi lo ospita. Si aprono solo quelle nate da un gesto della persona, o
+    /// da un sito a cui lei l'ha permesso; le altre diventano un avviso con il pulsante "Apri".
+    fn install_popup_hook(&self, id: TabId, view: &WebView, offline: bool, profile: String) {
+        use webview2_com::{NewWindowRequestedEventHandler, take_pwstr};
+        use windows::core::{BOOL, PWSTR};
+        let (ev, wk) = (self.events.clone(), self.waker.clone());
+        let (routes, allowed) = (self.routes.clone(), self.popup_sites.clone());
+        let scope = self.agent_scope.clone();
+        let handler = NewWindowRequestedEventHandler::create(Box::new(move |sender, args| {
+            let Some(args) = args else { return Ok(()) };
+            // SAFETY: `args` e `sender` sono oggetti COM vivi per la durata della chiamata; le
+            // PWSTR restituite da WebView2 sono liberate da `take_pwstr`.
+            let (url, opener, by_user, sized) = unsafe {
+                let mut uri = PWSTR::null();
+                args.Uri(&mut uri)?;
+                let mut user = BOOL(0);
+                args.IsUserInitiated(&mut user)?;
+                let sized = args.WindowFeatures().is_ok_and(|f| {
+                    let (mut size, mut place) = (BOOL(0), BOOL(0));
+                    let _ = f.HasSize(&mut size);
+                    let _ = f.HasPosition(&mut place);
+                    size.as_bool() || place.as_bool()
+                });
+                let mut from = PWSTR::null();
+                let opener = match &sender {
+                    Some(s) if s.Source(&mut from).is_ok() => take_pwstr(from),
+                    _ => String::new(),
+                };
+                (take_pwstr(uri), opener, user.as_bool(), sized)
+            };
+            let wanted = by_user || popup_site_allowed(&allowed.borrow(), &host_of(&opener));
+            let wrong_place = routes.elsewhere(&profile, &url);
+            // aperta da Claude: mai una finestra fuori da Chrust, che nessuno controllerebbe
+            let by_agent = scope.borrow().as_ref().is_some_and(|(tab, _)| *tab == id);
+            let decision = popup_decision(offline, wanted, sized && !by_agent, wrong_place);
+            // wry ha gia' risposto "gestita": l'ultima parola e' questa
+            // SAFETY: come sopra.
+            unsafe { args.SetHandled(decision != Popup::Window)? };
+            match decision {
+                Popup::Offline => Self::push(&ev, &wk, EngineEvent::OfflineLink { url }),
+                Popup::Blocked => Self::push(&ev, &wk, EngineEvent::PopupBlocked { tab: id, url }),
+                // link "apri in nuova scheda" e window.open semplici: scheda di Chrust
+                Popup::Tab => Self::push(&ev, &wk, EngineEvent::NewTab { from: id, url }),
+                Popup::Window => tracing::info!("scheda {id}: popup aperto"),
+            }
+            Ok(())
+        }));
+        let mut token = 0i64;
+        // SAFETY: interfaccia COM valida della WebView; gestore e token validi.
+        if let Err(e) = unsafe { view.webview().add_NewWindowRequested(&handler, &mut token) } {
+            tracing::warn!("NewWindowRequested hook failed: {e}");
+        }
+    }
+
+    /// Un certificato non valido: WebView2 mostra il suo avviso, e se la persona prosegue il
+    /// sito resta "https". Chrust se lo ricorda: li' niente lucchetto e niente password.
+    fn install_cert_hook(&self, id: TabId, view: &WebView) {
+        use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_14;
+        use webview2_com::{ServerCertificateErrorDetectedEventHandler, take_pwstr};
+        use windows::core::{Interface, PWSTR};
+        let Ok(core14) = view.webview().cast::<ICoreWebView2_14>() else {
+            return;
+        };
+        let (ev, wk) = (self.events.clone(), self.waker.clone());
+        let handler =
+            ServerCertificateErrorDetectedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut uri = PWSTR::null();
+                // SAFETY: `args` e' un oggetto COM vivo durante la chiamata; la PWSTR e' liberata
+                // da `take_pwstr`. L'azione resta quella predefinita (avviso di WebView2).
+                let url = unsafe {
+                    args.RequestUri(&mut uri)?;
+                    take_pwstr(uri)
+                };
+                Self::push(&ev, &wk, EngineEvent::CertError { tab: id, url });
+                Ok(())
+            }));
+        let mut token = 0i64;
+        // SAFETY: interfaccia COM valida; gestore e token validi.
+        if let Err(e) = unsafe { core14.add_ServerCertificateErrorDetected(&handler, &mut token) } {
+            tracing::warn!("ServerCertificateErrorDetected hook failed: {e}");
+        }
+    }
+
     /// Creates the WebView of tab `id` (ids are owned by the UI model; hidden until `layout`).
     pub fn create_tab(
         &mut self,
@@ -953,11 +1171,12 @@ impl Engine {
         } else {
             builder = builder.with_initialization_script(INIT_SCRIPT);
         }
+        // niente indirizzi nei log: restano su disco, anche per le schede temporanee, e non si
+        // cancellano con la cronologia
         tracing::info!(
-            "tab {id}: {} extra scripts, profilo {:?}, {}",
+            "tab {id}: {} extra scripts, profilo {:?}",
             self.extra_scripts.len(),
-            opts.profile,
-            url.split(['?', '#']).next().unwrap_or("")
+            opts.profile
         );
         for script in self.extra_scripts.iter().filter(|_| !opts.offline) {
             builder = builder.with_initialization_script(script.clone());
@@ -1021,34 +1240,14 @@ impl Engine {
         builder = builder.with_document_title_changed_handler(move |title| {
             Self::push(&e2, &w2, EngineEvent::Title { tab: id, title });
         });
-        let (e3, w3) = (ev.clone(), wk.clone());
-        let offline = opts.offline;
-        let (popup_routes, popup_profile) = (self.routes.clone(), opts.profile.clone());
-        builder = builder.with_new_window_req_handler(move |url, features| {
-            if offline {
-                Self::push(&e3, &w3, EngineEvent::OfflineLink { url });
-                return NewWindowResponse::Deny;
-            }
-            // finestra popup vera (window.open con dimensioni: accessi aziendali, SSO, pagamenti):
-            // si apre come popup di WebView2 e mantiene il legame con la pagina che l'ha aperta
-            // ma mai nel profilo sbagliato: un sito usa e getta lascerebbe li' i suoi dati
-            let wrong_place = popup_routes.elsewhere(&popup_profile, &url);
-            if (features.size.is_some() || features.position.is_some()) && !wrong_place {
-                tracing::info!(
-                    "scheda {id}: popup aperto ({})",
-                    url.split(['?', '#']).next().unwrap_or("")
-                );
-                return NewWindowResponse::Allow;
-            }
-            // link "apri in nuova scheda" e window.open semplici: scheda di Chrust
-            Self::push(&e3, &w3, EngineEvent::NewTab { from: id, url });
-            NewWindowResponse::Deny
-        });
+        // le finestre chieste dalla pagina: vedi `install_popup_hook`
         let (e4, w4) = (ev.clone(), wk.clone());
+        let budget = RefCell::new(IpcBudget::default());
         builder = builder.with_ipc_handler(move |req| {
             let source = req.uri().to_string();
             let msg = req.into_body();
-            if msg.len() <= MAX_IPC_BYTES {
+            // una pagina che scrive a raffica viene ignorata, senza svegliare l'interfaccia
+            if msg.len() <= MAX_IPC_BYTES && budget.borrow_mut().allow(Instant::now(), msg.len()) {
                 Self::push(
                     &e4,
                     &w4,
@@ -1083,7 +1282,8 @@ impl Engine {
         });
         let (e7, w7, guard) = (ev.clone(), wk.clone(), self.https.clone());
         let (routes, profile) = (self.routes.clone(), opts.profile.clone());
-        let own = offline.then(|| url.to_string());
+        let scope = self.agent_scope.clone();
+        let own = opts.offline.then(|| url.to_string());
         builder = builder.with_navigation_handler(move |url| {
             if let Some(own) = &own {
                 let here = |u: &str| u.split('#').next().unwrap_or(u).to_lowercase();
@@ -1091,6 +1291,12 @@ impl Engine {
                     return true;
                 }
                 Self::push(&e7, &w7, EngineEvent::OfflineLink { url });
+                return false;
+            }
+            // scatta anche a ogni salto di un reindirizzamento, prima che la richiesta parta
+            if agent_blocks(&scope.borrow(), id, &url) {
+                let host = host_of(&url);
+                Self::push(&e7, &w7, EngineEvent::AgentBlocked { tab: id, host });
                 return false;
             }
             if routes.intercept(id, &profile, &url) {
@@ -1150,6 +1356,8 @@ impl Engine {
         let only = opts.offline.then(|| url.to_ascii_lowercase());
         self.install_filter_hook(id, &view, blocked.clone(), only);
         self.install_accelerator_hook(id, &view);
+        self.install_popup_hook(id, &view, opts.offline, opts.profile.clone());
+        self.install_cert_hook(id, &view);
         self.install_com_hooks(id, &view);
         self.install_download_guard(id, &view);
         self.install_audio_hook(id, &view);
@@ -1821,7 +2029,7 @@ impl Engine {
             }
             let pending = guard.upgrading.borrow_mut().remove(&id);
             if let Some((host, url)) = pending.filter(|_| !ok.as_bool()) {
-                tracing::info!("https non disponibile per {host} (errore {})", status.0);
+                tracing::info!("scheda {id}: https non disponibile (errore {})", status.0);
                 Self::push(
                     &ev,
                     &wk,
@@ -2294,7 +2502,7 @@ impl Engine {
         Ok(self.tab(id)?.view.reload()?)
     }
     pub fn eval(&self, id: TabId, js: &str) -> Result<(), EngineError> {
-        Ok(self.tab(id)?.view.evaluate_script(js)?)
+        self.eval_page(id, js, |_| {})
     }
     pub fn can_go_back(&self, id: TabId) -> bool {
         let Ok(t) = self.tab(id) else {
@@ -2530,13 +2738,10 @@ impl Engine {
     pub fn eval_cb(&self, id: TabId, js: &str, tag: u64) -> Result<(), EngineError> {
         let tx = self.eval_tx.clone();
         let wk = self.waker.clone();
-        self.tab(id)?
-            .view
-            .evaluate_script_with_callback(js, move |json| {
-                let _ = tx.send((id, tag, json));
-                wk();
-            })?;
-        Ok(())
+        self.eval_page(id, js, move |json| {
+            let _ = tx.send((id, tag, json));
+            wk();
+        })
     }
 
     /// Soft suspend (§3.9): the tab must be hidden; TrySuspend then low memory target.
@@ -2586,14 +2791,14 @@ impl Engine {
     pub fn request_state(&self, id: TabId) -> Result<(), EngineError> {
         let tx = self.state_tx.clone();
         let wk = self.waker.clone();
-        self.tab(id)?.view.evaluate_script_with_callback(
+        self.eval_page(
+            id,
             "window.__chrustState ? window.__chrustState() : null",
             move |json| {
                 let _ = tx.send((id, json));
                 wk();
             },
-        )?;
-        Ok(())
+        )
     }
 
     /// Imposta la politica RAM. Gli argomenti del browser valgono solo per l'ambiente ancora da
@@ -3172,6 +3377,66 @@ fn trim_renderers(
 }
 
 #[cfg(test)]
+mod popup_tests {
+    use super::*;
+
+    #[test]
+    fn a_window_needs_a_gesture_or_a_permission() {
+        // (copia offline, voluta, con dimensioni, profilo sbagliato)
+        assert_eq!(popup_decision(false, false, false, false), Popup::Blocked);
+        assert_eq!(popup_decision(false, false, true, false), Popup::Blocked);
+        assert_eq!(popup_decision(false, true, false, false), Popup::Tab);
+        assert_eq!(popup_decision(false, true, true, false), Popup::Window);
+        assert_eq!(popup_decision(false, true, true, true), Popup::Tab);
+        assert_eq!(popup_decision(true, true, true, false), Popup::Offline);
+        let sites = ["banca.it".to_string()];
+        for yes in ["banca.it", "WWW.banca.it", "a.b.banca.it", "banca.it:8443"] {
+            assert!(popup_site_allowed(&sites, yes), "{yes}");
+        }
+        for no in ["falsabanca.it", "banca.it.evil.example", "", "it"] {
+            assert!(!popup_site_allowed(&sites, no), "{no}");
+        }
+    }
+
+    #[test]
+    fn claude_stays_on_the_allowed_sites() {
+        let hosts = ["posta.example".to_string(), "127.0.0.1".into()].into();
+        let scope: AgentScope = Some((7, hosts));
+        for bad in [
+            "https://truffa.example/?dati=1",
+            "HTTP://truffa.example/",
+            "https://posta.example@truffa.example/",
+            "https://altra.posta.example/",
+        ] {
+            assert!(agent_blocks(&scope, 7, bad), "{bad}");
+            assert!(!agent_blocks(&scope, 8, bad), "altra scheda: {bad}");
+            assert!(!agent_blocks(&None, 7, bad));
+        }
+        for ok in [
+            "https://posta.example/a",
+            "https://Posta.Example./a",
+            "http://127.0.0.1:8080/x",
+            "about:blank",
+        ] {
+            assert!(!agent_blocks(&scope, 7, ok), "{ok}");
+        }
+    }
+
+    #[test]
+    fn a_noisy_page_is_ignored_for_a_while() {
+        let t0 = Instant::now();
+        let mut b = IpcBudget::default();
+        let ok = (0..1000).filter(|_| b.allow(t0, 100)).count();
+        assert_eq!(ok, IPC_PER_SECOND as usize);
+        assert!(b.allow(t0 + Duration::from_secs(1), 100));
+        // pochi messaggi ma enormi
+        let mut b = IpcBudget::default();
+        let ok = (0..100).filter(|_| b.allow(t0, MAX_IPC_BYTES)).count();
+        assert_eq!(ok, IPC_BYTES_PER_SECOND / MAX_IPC_BYTES);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::{browser_args, chrust_identity, unique_download_path};
 
@@ -3267,15 +3532,64 @@ mod tests {
     fn browser_args_keep_security_features() {
         for ultra in [false, true] {
             for gpu in [false, true] {
-                let a = browser_args(super::RamPolicy {
-                    ultra,
-                    gpu,
-                    autoplay: false,
-                });
-                assert!(!a.contains("autoplay"), "{a}");
-                assert!(!a.contains("SmartScreen"), "{a}");
-                assert!(!a.contains("site-isolation"), "{a}");
+                for ram_gb in [0, 8, 12, 32] {
+                    let a = browser_args(super::RamPolicy {
+                        ultra,
+                        gpu,
+                        autoplay: false,
+                        ram_gb,
+                    });
+                    assert!(!a.contains("autoplay"), "{a}");
+                    assert!(!a.contains("SmartScreen"), "{a}");
+                    assert!(!a.contains("site-isolation"), "{a}");
+                    assert!(!a.contains("  "), "{a}");
+                }
             }
+        }
+    }
+
+    fn args(ultra: bool, ram_gb: u64) -> String {
+        browser_args(super::RamPolicy {
+            ultra,
+            gpu: true,
+            autoplay: false,
+            ram_gb,
+        })
+    }
+
+    /// Con poca RAM, o se non e' nota, restano esattamente i risparmi di sempre.
+    #[test]
+    fn browser_args_save_memory_on_small_pcs() {
+        let legacy = "--disable-features=msWebOOUI,msPdfOOUI,SpareRendererForSitePerProcess,\
+                      BackForwardCache,Prerender2,Translate --process-per-site \
+                      --renderer-process-limit=4 --disk-cache-size=67108864 \
+                      --media-cache-size=33554432 --js-flags=--optimize-for-size";
+        assert_eq!(args(false, 0), legacy);
+        assert_eq!(args(false, 8), legacy);
+    }
+
+    /// L'Ultra-Risparmio non cambia con la RAM del PC.
+    #[test]
+    fn browser_args_ultra_ignores_ram() {
+        let ultra = "--disable-features=msWebOOUI,msPdfOOUI,SpareRendererForSitePerProcess,\
+                     BackForwardCache,Prerender2,Translate --process-per-site \
+                     --renderer-process-limit=2 --disk-cache-size=67108864 \
+                     --media-cache-size=33554432 --js-flags=\"--optimize-for-size --max-lazy\" \
+                     --enable-low-end-device-mode --disable-gpu-shader-disk-cache \
+                     --enable-features=MemorySaverModeAggressive";
+        assert_eq!(args(true, 0), ultra);
+        assert_eq!(args(true, 64), ultra);
+    }
+
+    /// Sopra gli 8 GB cambiano solo V8 e la cache su disco: i processi restano gli stessi.
+    #[test]
+    fn browser_args_keep_javascript_fast_when_ram_is_not_tight() {
+        let fast = "--disable-features=msWebOOUI,msPdfOOUI,SpareRendererForSitePerProcess,\
+                    BackForwardCache,Prerender2,Translate --process-per-site \
+                    --renderer-process-limit=4 --disk-cache-size=536870912 \
+                    --media-cache-size=268435456";
+        for ram_gb in [9, 16, 32] {
+            assert_eq!(args(false, ram_gb), fast);
         }
     }
 

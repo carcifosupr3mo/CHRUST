@@ -75,7 +75,7 @@ pub(super) fn drive(t: &mut SelfTest, app: &mut BrowserApp) {
             );
             shot(t, app, "identita_affiancate.png");
             // il collegamento aperto dalla scheda di lavoro resta nell'identita' di lavoro
-            let _ = app.engine.eval(b, "window.open('/page1.html','_blank')");
+            super::super::eval_gesture(app, b, "window.open('/page1.html','_blank')");
             t.next();
         }
         4 => {

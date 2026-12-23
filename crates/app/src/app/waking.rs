@@ -46,6 +46,8 @@ pub(crate) struct WakeState {
     due: HashMap<TabId, Instant>,
     /// Ibernazioni chieste dall'utente (non dal gestore delle risorse).
     pub(super) asked: HashSet<TabId>,
+    /// Indirizzo che la scheda aveva quando le si e' chiesto lo stato per ibernarla.
+    pub(super) asked_url: HashMap<TabId, String>,
     /// Documenti pronti in questo passaggio (`DOMContentLoaded`).
     pub(super) dom_ready: Vec<TabId>,
     /// Tempo tra il ritorno sulla scheda e l'immagine a schermo (ultima volta).
@@ -171,6 +173,10 @@ impl BrowserApp {
             return;
         }
         if let Some(t) = self.model.tab(id).filter(|t| !t.is_temporary()) {
+            let href = state["href"].as_str().unwrap_or(&t.url);
+            if !crate::snapshot::same_page(href, &t.url) {
+                return;
+            }
             self.snapshots
                 .save(&t.uid, PageState::from_page(&t.url, state), None);
         }
@@ -312,9 +318,16 @@ impl BrowserApp {
     }
 
     fn start_restore(&mut self, id: TabId) {
+        let real = self.engine.url(id).unwrap_or_default();
         let Some(w) = self.wake.waking.get_mut(&id) else {
             return;
         };
+        // l'indirizzo salvato ora rimanda altrove: i testi scritti qui non si consegnano a
+        // un'altra pagina
+        if w.started.is_none() && !crate::snapshot::same_page(&w.state.url, &real) {
+            self.reveal(id);
+            return;
+        }
         if w.started.is_none() {
             w.started = Some(Instant::now());
             let _ = self.engine.eval(id, &w.state.restore_script());

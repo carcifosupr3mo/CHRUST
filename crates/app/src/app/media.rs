@@ -7,7 +7,7 @@
 use super::BrowserApp;
 use crate::features::host_of;
 use engine::TabId;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use ui::Action;
@@ -56,6 +56,11 @@ fn clock(s: f64) -> String {
     }
 }
 
+/// Testo del sito mostrato nell'interfaccia: una riga, corta, senza caratteri ingannevoli.
+fn site_line(s: &str, max: usize) -> String {
+    ui::safe_text::elide_end(&ui::safe_text::clean(s), max)
+}
+
 impl BrowserApp {
     /// Scheda di qualunque workspace.
     fn any_tab(&self, id: TabId) -> Option<&TabModel> {
@@ -102,15 +107,11 @@ impl BrowserApp {
     }
 
     fn media_run(&self, tab: TabId, js: &str, tag: u64) {
-        let ask = json!({
-            "expression": format!("(async()=>{{{MEDIA_JS}\n{js}}})()"),
-            "awaitPromise": true, "returnByValue": true,
-            // il mini-player vuole un gesto dell'utente: il clic e' avvenuto in Chrust
-            "userGesture": tag == TAG_PIP,
-        });
-        let _ = self
-            .engine
-            .devtools(tab, "Runtime.evaluate", &ask.to_string(), tag);
+        // nel mondo isolato: la pagina non vede questi comandi e non puo' sostituirli
+        let js = format!("(async()=>{{{MEDIA_JS}\n{js}}})()");
+        // il mini-player vuole un gesto dell'utente: il clic e' avvenuto in Chrust
+        let gesture = tag == TAG_PIP;
+        let _ = self.engine.eval_isolated_with(tab, &js, tag, true, gesture);
     }
 
     fn media_ask(&self, tab: TabId) {
@@ -127,7 +128,7 @@ impl BrowserApp {
         if tag == TAG_PIP {
             match v.as_str() {
                 Some("aperto" | "chiuso") => self.media.error.clear(),
-                Some(why) => self.media.error = format!("Mini-player: {why}"),
+                Some(why) => self.media.error = format!("Mini-player: {}", site_line(why, 80)),
                 None => self.media.error = "Mini-player: la pagina non ha risposto".into(),
             }
             self.media_ask(tab);
@@ -143,10 +144,10 @@ impl BrowserApp {
             return;
         }
         let f = |k: &str| v[k].as_f64().unwrap_or(0.0);
-        let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
+        let s = |k: &str, max: usize| site_line(v[k].as_str().unwrap_or(""), max);
         let new = Playing {
-            title: s("title"),
-            artist: s("artist"),
+            title: s("title", 200),
+            artist: s("artist", 120),
             playing: v["playing"] == true,
             at: f("t"),
             length: f("d"),

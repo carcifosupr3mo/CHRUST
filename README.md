@@ -31,13 +31,13 @@ powershell -File scripts\measure.ps1
 
 Scarica `Chrust-Setup.exe` dall'ultima [release](https://github.com/carcifosupr3mo/CHRUST/releases/latest) e avvialo.
 
-Chrust controlla da solo se esce una nuova versione (all'avvio e ogni 6 ore; si spegne in Impostazioni > Generale > Aggiornamenti). Quando la trova mostra il popup "Aggiornamento disponibile": "Aggiorna ora" scarica il file con la barra di avanzamento, ne verifica lo SHA-256, sostituisce l'eseguibile e riavvia Chrust riaprendo le schede dove erano.
+Chrust controlla da solo se esce una nuova versione (all'avvio e ogni 6 ore; si spegne in Impostazioni > Generale > Aggiornamenti). Annuncia solo versioni firmate dall'autore: "Aggiorna ora" scarica il file, ne verifica firma e SHA-256, sostituisce l'eseguibile e riavvia Chrust riaprendo le schede dove erano.
 
 ### Pubblicare una nuova versione
 
 1. Alza `version` in `crates/app/Cargo.toml` (es. `1.3.0` -> `1.3.1`).
 2. Fai commit e push su `main`: il messaggio del commit diventa la descrizione dell'aggiornamento.
-3. La GitHub Action `Release` esegue i test, compila e pubblica la release `v<versione>` con `Chrust-Setup.exe`, `Chrust.exe` e `Chrust.exe.sha256`.
+3. La GitHub Action `Release` esegue i test e prepara una bozza senza file: l'eseguibile si compila, si firma e si carica dal PC dell'autore (vedi `CHRUST_GUIDA_COMPLETA.md`, "Pubblicare una versione").
 
 Un push senza cambio di versione non crea release e non fa comparire aggiornamenti.
 

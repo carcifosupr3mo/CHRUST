@@ -75,6 +75,7 @@ impl Db {
     pub fn project_delete(&mut self, id: &str) -> Result<()> {
         self.conn
             .execute("DELETE FROM projects WHERE id = ?1", [id])?;
+        self.scrub();
         Ok(())
     }
 
@@ -105,6 +106,7 @@ impl Db {
     pub fn project_note_delete(&mut self, id: &str) -> Result<()> {
         self.conn
             .execute("DELETE FROM project_notes WHERE id = ?1", [id])?;
+        self.scrub();
         Ok(())
     }
 

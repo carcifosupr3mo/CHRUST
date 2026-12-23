@@ -99,8 +99,18 @@ impl Cli {
     pub fn parse(args: impl IntoIterator<Item = String>) -> Self {
         let mut cli = Cli::default();
         let mut it = args.into_iter().skip(1);
+        // Un indirizzo aperto da un altro programma puo' contenere virgolette, che Windows non
+        // toglie: il resto diventa altri argomenti. Percio' l'indirizzo chiude sempre l'analisi
+        // e cio' che segue non e' mai un'opzione. Vale anche per le registrazioni vecchie
+        // (`"exe" "%1"`), dove e' il primo argomento.
+        let mut first = true;
         while let Some(a) = it.next() {
+            let outside = std::mem::take(&mut first) && a == "--open";
             match a.as_str() {
+                _ if outside => {
+                    cli.url = it.next().as_deref().and_then(outside_address);
+                    break;
+                }
                 "--selftest" => cli.selftest = true,
                 "--verbose" => cli.verbose = true,
                 "--uninstall" => cli.uninstall = true,
@@ -136,16 +146,83 @@ impl Cli {
                         (x.is_finite() && y.is_finite()).then_some((x, y))
                     });
                 }
-                // l'indirizzo segue sempre `--url`: non puo' essere scambiato per un'opzione
-                "--url" => cli.url = it.next(),
+                // avvii interni: l'indirizzo segue sempre `--url`
+                "--url" => {
+                    cli.url = it.next();
+                    break;
+                }
                 "--phase" => cli.phase = it.next().and_then(|v| v.parse().ok()).unwrap_or(0),
                 "--report" => cli.report = it.next().map(Into::into),
                 "--group" => cli.group = it.next(),
-                other if !other.starts_with("--") => cli.url = Some(other.to_string()),
+                other if !other.starts_with("--") => {
+                    cli.url = outside_address(other);
+                    break;
+                }
                 _ => {}
             }
         }
         cli
+    }
+}
+
+/// Indirizzo arrivato da un altro programma: una pagina web, oppure un documento che c'e' davvero
+/// e che Chrust sa mostrare. Tutto il resto (altri schemi, pagine interne, opzioni) si scarta.
+pub fn outside_address(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.len() > single_instance::MAX_URL || raw.chars().any(char::is_control) {
+        return None;
+    }
+    for scheme in ["https://", "http://"] {
+        if let Some(head) = raw.get(..scheme.len())
+            && head.eq_ignore_ascii_case(scheme)
+        {
+            let rest = &raw[scheme.len()..];
+            return (!rest.is_empty()).then(|| format!("{scheme}{rest}"));
+        }
+    }
+    let path = if raw
+        .get(..8)
+        .is_some_and(|h| h.eq_ignore_ascii_case("file:///"))
+    {
+        url::Url::parse(raw).ok()?.to_file_path().ok()?
+    } else {
+        std::path::PathBuf::from(raw)
+    };
+    let shown = path.extension().is_some_and(|e| {
+        ["html", "htm", "pdf"]
+            .iter()
+            .any(|k| e.eq_ignore_ascii_case(k))
+    });
+    if !shown || !path.is_absolute() || !path.is_file() {
+        return None;
+    }
+    url::Url::from_file_path(&path).ok().map(String::from)
+}
+
+/// Difese del processo, prima di tutto il resto (nessun altro thread esiste ancora).
+fn harden_process() {
+    use windows::Win32::System::LibraryLoader::{
+        LOAD_LIBRARY_SEARCH_SYSTEM32, LOAD_LIBRARY_SEARCH_USER_DIRS, SetDefaultDllDirectories,
+    };
+    // le DLL caricate per nome a programma avviato non si cercano accanto all'eseguibile
+    // SAFETY: chiamata senza puntatori, valida in ogni momento.
+    let _ = unsafe {
+        SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_USER_DIRS)
+    };
+    // WebView2 legge da solo queste variabili: rimaste impostate per un altro programma
+    // potrebbero spegnere protezioni o aprire una porta di controllo sul browser
+    for name in [
+        "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+        "WEBVIEW2_BROWSER_EXECUTABLE_FOLDER",
+        "WEBVIEW2_USER_DATA_FOLDER",
+        "WEBVIEW2_RELEASE_CHANNEL_PREFERENCE",
+        "WEBVIEW2_CHANNEL_SEARCH_KIND",
+        "WEBVIEW2_RELEASE_CHANNELS",
+        "WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER",
+        "WEBVIEW2_WAIT_FOR_SCRIPT_DEBUGGER",
+    ] {
+        // SAFETY: il processo ha ancora un solo thread.
+        unsafe { std::env::remove_var(name) };
     }
 }
 
@@ -322,6 +399,7 @@ fn enter_app(cli: &mut Cli, paths: &AppPaths) -> bool {
 
 fn main() -> anyhow::Result<()> {
     let started = Instant::now();
+    harden_process();
     let _ = PROCESS_START.set(started);
     // avviato da Claude Code: solo il ponte, senza finestra, dati o log
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -330,6 +408,10 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     let mut cli = Cli::parse(std::env::args());
+    if cli.selftest && install::is_running_installed() {
+        // le prove sono per chi sviluppa: la copia installata non le esegue
+        return Ok(());
+    }
     SELFTEST.store(cli.selftest, Ordering::Relaxed);
     SECONDARY.store(cli.new_window && !cli.selftest, Ordering::Relaxed);
     if cli.watch_update || cli.restore_update {
@@ -405,6 +487,24 @@ fn main() -> anyhow::Result<()> {
             tracing::info!("handed over to the running instance");
             return Ok(());
         }
+        // aperta ma troppo occupata per rispondere: mai una seconda istanza principale sullo
+        // stesso profilo (si contenderebbero sessione e aggiornamenti)
+        let mut tries = 0;
+        while !cli.after_update && single_instance::main_running(&paths) {
+            if tries == 5 {
+                tracing::warn!("l'istanza aperta non risponde: finestra aggiuntiva");
+                cli.new_window = true;
+                SECONDARY.store(true, Ordering::Relaxed);
+                break;
+            }
+            tries += 1;
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            if single_instance::forward_to_running(&paths, &url) {
+                return Ok(());
+            }
+        }
+    }
+    if !cli.selftest && !cli.new_window {
         match update_guard::on_start(&paths, cli.after_update) {
             update_guard::Start::Leave => return Ok(()),
             // finche' la nuova versione non conferma, la vecchia deve poter tornare
@@ -609,5 +709,53 @@ mod tests {
         assert_eq!(f.update_failed.as_deref(), Some("1.6.0"));
         let f = Cli::parse(["x", "--update-failed", "<b>1"].map(String::from));
         assert!(f.update_failed.is_none());
+    }
+
+    /// Un indirizzo con le virgolette arriva come piu' argomenti: nessuno diventa un'opzione.
+    #[test]
+    fn an_address_never_becomes_options() {
+        let evil = ["--uninstall", "--silent", "--selftest", "--install"];
+        for head in [
+            vec!["x", "https://a.b/"],
+            vec!["x", "--open", "https://a.b/"],
+            vec!["x", "--new-window", "--url", "https://a.b/"],
+        ] {
+            let args = head.iter().chain(&evil).map(|s| s.to_string());
+            let c = Cli::parse(args);
+            assert_eq!(c.url.as_deref(), Some("https://a.b/"), "{head:?}");
+            assert!(!c.uninstall && !c.silent && !c.selftest && !c.install);
+        }
+        // `--open` senza un indirizzo buono non lascia interpretare il resto
+        let c = Cli::parse(["x", "--open", "--uninstall", "--silent"].map(String::from));
+        assert!(c.url.is_none() && !c.uninstall && !c.silent);
+        // ... e vale solo come primo argomento
+        let c = Cli::parse(["x", "--portable", "--open", "https://a.b/"].map(String::from));
+        assert!(c.portable && c.url.as_deref() == Some("https://a.b/"));
+    }
+
+    #[test]
+    fn outside_addresses_are_pages_or_documents() {
+        let ok = super::outside_address;
+        assert_eq!(ok("HTTPS://A.b/x").as_deref(), Some("https://A.b/x"));
+        for bad in [
+            "",
+            "https://",
+            "javascript:alert(1)//http://",
+            "data:text/html,x",
+            "chrust://settings",
+            "file:///C:/Windows/System32/calc.exe",
+            "C:\\Windows\\win.ini",
+            "C:\\non-esiste.html",
+            "pagina.html",
+            "http://a.b/\r\nx",
+        ] {
+            assert_eq!(ok(bad), None, "{bad}");
+        }
+        let page = std::env::temp_dir().join(format!("chrust-cli-{} a.HTML", std::process::id()));
+        std::fs::write(&page, "x").unwrap();
+        let url = ok(&page.display().to_string()).unwrap();
+        assert!(url.starts_with("file:///") && url.ends_with("%20a.HTML"));
+        assert_eq!(ok(&url).as_deref(), Some(url.as_str()));
+        let _ = std::fs::remove_file(page);
     }
 }

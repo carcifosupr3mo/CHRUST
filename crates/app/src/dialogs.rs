@@ -6,9 +6,12 @@ use std::path::PathBuf;
 use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
+    CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber, OpenClipboard,
+    RegisterClipboardFormatW, SetClipboardData,
 };
-use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows::Win32::System::Memory::{
+    GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
+};
 use windows::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, GetSaveFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR,
     OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
@@ -212,46 +215,122 @@ pub fn read_clipboard_text(hwnd: isize) -> Option<String> {
                 return None;
             }
             let hg = HGLOBAL(h.0);
+            // gli appunti li scrive qualunque programma: il testo puo' non finire con uno zero,
+            // quindi si legge al massimo quanto e' grande il blocco
+            let units = (GlobalSize(hg) / std::mem::size_of::<u16>()).min(1_048_576);
             let ptr = GlobalLock(hg) as *const u16;
             if ptr.is_null() {
                 return None;
             }
-            let mut len = 0usize;
-            while len < 1_048_576 && *ptr.add(len) != 0 {
-                len += 1;
-            }
-            let slice = std::slice::from_raw_parts(ptr, len);
-            let text = String::from_utf16_lossy(slice);
+            // SAFETY: il blocco resta degli appunti finche' sono aperti e contiene `units` unita'.
+            let block = std::slice::from_raw_parts(ptr, units);
+            let text = String::from_utf16_lossy(utf16_until_nul(block));
             let _ = GlobalUnlock(hg);
-            Some(text)
+            (units > 0).then_some(text)
         })();
         let _ = CloseClipboard();
         out
     }
 }
 
-/// Scrive `text` direttamente negli appunti di sistema Windows (UTF-16).
-pub fn write_clipboard_text(hwnd: isize, text: &str) {
+/// Il testo fino al primo zero, senza mai uscire da `block`.
+fn utf16_until_nul(block: &[u16]) -> &[u16] {
+    let end = block.iter().position(|&c| c == 0).unwrap_or(block.len());
+    &block[..end]
+}
+
+/// Mette `data` negli appunti aperti, nel formato `format`.
+///
+/// # Safety
+/// Gli appunti devono essere aperti da questo thread.
+unsafe fn put_format(format: u32, data: &[u8]) -> bool {
+    // SAFETY: memoria GMEM_MOVEABLE grande `data.len()`, trasferita a SetClipboardData in caso
+    // di successo.
+    unsafe {
+        let Ok(hg) = GlobalAlloc(GMEM_MOVEABLE, data.len()) else {
+            return false;
+        };
+        let dst = GlobalLock(hg) as *mut u8;
+        if dst.is_null() {
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(data.as_ptr(), dst, data.len());
+        let _ = GlobalUnlock(hg);
+        SetClipboardData(format, Some(HANDLE(hg.0))).is_ok()
+    }
+}
+
+fn put_clipboard(hwnd: isize, text: &str, secret: bool) -> bool {
     let owner = (hwnd != 0).then_some(HWND(hwnd as *mut _));
-    let buf: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
-    let bytes = buf.len() * std::mem::size_of::<u16>();
-    // SAFETY: memoria GMEM_MOVEABLE trasferita a SetClipboardData in caso di successo.
+    let bytes: Vec<u8> = text
+        .encode_utf16()
+        .chain(Some(0))
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    // SAFETY: appunti aperti e chiusi qui; `put_format` li usa solo da aperti.
     unsafe {
         if OpenClipboard(owner).is_err() {
-            return;
+            return false;
         }
         let _ = EmptyClipboard();
-        if let Ok(hg) = GlobalAlloc(GMEM_MOVEABLE, bytes)
-            && !hg.0.is_null()
-        {
-            let dst = GlobalLock(hg) as *mut u16;
-            if !dst.is_null() {
-                std::ptr::copy_nonoverlapping(buf.as_ptr(), dst, buf.len());
-                let _ = GlobalUnlock(hg);
-                let _ = SetClipboardData(CF_UNICODETEXT_FMT, Some(HANDLE(hg.0)));
+        let done = put_format(CF_UNICODETEXT_FMT, &bytes);
+        if done && secret {
+            // i formati con cui i gestori di password chiedono a Windows di non tenere il
+            // contenuto nella cronologia (Win+V) e di non mandarlo agli altri dispositivi
+            let no = 0u32.to_le_bytes();
+            for (name, data) in [
+                (
+                    windows::core::w!("ExcludeClipboardContentFromMonitorProcessing"),
+                    &no[..1],
+                ),
+                (windows::core::w!("CanIncludeInClipboardHistory"), &no[..]),
+                (windows::core::w!("CanUploadToCloudClipboard"), &no[..]),
+            ] {
+                let format = RegisterClipboardFormatW(name);
+                if format != 0 {
+                    put_format(format, data);
+                }
             }
         }
         let _ = CloseClipboard();
+        done
+    }
+}
+
+/// Scrive `text` direttamente negli appunti di sistema Windows (UTF-16).
+pub fn write_clipboard_text(hwnd: isize, text: &str) {
+    put_clipboard(hwnd, text, false);
+}
+
+/// Scrive una password negli appunti senza che Windows la conservi nella cronologia o la mandi
+/// agli appunti degli altri dispositivi. Restituisce il numero che gli appunti hanno adesso:
+/// serve a `clear_clipboard_if_unchanged`.
+pub fn write_clipboard_secret(hwnd: isize, text: &str) -> Option<u32> {
+    // SAFETY: chiamata senza argomenti.
+    put_clipboard(hwnd, text, true).then(|| unsafe { GetClipboardSequenceNumber() })
+}
+
+/// Svuota gli appunti se contengono ancora cio' che c'era quando avevano il numero `seq`
+/// (cioe' se nessuno ha copiato altro nel frattempo). Funziona anche a finestra nascosta.
+pub fn clear_clipboard_if_unchanged(seq: u32) {
+    // SAFETY: appunti aperti senza finestra proprietaria, svuotati e chiusi qui.
+    unsafe {
+        if GetClipboardSequenceNumber() == seq && OpenClipboard(None).is_ok() {
+            let _ = EmptyClipboard();
+            let _ = CloseClipboard();
+        }
+    }
+}
+
+#[cfg(test)]
+mod clipboard_tests {
+    use super::utf16_until_nul;
+
+    #[test]
+    fn text_without_terminator_stays_inside_the_block() {
+        assert_eq!(utf16_until_nul(&[104, 105]), &[104, 105]);
+        assert_eq!(utf16_until_nul(&[104, 0, 105]), &[104]);
+        assert!(utf16_until_nul(&[]).is_empty());
     }
 }
 

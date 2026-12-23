@@ -38,7 +38,9 @@ def damage(path, how):
     if how == "vuoto":
         data = b""
     elif how == "troncato":
-        data = data[: max(1, len(data) // 2)]
+        # a meta' di una riga: tagliato a fine riga un file di testo resterebbe valido
+        data = data[: max(1, len(data) // 2)].rstrip()
+        data = data[: max(1, len(data) - 3)]
     elif how == "a caso":
         data = bytes((i * 37 + 11) % 256 for i in range(max(64, len(data))))
     elif how == "in mezzo":

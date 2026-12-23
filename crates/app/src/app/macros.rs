@@ -233,6 +233,8 @@ fn reason(why: &str, now: &str) -> String {
         "cambiato" => format!("l'elemento e' cambiato: ora e' \"{}\"", short(now, 60)),
         "spento" => "l'elemento e' disattivato".into(),
         "coperto" => "l'elemento e' coperto da altro".into(),
+        "riquadro" => "il clic cadrebbe in un riquadro di un altro sito: fallo tu".into(),
+        "altrove" => "la scheda e' passata a un altro sito".into(),
         "opzione" => "la voce da scegliere non c'e' piu'".into(),
         "fuoco" => "il campo non accetta la scrittura".into(),
         "segreto" => "e' un campo per password o codici: questi li scrivi solo tu".into(),
@@ -966,8 +968,9 @@ impl BrowserApp {
         r.seq = seq;
         r.asked = Some(Instant::now());
         let (tab, look, check) = (r.tab, r.phase == Phase::Look, r.phase == Phase::Check);
+        let (hosts, sure) = (json!(r.mac.sites), r.confirmed.is_some());
         let js = format!(
-            "(()=>{{const SEQ={seq},STEP={step},LOOK={look},CHECK={check};{COMMON_JS}\n{RUN_JS}}})()"
+            "(()=>{{const SEQ={seq},STEP={step},LOOK={look},CHECK={check},HOSTS={hosts},SURE={sure};{COMMON_JS}\n{RUN_JS}}})()"
         );
         let _ = self.engine.eval_isolated(tab, &js, TAG_STEP);
     }

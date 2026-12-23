@@ -59,8 +59,7 @@ pub struct Sources<'a> {
 }
 
 fn host_of(url: &str) -> &str {
-    let rest = url.split("://").nth(1).unwrap_or(url);
-    rest.split(['/', '?', '#']).next().unwrap_or(rest)
+    crate::safe_text::url_authority(url)
 }
 
 pub fn build(q: &str, src: &Sources) -> Vec<Sug> {

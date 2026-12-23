@@ -185,6 +185,8 @@ pub enum Action {
     VaultSavePending,
     VaultDismissPending,
     CopyText(String),
+    /// Come `CopyText`, per una password: fuori dalla cronologia degli appunti e a tempo.
+    CopySecret(String),
     ClipboardPaste {
         home: bool,
         go: bool,

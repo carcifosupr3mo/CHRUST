@@ -14,8 +14,9 @@ chrust-firma chiave   --file <chiave.key>
     Crea la chiave privata, protetta da password, e mostra la chiave pubblica.
     Tienila fuori dal repository e fanne una copia su un supporto separato.
 
-chrust-firma firma    --chiave <chiave.key> --exe <Chrust.exe> --versione <n.n.n>
-    Scrive <Chrust.exe>.sig accanto all'eseguibile.
+chrust-firma firma    --chiave <chiave.key> --exe <Chrust.exe> --versione <n.n.n> [--uscita <cartella>]
+    Scrive <Chrust.exe>.sig accanto all'eseguibile. Con --uscita prepara li' i quattro file da
+    caricare nella release.
 
 chrust-firma verifica --pubblica <update_key.pub> --exe <Chrust.exe> --versione <n.n.n>
     Controlla <Chrust.exe>.sig come fa il browser.";
@@ -41,6 +42,7 @@ fn run(args: Vec<String>) -> Outcome<()> {
             &opt("--chiave")?,
             &opt("--exe")?,
             &opt("--versione")?.to_string_lossy(),
+            opt("--uscita").ok().as_deref(),
         ),
         Some("verifica") => check(
             &opt("--pubblica")?,
@@ -118,7 +120,33 @@ fn exe_version(exe: &Path) -> Option<String> {
     }
 }
 
-fn sign(key_file: &Path, exe: &Path, version: &str) -> Outcome<()> {
+/// I quattro file della release, tutti nati dallo stesso eseguibile firmato qui.
+fn write_release(dir: &Path, exe: &Path, version: &str, hash: &str, sig: &str) -> Outcome<()> {
+    std::fs::create_dir_all(dir)?;
+    for name in ["Chrust.exe", "Chrust-Setup.exe"] {
+        let to = dir.join(name);
+        if std::fs::canonicalize(&to).ok() != std::fs::canonicalize(exe).ok() {
+            std::fs::copy(exe, &to)?;
+        }
+        if file_sha256(&to)? != hash {
+            return Err(format!("{} e' cambiato durante la copia", to.display()).into());
+        }
+    }
+    std::fs::write(
+        dir.join("Chrust.exe.sha256"),
+        format!("{hash}  Chrust.exe\n"),
+    )?;
+    std::fs::write(
+        dir.join("Chrust.exe.sig"),
+        format!("# Chrust {version}\n{sig}\n"),
+    )?;
+    Ok(())
+}
+
+fn sign(key_file: &Path, exe: &Path, version: &str, out_dir: Option<&Path>) -> Outcome<()> {
+    if inside_repository(key_file) {
+        return Err("la chiave privata non puo' stare dentro un repository Git".into());
+    }
     // un numero sbagliato produrrebbe un aggiornamento che nessuno riesce a confermare
     let real = exe_version(exe).ok_or("il file non e' un eseguibile di Chrust")?;
     if real != version {
@@ -135,6 +163,10 @@ fn sign(key_file: &Path, exe: &Path, version: &str) -> Outcome<()> {
         "Versione {version}\nSHA-256  {hash}\nFirma    {}",
         out.display()
     );
+    if let Some(dir) = out_dir {
+        write_release(dir, exe, version, &hash, &signature)?;
+        println!("File da caricare in {}", dir.display());
+    }
     Ok(())
 }
 
@@ -143,6 +175,11 @@ fn check(public: &Path, exe: &Path, version: &str) -> Outcome<()> {
     let hash = file_sha256(exe)?;
     let signature = std::fs::read_to_string(signature_path(exe))?;
     verify(&keys, version, &hash, &signature)?;
+    // il file che si scarica e si avvia a mano non lo controlla nessun altro
+    let setup = exe.with_file_name("Chrust-Setup.exe");
+    if setup.exists() && file_sha256(&setup)? != hash {
+        return Err("Chrust-Setup.exe non e' uguale all'eseguibile firmato".into());
+    }
     println!("Firma valida per Chrust {version} ({hash})");
     Ok(())
 }
@@ -200,7 +237,50 @@ mod tests {
         let cmd = std::env::var_os("ComSpec").map(PathBuf::from).unwrap();
         assert!(exe_version(&cmd).is_some_and(|v| v.split('.').count() == 3));
         assert!(exe_version(Path::new(env!("CARGO_MANIFEST_DIR"))).is_none());
-        assert!(sign(Path::new("nessuna.key"), &cmd, "0.0.1").is_err());
+        assert!(sign(Path::new("nessuna.key"), &cmd, "0.0.1", None).is_err());
+    }
+
+    #[test]
+    fn a_release_is_one_file_with_two_names() {
+        let dir = std::env::temp_dir().join(format!("chrust-uscita-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("prova.exe");
+        std::fs::write(&exe, b"MZ prova").unwrap();
+        let hash = file_sha256(&exe).unwrap();
+        let out = dir.join("da-pubblicare");
+        write_release(&out, &exe, "1.2.3", &hash, "abcd").unwrap();
+        for f in ["Chrust.exe", "Chrust-Setup.exe"] {
+            assert_eq!(file_sha256(&out.join(f)).unwrap(), hash);
+        }
+        let sum = std::fs::read_to_string(out.join("Chrust.exe.sha256")).unwrap();
+        assert_eq!(sum, format!("{hash}  Chrust.exe\n"));
+        assert!(out.join("Chrust.exe.sig").is_file());
+        assert!(write_release(&out, &exe, "1.2.3", "00", "abcd").is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Un'azione indicata con un'etichetta puo' cambiare contenuto da un giorno all'altro, e il
+    /// permesso di scrivere non deve arrivare a chi compila.
+    #[test]
+    fn the_release_workflow_is_pinned() {
+        let file =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows/release.yml");
+        let text = std::fs::read_to_string(file).unwrap();
+        let mut uses = 0;
+        for l in text.lines().filter(|l| l.contains("uses:")) {
+            let sha = l.split('@').nth(1).unwrap_or("").split_whitespace().next();
+            let sha = sha.unwrap_or("");
+            assert!(
+                sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()),
+                "{l}"
+            );
+            uses += 1;
+        }
+        assert!(uses > 0);
+        assert_eq!(text.matches("contents: write").count(), 1);
+        let (build, draft) = text.split_once("\n  bozza:").expect("job bozza");
+        assert!(!build.contains("contents: write") && draft.contains("contents: write"));
+        assert!(!draft.contains("uses:") && !draft.contains("cargo"));
     }
 
     #[test]

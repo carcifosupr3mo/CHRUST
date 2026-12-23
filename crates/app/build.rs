@@ -4,6 +4,11 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
+    // le DLL di Windows si cercano solo in System32: Chrust-Setup.exe parte da Download, dove
+    // un file omonimo verrebbe caricato al loro posto
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
+    }
     if let Err(e) = resources() {
         eprintln!("risorse Windows: {e}");
         std::process::exit(1);

@@ -182,15 +182,41 @@ fn in_caption(x: i32, y: i32) -> bool {
 /// Barra del titolo nativa sulle zone libere in alto: trascinamento, aggancio ai bordi
 /// (Aero Snap), doppio clic per ingrandire e trascinamento da finestra ingrandita come in
 /// qualsiasi app di Windows. Il clic destro resta a egui (menu della barra).
-pub fn install_native_caption(hwnd: isize) {
+///
+/// La stessa procedura avvisa quando la sessione di Windows si blocca (`take_session_lock`).
+pub fn install_native_caption(hwnd: isize, ctx: &egui::Context) {
     use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::RemoteDesktop::{
+        NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification,
+    };
     use windows::Win32::UI::Shell::SetWindowSubclass;
+    let _ = WAKE.set(ctx.clone());
+    // SAFETY: finestra valida del processo; la registrazione finisce con la finestra.
+    if let Err(e) =
+        unsafe { WTSRegisterSessionNotification(HWND(hwnd as *mut _), NOTIFY_FOR_THIS_SESSION) }
+    {
+        tracing::warn!("blocco di Windows non rilevabile: {e}");
+    }
     // SAFETY: la finestra principale vive quanto il processo; il subclass viene installato
     // una sola volta dal thread che possiede la finestra.
     let ok = unsafe { SetWindowSubclass(HWND(hwnd as *mut _), Some(caption_proc), 0xC4_0001, 0) };
     if !ok.as_bool() {
         tracing::warn!("barra del titolo nativa non disponibile");
     }
+}
+
+static WAKE: std::sync::OnceLock<egui::Context> = std::sync::OnceLock::new();
+static SESSION_LOCKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Vero una volta dopo ogni blocco della sessione di Windows (Win+L, cambio utente).
+pub fn take_session_lock() -> bool {
+    SESSION_LOCKED.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// `WM_WTSSESSION_CHANGE`: eventi dopo i quali davanti al PC puo' esserci un'altra persona
+/// (console o sessione remota scollegata, uscita, blocco).
+fn session_event_locks(event: usize) -> bool {
+    matches!(event, 2 | 4 | 6 | 7)
 }
 
 unsafe extern "system" fn caption_proc(
@@ -205,9 +231,23 @@ unsafe extern "system" fn caption_proc(
     use windows::Win32::Graphics::Gdi::ScreenToClient;
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_RBUTTON};
     use windows::Win32::UI::Shell::DefSubclassProc;
-    use windows::Win32::UI::WindowsAndMessaging::{HTCAPTION, HTCLIENT, WM_NCHITTEST};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        HTCAPTION, HTCLIENT, WM_DPICHANGED, WM_EXITSIZEMOVE, WM_NCHITTEST, WM_WINDOWPOSCHANGED,
+        WM_WTSSESSION_CHANGE,
+    };
+    if msg == WM_WTSSESSION_CHANGE && session_event_locks(wparam.0) {
+        // qui solo il segnale: l'archivio lo chiude `background_tick`
+        SESSION_LOCKED.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(ctx) = WAKE.get() {
+            ctx.request_repaint();
+        }
+    }
     // SAFETY: parametri inoltrati invariati alla procedura successiva della catena.
     let def = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+    if matches!(msg, WM_WINDOWPOSCHANGED | WM_DPICHANGED | WM_EXITSIZEMOVE) {
+        cover_work_area(hwnd);
+        return def;
+    }
     if msg != WM_NCHITTEST || def.0 != HTCLIENT as isize {
         return def;
     }
@@ -223,6 +263,103 @@ unsafe extern "system" fn caption_proc(
         LRESULT(HTCAPTION as isize)
     } else {
         def
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn only_leaving_the_session_locks_the_vault() {
+    // 7 = bloccata, 8 = sbloccata, 1/3/5 = collegata o entrata
+    assert!(session_event_locks(7) && session_event_locks(2) && session_event_locks(4));
+    assert!(![0, 1, 3, 5, 8, 9].into_iter().any(session_event_locks));
+}
+
+/// Una finestra ingrandita lascia scoperta una striscia dell'area di lavoro `work`.
+fn leaves_gap(window: [i32; 4], work: [i32; 4]) -> bool {
+    window[0] > work[0] || window[1] > work[1] || window[2] < work[2] || window[3] < work[3]
+}
+
+/// Rettangolo di una finestra ingrandita: l'area di lavoro piu' la cornice che resta fuori schermo.
+fn maximized_rect(work: [i32; 4], frame: (i32, i32)) -> [i32; 4] {
+    [
+        work[0] - frame.0,
+        work[1] - frame.1,
+        work[2] + frame.0,
+        work[3] + frame.1,
+    ]
+}
+
+thread_local! {
+    /// La correzione sposta la finestra: il messaggio che ne nasce non deve rifarla.
+    static COVERING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Finestra ingrandita ma con un rettangolo che non copre lo schermo: la rimette a posto.
+/// Capita quando la scala dello schermo cambia a finestra gia' ingrandita (agganciata in alto su
+/// un monitor con un'altra scala, schermi che si riaccendono): winit la riposiziona con le misure
+/// dell'area interna, e sotto e di lato resta in vista la finestra dietro.
+fn cover_work_area(hwnd: windows::Win32::Foundation::HWND) {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    };
+    use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowRect, IsIconic, IsZoomed, SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SM_CYSIZEFRAME,
+        SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER, SetWindowPos,
+    };
+    if COVERING.get() {
+        return;
+    }
+    let mut window = RECT::default();
+    let mut monitor = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `hwnd` e' la finestra del messaggio in corso; le strutture sono locali e della
+    // dimensione dichiarata.
+    let known = unsafe {
+        IsZoomed(hwnd).as_bool()
+            && !IsIconic(hwnd).as_bool()
+            && GetWindowRect(hwnd, &mut window).is_ok()
+            && GetMonitorInfoW(
+                MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
+                &mut monitor,
+            )
+            .as_bool()
+    };
+    let work = monitor.rcWork;
+    let work = [work.left, work.top, work.right, work.bottom];
+    let window = [window.left, window.top, window.right, window.bottom];
+    if !known || !leaves_gap(window, work) {
+        return;
+    }
+    // SAFETY: sola lettura di misure di sistema per la scala della finestra.
+    let frame = unsafe {
+        let dpi = GetDpiForWindow(hwnd);
+        let pad = GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+        (
+            GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + pad,
+            GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + pad,
+        )
+    };
+    let r = maximized_rect(work, frame);
+    COVERING.set(true);
+    // SAFETY: sposta la finestra del messaggio in corso, dal thread che la possiede.
+    let moved = unsafe {
+        SetWindowPos(
+            hwnd,
+            None,
+            r[0],
+            r[1],
+            r[2] - r[0],
+            r[3] - r[1],
+            SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE,
+        )
+    };
+    COVERING.set(false);
+    if let Err(e) = moved {
+        tracing::warn!("finestra ingrandita non riallineata: {e}");
     }
 }
 
@@ -289,4 +426,35 @@ pub fn clipboard_has_image() -> bool {
     // CF_DIB = 8, CF_BITMAP = 2
     // SAFETY: sola lettura dei formati disponibili negli appunti.
     unsafe { IsClipboardFormatAvailable(8).is_ok() || IsClipboardFormatAvailable(2).is_ok() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{leaves_gap, maximized_rect};
+
+    /// Schermo al 125% a destra del principale: area di lavoro 1920x1140.
+    const WORK: [i32; 4] = [1920, 0, 3840, 1140];
+
+    #[test]
+    fn a_shifted_maximized_window_leaves_a_gap() {
+        // il caso visto a schermo: 2 px scoperti a sinistra e 8 in basso
+        assert!(leaves_gap([1922, -8, 3842, 1132], WORK));
+        assert!(leaves_gap([1911, -9, 3831, 1131], WORK));
+    }
+
+    #[test]
+    fn a_proper_maximized_or_fullscreen_window_does_not() {
+        assert!(!leaves_gap([1911, -9, 3849, 1149], WORK));
+        assert!(!leaves_gap(WORK, WORK));
+        // schermo intero: tutto il monitor, barra delle applicazioni compresa
+        assert!(!leaves_gap([1920, 0, 3840, 1200], WORK));
+    }
+
+    #[test]
+    fn the_maximized_rectangle_covers_the_work_area() {
+        let r = maximized_rect(WORK, (9, 9));
+        assert_eq!(r, [1911, -9, 3849, 1149]);
+        assert!(!leaves_gap(r, WORK));
+        assert!(!leaves_gap(maximized_rect(WORK, (0, 0)), WORK));
+    }
 }

@@ -1049,6 +1049,16 @@ impl SettingsState {
             {
                 actions.push(Action::cmd("shield_forget", ""));
             }
+            if !st.popup_sites.is_empty()
+                && widgets::secondary_button(
+                    ui,
+                    c,
+                    &format!("Blocca di nuovo i popup ({})", st.popup_sites.len()),
+                )
+                .clicked()
+            {
+                actions.push(Action::cmd("shield_popups_forget", ""));
+            }
             ui.add_space(6.0);
             widgets::row(
                 ui,
@@ -1648,7 +1658,8 @@ impl SettingsState {
                 );
                 ui.horizontal(|ui| {
                     password_field(ui, c, &mut self.sync_pass, 260.0);
-                    let ok = g.state == AccountState::Connected && !self.sync_pass.is_empty();
+                    let ok = g.state == AccountState::Connected
+                        && common::settings::sync_password_ok(&self.sync_pass);
                     ui.add_enabled_ui(ok, |ui| {
                         if widgets::primary_button(ui, c, "Attiva sync").clicked() {
                             actions.push(Action::SyncEnable(std::mem::take(&mut self.sync_pass)));

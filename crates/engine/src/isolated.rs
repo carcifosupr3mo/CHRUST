@@ -15,6 +15,8 @@ use webview2_com::{
 use windows::core::{HSTRING, PWSTR};
 
 const WORLD: &str = "chrust";
+/// Oltre il massimo che serve davvero (60 campi da 4000 caratteri, con gli escape).
+const MAX_REPLY: usize = 8 * 1024 * 1024;
 
 type Done = Box<dyn FnOnce(Result<Value, String>)>;
 
@@ -26,6 +28,8 @@ fn call(core: &ICoreWebView2, method: &str, params: &Value, done: Done) {
         CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |code, text| {
             if let Some(done) = in_answer.take() {
                 done(match code {
+                    // si legge sul thread che disegna tutto: una pagina non deve poterlo occupare
+                    Ok(()) if text.len() > MAX_REPLY => Err("risposta troppo grande".into()),
                     Ok(()) => serde_json::from_str(&text).map_err(|e| e.to_string()),
                     Err(e) => Err(e.message()),
                 });
@@ -48,10 +52,45 @@ fn call(core: &ICoreWebView2, method: &str, params: &Value, done: Done) {
 }
 
 impl Engine {
+    /// Esegue `js` nel mondo della pagina; `done` riceve il risultato come testo JSON ("null" se
+    /// non c'e'). Non si usa `ExecuteScript`: per WebView2 vale come un clic della persona, e una
+    /// pagina ne approfitterebbe per aprire finestre o passare a schermo intero.
+    pub(crate) fn eval_page(
+        &self,
+        id: TabId,
+        js: &str,
+        done: impl FnOnce(String) + 'static,
+    ) -> Result<(), EngineError> {
+        let ask = json!({"expression": js, "returnByValue": true, "userGesture": false});
+        call(
+            &self.core(id)?,
+            "Runtime.evaluate",
+            &ask,
+            Box::new(move |r| {
+                let v = r.map(|mut v| v["result"]["value"].take());
+                done(v.unwrap_or_default().to_string());
+            }),
+        );
+        Ok(())
+    }
+
     /// Esegue `js` nel mondo isolato della pagina principale: arriva `DevTools` con lo stesso
     /// `tag` e la risposta di `Runtime.evaluate`. Tra una chiamata e l'altra il mondo resta lo
     /// stesso, finche' la pagina non cambia.
     pub fn eval_isolated(&self, id: TabId, js: &str, tag: u64) -> Result<(), EngineError> {
+        self.eval_isolated_with(id, js, tag, false, false)
+    }
+
+    /// Come `eval_isolated`; `wait`: aspetta la promessa restituita; `gesture`: come se nascesse
+    /// da un gesto della persona (che e' avvenuto in Chrust).
+    pub fn eval_isolated_with(
+        &self,
+        id: TabId,
+        js: &str,
+        tag: u64,
+        wait: bool,
+        gesture: bool,
+    ) -> Result<(), EngineError> {
         let core = self.core(id)?;
         let sink = self.sink();
         let js = js.to_string();
@@ -84,7 +123,8 @@ impl Engine {
                         call(
                             &c3,
                             "Runtime.evaluate",
-                            &json!({"expression": js, "contextId": context, "returnByValue": true}),
+                            &json!({"expression": js, "contextId": context, "returnByValue": true,
+                                "awaitPromise": wait, "userGesture": gesture}),
                             Box::new(answer),
                         );
                     }),

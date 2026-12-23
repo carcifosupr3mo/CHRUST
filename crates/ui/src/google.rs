@@ -341,7 +341,8 @@ impl GoogleState {
                             320.0,
                         );
                         ui.add_space(6.0);
-                        let ok = v.state == AccountState::Connected && !self.sync_master.is_empty();
+                        let ok = v.state == AccountState::Connected
+                            && common::settings::sync_password_ok(&self.sync_master);
                         ui.add_enabled_ui(ok, |ui| {
                             if widgets::primary_button(ui, c, "Attiva sincronizzazione").clicked() {
                                 actions

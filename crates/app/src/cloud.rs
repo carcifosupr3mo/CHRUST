@@ -293,7 +293,7 @@ impl Worker {
     fn protected_get(&self, key: &str) -> Option<String> {
         let blob = unhex(&self.kv_get(key)?)?;
         let plain = vault::dpapi::unprotect(&blob).ok()?;
-        String::from_utf8(plain).ok()
+        std::str::from_utf8(&plain).ok().map(str::to_string)
     }
 
     fn protected_set(&self, key: &str, value: &str) {
@@ -478,6 +478,7 @@ impl Worker {
                 self.kv_set(SYNC_ON, "0");
                 self.kv_set(SYNC_WS, "");
                 self.kv_set(WIPES, "[]");
+                crate::update_guard::forget_in_copies(&self.root, "sync.key");
                 self.sync_state(false, "");
             }
             Cmd::Sync(extra) => {
@@ -879,6 +880,11 @@ impl Worker {
     }
 
     fn enable_sync(&mut self, ws: &str, master: &str) {
+        // ultima barriera, qualunque pagina abbia mandato il comando
+        if !common::settings::sync_password_ok(master) {
+            self.sync_state(false, common::settings::SYNC_PASSWORD_SHORT);
+            return;
+        }
         let done = match join(&mut self.drive_files(ws), master, Self::sync_params()) {
             Ok(k) => self.store_sync_key(&k),
             Err(cloud_sync::SyncError::Undecryptable) => {
@@ -1064,7 +1070,15 @@ impl Worker {
                 deleted: b.deleted,
             })
             .collect();
+        // seconda barriera: il pacchetto e' gia' stato ripulito prima dell'unione
+        let web = crate::webapps::is_web;
+        let oldest = now_ms() - HISTORY_DAYS_MS;
+        let bookmarks: Vec<BookmarkRow> = bookmarks
+            .into_iter()
+            .filter(|b| b.url.as_deref().is_none_or(web))
+            .collect();
         let mut visits = merged.history.clone();
+        visits.retain(|v| web(&v.url) && v.last_visit >= oldest);
         let perms = merged.permissions.clone();
         let wipes = merged.wipes.clone();
         // solo le cancellazioni nuove per questo PC: una cronologia importata dopo resta

@@ -788,12 +788,19 @@ impl Shell {
         let active = model.active_tab().cloned();
         if let Some(t) = &active {
             let key = (t.id, t.url.clone());
-            if key != self.last_synced && !self.url_editing {
+            // mentre si scrive il testo e' della persona. Ma se la scheda e' un'altra, o la
+            // pagina ha cambiato indirizzo senza che lei toccasse nulla, la barra non deve
+            // restare su un indirizzo che non e' quello della pagina (con il suo lucchetto)
+            let stale = t.id != self.last_synced.0 || !self.url_dirty;
+            if key != self.last_synced && (!self.url_editing || stale) {
                 self.url_text = if t.native_page() == Some(NativePage::NewTab) {
                     String::new()
+                } else if self.url_editing {
+                    crate::safe_text::display_url(&t.url)
                 } else {
-                    t.url.clone()
+                    crate::safe_text::short_url(&t.url)
                 };
+                self.url_dirty = false;
                 self.last_synced = key;
             }
         }
@@ -1222,12 +1229,8 @@ impl Shell {
             ),
             StrokeKind::Inside,
         );
-        let secure = active.as_ref().is_some_and(|t| {
-            t.url.starts_with("https://")
-                || t.url.starts_with("http://127.0.0.1")
-                || t.url.starts_with("http://localhost")
-                || t.is_native()
-        });
+        let secure = active.as_ref().is_some_and(|t| self.tab_secure(t));
+        let bad_cert = active.as_ref().is_some_and(|t| self.bad_cert(&t.url));
         let (blocked, shield_off) = active
             .as_ref()
             .map_or((0, false), |t| (t.blocked, t.shield_off));
@@ -1239,8 +1242,11 @@ impl Shell {
         let lead = Rect::from_center_size(pos2(omni.left() + 17.0, cy), Vec2::splat(18.0));
         if native || (self.url_editing && !secure) {
             glyphs::draw(ui.painter(), lead, c.text_dim, Glyph::Search);
-        } else {
+        } else if secure {
             crate::icons::lock(ui.painter(), lead, c.text_dim);
+        } else {
+            // connessione in chiaro o certificato non valido: mai il lucchetto chiuso
+            crate::icons::lock_open(ui.painter(), lead, c.warning());
         }
 
         // icone a destra dentro la barra: scudo verde, pillola tracker, split rapido, stella
@@ -1307,8 +1313,10 @@ impl Shell {
             if sresp
                 .on_hover_text(if secure {
                     "Connessione protetta"
+                } else if bad_cert {
+                    "Certificato del sito non valido"
                 } else {
-                    "Connessione HTTP non cifrata"
+                    "Connessione non cifrata"
                 })
                 .clicked()
             {
@@ -1460,6 +1468,7 @@ impl Shell {
             let kr = self.sugg.keys(&ctx, &self.sugs);
             if let Some(f) = kr.fill {
                 self.url_text = f;
+                self.url_dirty = true;
                 fill_cursor_end = true;
             }
         }
@@ -1479,6 +1488,13 @@ impl Shell {
         );
         let has_focus = resp.has_focus();
         let gained = has_focus && !was_editing;
+        if gained && let Some(t) = &active {
+            // da ferma la barra accorcia un host lunghissimo: per modificarlo torna intero
+            let full = crate::safe_text::display_url(&t.url);
+            if self.url_text == crate::safe_text::short_url(&t.url) && self.url_text != full {
+                self.url_text = full;
+            }
+        }
         if gained || force_select {
             // Solo al primo ingresso in focus: seleziona tutto. Nei frame successivi il
             // cursore NON viene toccato (clic, doppio clic, trascinamento, Ctrl+A...).
@@ -1488,7 +1504,12 @@ impl Shell {
             set_cursor(&ctx, id, n, None);
         }
         if resp.changed() {
+            self.url_dirty = true;
             self.sugg.edited(now, &self.url_text);
+        }
+        if was_editing && !has_focus && !self.url_dirty {
+            // nulla e' stato scritto: la barra torna alla forma da ferma
+            self.last_synced = (0, String::new());
         }
         let active_url = active.as_ref().map(|t| t.url.clone()).unwrap_or_default();
         let omni_ctx_menu = |ui: &mut egui::Ui,
@@ -2344,7 +2365,8 @@ impl Shell {
         resp.clone().on_hover_text(if t.is_native() {
             format!("{}{state_tip}{who}", t.display_title())
         } else {
-            format!("{}\n{}{state_tip}{who}", t.display_title(), t.url)
+            let url = crate::safe_text::elide_end(&crate::safe_text::short_url(&t.url), 300);
+            format!("{}\n{url}{state_tip}{who}", t.display_title())
         });
         self.tab_context_menu(&resp, t, model, c, out);
 

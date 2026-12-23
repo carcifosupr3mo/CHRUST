@@ -272,7 +272,8 @@ pub fn write_shortcut(s: &Shortcut) -> Result<()> {
 
 fn register(exe: &Path) -> Result<()> {
     let exe_s = exe.display().to_string();
-    let command = format!("\"{exe_s}\" \"%1\"");
+    // `--open`: cio' che segue e' un indirizzo e nient'altro (vedi `Cli::parse`)
+    let command = format!("\"{exe_s}\" --open \"%1\"");
     let icon = format!("{exe_s},0");
 
     let class = format!("Software\\Classes\\{PROG_ID}");
@@ -560,6 +561,8 @@ pub fn uninstall(remove_user_data: Option<&Path>) -> Result<()> {
             w!("Chrust"),
         )
     };
+    // altrimenti Windows continuerebbe ad avviare, a ogni accesso, un percorso rimasto vuoto
+    let _ = crate::tray::set_autostart(false);
     if let Some(data) = remove_user_data {
         let _ = std::fs::remove_dir_all(data);
     }
@@ -577,11 +580,13 @@ fn schedule_self_delete() -> Result<()> {
     }
     use std::os::windows::process::CommandExt;
     let script = format!(
-        "/C ping 127.0.0.1 -n 3 >nul & rmdir /s /q \"{}\"",
+        "/C \"\"{}\" 127.0.0.1 -n 3 >nul & rmdir /s /q \"{}\"\"",
+        common::sys::system_tool("ping.exe").display(),
         dir.display()
     );
-    std::process::Command::new("cmd")
+    std::process::Command::new(common::sys::system_tool("cmd.exe"))
         .raw_arg(script)
+        .current_dir(common::sys::system_dir())
         .creation_flags(0x0800_0000)
         .spawn()
         .context("pianificazione della rimozione")?;

@@ -1,14 +1,14 @@
 # Chrust — riassunto completo
 
-Aggiornato alla versione **1.7.0** (22 dicembre 2026).
+Aggiornato alla versione **1.8.0** (23 dicembre 2026).
 
 ## 1. Che cos'è
 
 Chrust è un browser per Windows scritto in Rust. Le pagine web sono mostrate con WebView2 e l'interfaccia è disegnata con egui.
 
 - **Codice:** https://github.com/carcifosupr3mo/CHRUST (ramo `main`)
-- **Ultima release pubblicata:** v1.6.0, la prima firmata. La 1.7.0 diventa un aggiornamento quando l'autore firma e pubblica la bozza (sezione 7)
-- **Copia locale:** `dist\Chrust.exe` (1.7.0)
+- **Ultima release pubblicata:** v1.7.0. La 1.8.0 diventa un aggiornamento quando l'autore firma e pubblica la bozza (sezione 7)
+- **Copia locale:** `dist\Chrust.exe` (1.7.0); la 1.8.0 da firmare è in `dist\da-pubblicare`
 - **Struttura:** `app`, `ui`, `engine`, `common`, `storage`, `vault`, `importer`, `google_hub`, `cloud_sync`, `adblock_ext`, `resource_mgr`, `rules`, `extensions`, `release_sign`
 
 ## 2. Cosa fa oggi
@@ -93,6 +93,18 @@ Tolti su richiesta: assistente IA locale, sincronizzazione senza Google, ponte c
 
 **Corretto un blocco presente nella 1.5.0:** Chrust poteva fermarsi per sempre creando una pagina, soprattutto a batteria o con il PC carico.
 
+## 2 quater. Novità della 1.8.0
+
+| Novità | In breve |
+|---|---|
+| Sicurezza | revisione di tutto il codice: circa 60 problemi corretti, nessuno critico |
+| Popup | le finestre che una pagina apre da sola sono bloccate; puoi aprirle o consentirle a quel sito |
+| Barra degli indirizzi | lucchetto aperto sulle connessioni non protette; mai il nome di un sito finto al posto di quello vero |
+| Claude | chiede prima di portare su un sito ciò che ha letto in un altro; durante le sue azioni la scheda non va su siti non consentiti |
+| Password | fuori dalla cronologia degli appunti di Windows; l'archivio si chiude quando blocchi il PC |
+| Velocità | sui PC con più di 8 GB di RAM le pagine si caricano senza i limiti pensati per risparmiare memoria |
+| Finestra | ingrandita copre sempre tutto lo schermo, anche tra monitor con scale diverse |
+
 ## 3. Storia delle versioni
 
 | Versione | Contenuto principale |
@@ -110,19 +122,20 @@ Tolti su richiesta: assistente IA locale, sincronizzazione senza Google, ponte c
 | 1.5.0 | Solo HTTPS, tracciamento, schede pronte al passaggio del mouse, colore, popup veri, scorciatoie personali |
 | 1.6.0 | Le novità della sezione 2 bis e la correzione del blocco nella creazione delle pagine |
 | 1.7.0 | Finestre uguali, gruppi salvati, Claude (sezione 2 ter) |
+| 1.8.0 | Revisione di sicurezza, popup bloccati, velocità, finestra ingrandita (sezione 2 quater) |
 
-## 4. Verifiche sulla 1.7.0
+## 4. Verifiche sulla 1.8.0
 
 | Controllo | Esito |
 |---|---|
 | `cargo clippy -D warnings` | pulito |
-| `cargo test --workspace` | 347 test passati |
+| `cargo test --workspace` | 383 test passati |
 | Selftest fase 7 | 182 su 182 |
-| Gruppi di prove | 19 gruppi su 20 completi, 395 controlli; nel gruppo `comando` 3 controlli su 10 richiedono tasti veri e una finestra visibile e non sono stati ripetuti |
-| Più finestre con Chrust vero (`scripts/prova_finestre.py`) | 14 su 14 |
-| Guasti provocati apposta (`scripts/prova_guasti.py`) | non ripetuti (20 su 20 sulla 1.6.0) |
+| Gruppi di prove | 20 gruppi su 21 completi; nel gruppo `comando` 3 controlli su 10 richiedono tasti veri e una finestra visibile e non sono stati ripetuti |
+| Più finestre con Chrust vero (`scripts/prova_finestre.py`) | superata |
+| Guasti provocati apposta (`scripts/prova_guasti.py`) | 20 su 20 |
 | Aggiornamento e ritorno indietro (`scripts/prova_aggiornamento.py`) | 7 scenari su 7 |
-| Revisioni di sicurezza e delle schede condivise | tre, 18 rilievi corretti |
+| Revisione di sicurezza di tutto il codice | 124 rilievi, circa 60 problemi distinti, corretti; due riletture delle correzioni |
 
 ### Non verificato
 - **Claude con un account vero e dal telefono:** le prove usano un finto Claude; serve l'accesso dell'autore.
@@ -162,6 +175,6 @@ La chiave privata resta solo all'autore: né nel repository né su GitHub.
 
 ## 8. Prossimi passi consigliati
 
-1. Firmare e pubblicare la 1.7.0; provare Claude con l'account vero, anche dal telefono.
+1. Firmare e pubblicare la 1.8.0; provare Claude con l'account vero, anche dal telefono.
 2. Provare la sincronizzazione con un account Google vero su due PC.
 3. Valutare la firma del codice per togliere l'avviso di SmartScreen.

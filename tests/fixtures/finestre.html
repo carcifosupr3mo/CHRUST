@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="it"><head><meta charset="utf-8"><title>Fixture Finestre</title></head>
+<body style="font-family:Segoe UI,sans-serif;padding:24px">
+<h1>Finestre non richieste</h1>
+<p>Questa pagina prova ad aprire finestre da sola, come fanno certi annunci.</p>
+<script>
+// durante il caricamento, subito dopo (quando il browser esegue i suoi script) e piu' tardi
+const apri = n => { window.open('/page1.html?da-sola' + n); window.open('/page1.html?da-sola' + n, '_blank', 'width=300,height=200') };
+apri(0);
+addEventListener('load', () => { apri(1); [50, 200, 800].forEach((ms, i) => setTimeout(apri, ms, i + 2)); setTimeout(() => { document.title = 'Fixture Finestre provate' }, 1500) });
+</script>
+</body></html>

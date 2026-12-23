@@ -9,7 +9,8 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::time::Duration;
 
-const MAX_URL: usize = 4096;
+/// I collegamenti di accesso aziendali (SAML) sono lunghi: il limite e' quello di Windows.
+pub(crate) const MAX_URL: usize = 32 * 1024;
 
 /// Finestra principale; le finestre delle app hanno ciascuna il proprio file.
 const MAIN: &str = "instance.lock";
@@ -56,6 +57,20 @@ pub(crate) fn process_alive(pid: u32) -> bool {
     }
 }
 
+/// Il processo che ha scritto il file e' ancora quello? Windows riusa i numeri dei processi:
+/// conta anche l'istante di creazione (assente nei file delle versioni fino alla 1.7.0).
+fn writer_alive(pid: &str, created: Option<&str>) -> bool {
+    let Ok(pid) = pid.trim().parse::<u32>() else {
+        return false;
+    };
+    process_alive(pid)
+        && created.is_none_or(|c| {
+            c.trim().parse::<u64>().ok().is_some_and(|c| {
+                crate::reaper::process_created(pid).is_none_or(|actual| actual == c)
+            })
+        })
+}
+
 /// Connessioni gestite contemporaneamente: un client lento non blocca le altre istanze.
 const MAX_CLIENTS: usize = 8;
 /// Tempo totale concesso a un client per inviare token e URL.
@@ -95,8 +110,9 @@ pub fn send(paths: &AppPaths, name: &str, url: &str) -> bool {
         return false;
     };
     // istanza precedente gia' chiusa: niente attesa di una porta morta (~0,4 s a ogni avvio)
-    if let Some(pid) = lines.next().and_then(|p| p.trim().parse::<u32>().ok())
-        && !process_alive(pid)
+    // ne' indirizzo e token a un processo qualunque che ora ha lo stesso numero
+    if let Some(pid) = lines.next()
+        && !writer_alive(pid, lines.next())
     {
         return false;
     }
@@ -121,7 +137,11 @@ pub fn owner(paths: &AppPaths, name: &str) -> Option<u32> {
 
 /// La finestra principale e' aperta?
 pub fn main_running(paths: &AppPaths) -> bool {
-    owner(paths, MAIN).is_some_and(process_alive)
+    let text = std::fs::read_to_string(lock_file(paths, MAIN)).unwrap_or_default();
+    let mut lines = text.lines().skip(2);
+    lines
+        .next()
+        .is_some_and(|pid| writer_alive(pid, lines.next()))
 }
 
 /// Starts the listener; accepted URLs are sent through `tx` and `wake` is called.
@@ -149,7 +169,12 @@ pub fn listen_as(
     let app = name != MAIN;
     common::fsutil::write_atomic(
         &lock_file(paths, name),
-        format!("{port}\n{token}\n{}\n", std::process::id()).as_bytes(),
+        format!(
+            "{port}\n{token}\n{}\n{}\n",
+            std::process::id(),
+            crate::reaper::process_created(std::process::id()).unwrap_or(0)
+        )
+        .as_bytes(),
     )?;
     let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
     let busy = Arc::new(AtomicUsize::new(0));
@@ -179,12 +204,11 @@ pub fn listen_as(
                             && same_token(t.trim(), &token)
                             && u.len() <= MAX_URL;
                         let u = u.trim().to_string();
-                        // Only web URLs (or empty = focus) are accepted.
+                        // solo pagine web e documenti (o niente = porta avanti la finestra)
                         if ok
                             && (u.is_empty()
                                 || app && u == "close"
-                                || u.starts_with("http://")
-                                || u.starts_with("https://"))
+                                || crate::outside_address(&u).is_some())
                         {
                             let _ = tx.send(u);
                             wake();
@@ -224,6 +248,16 @@ mod tests {
         let t = std::time::Instant::now();
         assert!(!forward_to_running(&paths, "https://a.test/"));
         assert!(t.elapsed() < Duration::from_millis(100));
+        // stesso numero, altro processo: Windows riusa i PID
+        let me = std::process::id();
+        std::fs::write(lock_path(&paths), format!("9\ntoken\n{me}\n1\n")).unwrap();
+        assert!(!main_running(&paths));
+        let born = crate::reaper::process_created(me).unwrap();
+        std::fs::write(lock_path(&paths), format!("9\ntoken\n{me}\n{born}\n")).unwrap();
+        assert!(main_running(&paths));
+        // file di una versione precedente: solo il numero
+        std::fs::write(lock_path(&paths), format!("9\ntoken\n{me}\n")).unwrap();
+        assert!(main_running(&paths));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

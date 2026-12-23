@@ -8,7 +8,7 @@ pub mod hello;
 mod store;
 
 pub use container::KdfParams;
-pub use store::{Entry, Strength, Vault, normalize_origin, password_strength};
+pub use store::{Entry, Strength, Vault, master_acceptable, normalize_origin, password_strength};
 
 #[derive(Debug, thiserror::Error)]
 pub enum VaultError {

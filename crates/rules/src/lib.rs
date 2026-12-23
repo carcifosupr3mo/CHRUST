@@ -133,6 +133,14 @@ fn valid_domain(d: &str) -> bool {
         })
 }
 
+/// Una cartella come la si confronta: `C:/Scuola/` e `c:\scuola` sono la stessa.
+pub fn folder_key(f: &str) -> String {
+    let k = f.trim().replace('/', "\\").to_lowercase();
+    let cut = k.trim_end_matches('\\');
+    // `c:\` resta `c:\`
+    if cut.len() <= 2 { k } else { cut.to_string() }
+}
+
 /// `X:\...` senza risalite: mai condivisioni di rete, che porterebbero i file fuori dal PC.
 fn local_folder(f: &str) -> bool {
     let b = f.as_bytes();

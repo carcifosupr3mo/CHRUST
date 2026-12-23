@@ -132,6 +132,24 @@ pub fn lock(p: &Painter, r: Rect, col: Color32) {
     p.add(Shape::line(pts, s));
 }
 
+/// Lucchetto aperto: connessione in chiaro o certificato non valido.
+pub fn lock_open(p: &Painter, r: Rect, col: Color32) {
+    let c = r.center();
+    let s = Stroke::new(1.45, col);
+    let body = Rect::from_center_size(pos2(c.x, c.y + 2.2), Vec2::new(8.6, 6.8));
+    p.rect_stroke(body, CornerRadius::same(2), s, StrokeKind::Inside);
+    // l'arco e' sollevato e resta attaccato solo a sinistra
+    let steps = 10;
+    let pts: Vec<Pos2> = (0..=steps)
+        .map(|i| {
+            let a = std::f32::consts::PI + std::f32::consts::PI * (i as f32 / steps as f32);
+            pos2(c.x + 2.7 * a.cos(), (c.y - 3.2) + 2.8 * a.sin())
+        })
+        .collect();
+    p.add(Shape::line(pts, s));
+    p.line_segment([pos2(c.x - 2.7, c.y - 3.2), pos2(c.x - 2.7, c.y - 1.2)], s);
+}
+
 pub fn search(p: &Painter, r: Rect, col: Color32) {
     let c = r.center();
     let s = Stroke::new(1.55, col);

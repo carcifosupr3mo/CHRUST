@@ -133,10 +133,12 @@ impl Db {
     }
 
     pub fn archive_delete(&mut self, uid: &str) -> Result<bool> {
-        Ok(self
+        let gone = self
             .conn
             .execute("DELETE FROM archive WHERE uid = ?1", [uid])?
-            > 0)
+            > 0;
+        self.scrub();
+        Ok(gone)
     }
 
     /// (pagine, byte delle copie)

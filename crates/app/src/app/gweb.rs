@@ -13,6 +13,8 @@ pub struct WebState {
     pub signed: HashMap<String, bool>,
     /// workspace -> (non lette, (mittente, oggetto))
     pub mail: HashMap<String, (u32, Vec<(String, String)>)>,
+    /// Workspace per cui Gmail ha gia' dato il conteggio vero: il titolo non lo cambia piu'.
+    pub counted: std::collections::HashSet<String>,
     /// Sondare i cookie appena il workspace attivo ha una WebView.
     pub probe_due: bool,
     /// Numero di risposte dei sondaggi cookie ricevute (diagnostica/selftest).
@@ -88,17 +90,23 @@ pub fn parse_aria_label(label: &str) -> Option<(String, String)> {
 }
 
 /// Titolo di una scheda Gmail: "Posta in arrivo (3) - mario@gmail.com - Gmail".
+///
+/// Si legge da destra: aprendo un messaggio l'inizio del titolo e' l'oggetto, cioe' testo scelto
+/// da chi l'ha spedito. L'account e' il penultimo pezzo, per intero; il conteggio vale solo se
+/// chiude la parte prima.
 pub fn parse_gmail_title(title: &str) -> (Option<u32>, Option<String>) {
-    let unread = title.find('(').and_then(|i| {
-        let rest = &title[i + 1..];
-        let end = rest.find(')')?;
-        rest[..end].trim().parse::<u32>().ok()
-    });
-    let email = title
-        .split([' ', '\t'])
-        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric() && !"@._-+".contains(c)))
-        .find(|w| looks_like_email(w))
+    let mut it = title.rsplitn(3, " - ");
+    let (_product, account, head) = (it.next(), it.next(), it.next());
+    let email = account
+        .map(str::trim)
+        .filter(|a| looks_like_email(a))
         .map(str::to_string);
+    let unread = head.filter(|_| email.is_some()).and_then(|h| {
+        let h = h.trim_end().strip_suffix(')')?;
+        let n = &h[h.rfind('(')? + 1..];
+        let digits = !n.is_empty() && n.len() <= 6 && n.bytes().all(|b| b.is_ascii_digit());
+        digits.then(|| n.parse().ok()).flatten()
+    });
     (unread, email)
 }
 
@@ -122,6 +130,7 @@ impl BrowserApp {
         self.gweb.signed.insert(ws.clone(), signed_in);
         if !signed_in {
             self.gweb.mail.remove(&ws);
+            self.gweb.counted.remove(&ws);
             let before = self.feat.settings.web_accounts.len();
             self.feat
                 .settings
@@ -212,6 +221,7 @@ impl BrowserApp {
             .take(5)
             .map(|(f, s)| (clip(&f, 80), clip(&s, 160)))
             .collect();
+        self.gweb.counted.insert(self.model.active_ws.clone());
         self.gweb
             .mail
             .insert(self.model.active_ws.clone(), (unread, items));
@@ -279,7 +289,8 @@ impl BrowserApp {
         }
         let (unread, email) = parse_gmail_title(title);
         let ws = self.model.active_ws.clone();
-        if let Some(n) = unread {
+        // il titolo serve solo finche' Gmail non ha risposto: poi valgono conteggio e account veri
+        if let Some(n) = unread.filter(|_| !self.gweb.counted.contains(&ws)) {
             let e = self.gweb.mail.entry(ws.clone()).or_default();
             e.0 = n;
         }
@@ -289,7 +300,7 @@ impl BrowserApp {
                 .settings
                 .web_accounts
                 .iter()
-                .any(|a| a.workspace == ws && a.email == email);
+                .any(|a| a.workspace == ws);
             if !known {
                 self.on_google_account(tab, "", &email, "https://mail.google.com/");
             }
@@ -391,5 +402,26 @@ mod tests {
             (None, Some("ann@example.org".into()))
         );
         assert_eq!(parse_gmail_title("Gmail"), (None, None));
+        // l'oggetto di un messaggio non decide ne' l'account ne' il conteggio
+        let mario = Some("mario@gmail.com".to_string());
+        for (title, unread) in [
+            (
+                "(999) Avviso supporto@evil.example - mario@gmail.com - Gmail",
+                None,
+            ),
+            ("Ciao - x@evil.example - mario@gmail.com - Gmail", None),
+            ("Vinci (5) premi - mario@gmail.com - Gmail", None),
+            ("Posta (1234567) - mario@gmail.com - Gmail", None),
+            (
+                "Posta in arrivo (3) - mario@gmail.com - Posta di Scuola",
+                Some(3),
+            ),
+        ] {
+            assert_eq!(parse_gmail_title(title), (unread, mario.clone()), "{title}");
+        }
+        assert_eq!(
+            parse_gmail_title("Ciao (9) - x@evil.example - Gmail - altro"),
+            (None, None)
+        );
     }
 }

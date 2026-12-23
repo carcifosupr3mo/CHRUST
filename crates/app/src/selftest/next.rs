@@ -75,6 +75,7 @@ pub(super) struct Memo {
 pub(super) fn drive_group(t: &mut SelfTest, app: &mut BrowserApp, group: &str) {
     match group {
         "crash" => crashes(t, app),
+        "popup" => popups(t, app),
         "identita" => identity::drive(t, app),
         "app" => webapps::drive(t, app),
         "archivio" => archive::drive(t, app),
@@ -264,6 +265,63 @@ fn crashes(t: &mut SelfTest, app: &mut BrowserApp) {
             let ok = !crashed && loaded(app, id, "Fixture Cornice");
             if until(t, ok, "pagina_terminata_si_ricarica", String::new()) {
                 t.check("no_crash", true, "");
+                t.finish();
+            }
+        }
+    }
+}
+
+/// Finestre che una pagina apre da sola, e quelle che nascono da un clic.
+fn popups(t: &mut SelfTest, app: &mut BrowserApp) {
+    let tabs =
+        |app: &BrowserApp| -> Vec<String> { app.model.all_tabs().map(|x| x.url.clone()).collect() };
+    let alone = |app: &BrowserApp| tabs(app).iter().filter(|u| u.contains("page1")).count();
+    let id = app.model.active;
+    match t.step {
+        0 => {
+            nav(app, &t.fixtures.url("/finestre.html"));
+            t.next();
+        }
+        1 => {
+            let done = app
+                .model
+                .tab(id)
+                .is_some_and(|x| x.title.ends_with("provate"))
+                || alone(app) > 0;
+            if done && !t.settled(20) {
+                return;
+            }
+            if until(t, done, "pagina_che_apre_finestre", String::new()) {
+                let told = app.shell.has_info_bar(&format!("popup{id}"));
+                t.check(
+                    "finestre_non_richieste_bloccate",
+                    alone(app) == 0 && told,
+                    format!("avviso={told} {:?}", tabs(app)),
+                );
+                // uno script di Chrust nella pagina non deve valere come un clic della persona
+                let js = "setTimeout(()=>window.open('/page1.html?dopo-uno-script'),100)";
+                let _ = app.engine.eval(id, js);
+            }
+        }
+        2 => {
+            if t.settled(40) {
+                t.check(
+                    "gli_script_di_chrust_non_sono_un_clic",
+                    alone(app) == 0,
+                    format!("{:?}", tabs(app)),
+                );
+                super::eval_gesture(app, id, "window.open('/page2.html','_blank')");
+                t.next();
+            }
+        }
+        _ => {
+            let ok = tabs(app).iter().any(|u| u.ends_with("/page2.html"));
+            if until(
+                t,
+                ok,
+                "finestra_chiesta_con_un_clic",
+                format!("{:?}", tabs(app)),
+            ) {
                 t.finish();
             }
         }

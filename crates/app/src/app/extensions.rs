@@ -182,6 +182,28 @@ impl BrowserApp {
         }
     }
 
+    /// L'estensione gia' installata che `m` sostituirebbe. Per il motore conta la chiave, per la
+    /// persona il nome: se non indicano la stessa, l'installazione si rifiuta.
+    fn extension_replaced(&self, m: &extensions::Manifest) -> Result<Option<Installed>, String> {
+        let same_key = |e: &&Installed| {
+            m.key_id.as_ref().is_some_and(|k| {
+                *k == e.id
+                    || extensions::read(&self.ext_dir(&e.uid))
+                        .is_ok_and(|x| x.key_id.as_ref() == Some(k))
+            })
+        };
+        let by_key = self.exts.list.iter().find(same_key);
+        let by_name = self.exts.list.iter().find(|e| e.name == m.name);
+        match (by_key, by_name) {
+            (Some(k), Some(n)) if k.uid == n.uid => Ok(Some(k.clone())),
+            (Some(k), _) => Err(format!(
+                "usa la stessa chiave di «{}», gia' installata: ne prenderebbe il posto e i dati. Se e' voluto, rimuovi prima quella",
+                k.name
+            )),
+            (None, n) => Ok(n.cloned()),
+        }
+    }
+
     pub(super) fn extension_added(
         &mut self,
         profile: &str,
@@ -192,6 +214,29 @@ impl BrowserApp {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
+        // due voci non possono avere lo stesso identificativo: la seconda ha preso il posto
+        // della prima. Si toglie, e quella vera torna al suo posto
+        if let Ok(info) = &result
+            && let Some(first) = self
+                .exts
+                .list
+                .iter()
+                .find(|e| e.id == info.id && e.uid != uid)
+                .cloned()
+        {
+            tracing::warn!("estensione in conflitto con «{}»: tolta", first.name);
+            self.exts.error = format!(
+                "L'estensione voleva prendere il posto di «{}»: e' stata tolta.",
+                first.name
+            );
+            self.exts.list.retain(|e| e.uid != uid);
+            let _ = std::fs::remove_dir_all(self.ext_dir(&uid));
+            let _ = self
+                .engine
+                .add_extension(profile, &self.ext_dir(&first.uid));
+            self.save_extensions();
+            return;
+        }
         let Some(e) = self.exts.list.iter_mut().find(|e| e.uid == uid) else {
             return;
         };
@@ -221,6 +266,7 @@ impl BrowserApp {
         match extensions::locate(chosen)
             .ok_or_else(|| "qui non c'e' un file manifest.json".to_string())
             .and_then(|d| extensions::read(&d).map(|m| (d, m)))
+            .and_then(|r| self.extension_replaced(&r.1).map(|_| r))
         {
             Ok(r) => self.exts.review = Some(r),
             Err(e) => self.exts.error = format!("Non si puo' aggiungere: {e}."),
@@ -237,7 +283,13 @@ impl BrowserApp {
             return;
         };
         // stessa estensione gia' presente: si aggiorna nella stessa cartella, cosi' tiene i dati
-        let old = self.exts.list.iter().find(|e| e.name == m.name).cloned();
+        let old = match self.extension_replaced(&m) {
+            Ok(old) => old,
+            Err(e) => {
+                self.exts.error = format!("Non si puo' aggiungere: {e}.");
+                return;
+            }
+        };
         // valgono le caselle di adesso: dove non e' spuntata si spegne, anche se prima era attiva
         let had = |id: &str| old.as_ref().is_some_and(|o| o.profiles.contains_key(id));
         let profiles: BTreeMap<String, bool> = self

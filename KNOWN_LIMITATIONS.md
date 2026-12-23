@@ -19,12 +19,12 @@
 - Userscript `@run-at document-start`: `document.documentElement` può non esistere ancora (come negli altri gestori di userscript).
 
 ## Fase 4
-- L'archivio password si blocca per inattivita (15 min) ma non alla chiusura/blocco della sessione Windows.
+- L'archivio password si blocca per inattivita (15 min), quando si blocca la sessione di Windows e anche a finestra nascosta.
 - I parametri Argon2 usano sempre il profilo Eco (64 MiB, t=3) indipendentemente dall'hardware.
-- Le credenziali in attesa di salvataggio restano in memoria fino a conferma o rifiuto (nessuno zeroize lato app).
+- Le credenziali in attesa di salvataggio restano in memoria al massimo 3 minuti. L'azzeramento della memoria e' al meglio: i campi di testo e i passaggi intermedi possono conservarne copie.
 - Lo zoom per sito si applica alla creazione della WebView; navigando verso un altro host nella stessa scheda resta lo zoom della scheda.
 - L'import da Chrome/Edge legge solo preferiti e cronologia dei profili locali; le password richiedono l'export CSV.
-- Gli appunti: la password copiata puo restare nella cronologia appunti di Windows (Win+V); la pulizia dopo 30 s svuota gli appunti anche se nel frattempo e stato copiato altro, e non avviene se l'app si chiude prima.
+- Gli appunti: una password copiata chiede a Windows di restare fuori dalla cronologia (Win+V) e dagli appunti cloud, e sparisce dopo 30 s; un programma che ignora la richiesta puo' comunque leggerla, e la pulizia non avviene se l'app si chiude prima.
 - `vault.key` e protetta con DPAPI senza entropia aggiuntiva: un processo dello stesso utente puo ottenere la chiave. Windows Hello e un controllo applicativo, non una barriera contro codice dello stesso utente.
 - Sovrascrittura del CSV importato non efficace su SSD o file system con journaling.
 - Google: l'accesso normale (accounts.google.com) non richiede configurazione. Solo il Sync cifrato su Drive e le API avanzate richiedono un Client ID OAuth proprio (procedura nella pagina "Account Google"); con app in "Test" i token scadono dopo 7 giorni.
@@ -92,7 +92,7 @@
 ## Aggiornamenti firmati
 - **Gli aggiornamenti dipendono dalla chiave privata dell'autore**: la pubblica e' in `crates/app/assets/update_key.pub` dalla 1.6.0. Se la privata o la sua password si perdono, le copie installate non accettano piu' aggiornamenti e vanno reinstallate a mano.
 - Le copie fino alla 1.5.0 non conoscono la firma: il primo passaggio a una versione nuova usa ancora solo HTTPS e SHA-256.
-- La firma garantisce che il file l'hai approvato tu, non che il sorgente sia sano: se firmi l'exe compilato da GitHub ti fidi della Action. La procedura consigliata compila e firma in locale.
+- La firma garantisce che il file l'hai approvato tu, non che il sorgente sia sano. La bozza su GitHub nasce senza eseguibili: si compila e si firma in locale. Le note di versione mostrate nel popup non sono firmate.
 - Se il PC si spegne nell'istante tra le due rinomine dell'eseguibile, `Chrust.exe` puo' mancare: basta rinominare `Chrust.exe.old`.
 - La copia dei dati comprende database, impostazioni, tema, sessione, archivio password e filtri personali, non i profili WebView2 (cookie e cache), che nessuna versione di Chrust modifica.
 - Una versione che si avvia bene e si guasta dopo i primi 8 secondi non viene annullata.
@@ -211,9 +211,22 @@
 
 ## Claude
 - Serve Claude Code installato, con un account Claude: Chrust lo avvia e non vede le credenziali. L'uso conta nei limiti del piano.
-- Il testo delle pagine che Claude legge viene inviato ad Anthropic. Per questo ogni sito va consentito, anche quelli interni di lavoro: verifica che le regole della tua azienda lo permettano.
+- Il testo delle pagine che Claude legge viene inviato ad Anthropic. Per questo ogni sito va consentito, anche quelli interni di lavoro: verifica che le regole della tua azienda lo permettano. Dei siti non consentiti Claude non riceve nemmeno il nome; vede i nomi di workspace e gruppi.
 - Claude legge il testo, non le immagini: grafici, mappe, video, documenti PDF e riquadri di altri siti (iframe) non li vede. Niente caricamento di file, trascinamento o menu al passaggio del mouse.
-- I pulsanti che inviano o cancellano si riconoscono dal tipo e dalla scritta (italiano e inglese). Un pulsante con sola icona e senza nome, o con una scritta insolita, chiede comunque conferma se il nome non dice che cosa fa.
+- I pulsanti che inviano o cancellano si riconoscono dal tipo e dalla scritta (italiano e inglese). Un pulsante con sola icona e senza nome chiede comunque conferma. I gestori aggiunti dal sito via script non si vedono: un pulsante con una scritta innocua puo' fare altro.
 - Le istruzioni nascoste in una pagina possono confondere il modello: per questo permessi e conferme li chiede Chrust, non Claude. Leggi sempre che cosa stai confermando.
+- Portare su un sito cio' che Claude ha letto in un altro si chiede ogni volta, o una volta per conversazione. Dal telefono serve un consenso per ogni sito di destinazione. Resta possibile che un sito con piu' utenti (posta, documenti) porti dati da un account all'altro dello stesso sito.
+- Durante un'azione di Claude la scheda non puo' passare a siti non consentiti: un accesso che rimanda a un altro sito si ferma finche' non lo consenti.
+- Tra il controllo di un pulsante e il clic passano pochi millisecondi in cui la pagina puo' spostare un riquadro di un altro sito sotto il puntatore.
 - Dal telefono: il PC deve restare acceso e sbloccato, con Chrust e il terminale di Claude Code aperti. Le conferme si danno nell'app Claude.
 - Le regole della documentazione di Anthropic permettono di usare il proprio Claude Code con il proprio abbonamento; un prodotto offerto ad altri deve usare una chiave API. Prima di pubblicizzare la funzione ad altri utenti conviene chiederlo ad Anthropic.
+
+## Revisione di sicurezza del 23 dicembre 2026
+- Le protezioni (Solo HTTPS, scudo, blocco pubblicita', aggiornamenti, blocco dell'archivio) valgono PC per PC: non si sincronizzano piu'.
+- Script e stili personali arrivati da un altro PC restano spenti finche' non li accendi qui. Una regola che sposta i download in una cartella mai usata su questo PC va aperta e salvata da qui.
+- Dalla sincronizzazione entrano solo indirizzi http e https: i segnalibri a file locali non viaggiano.
+- Le finestre che una pagina apre senza un tuo clic sono bloccate; un avviso permette di aprirle o di consentirle a quel sito.
+- Un sito con il certificato non valido resta senza lucchetto e senza password fino al riavvio di Chrust, anche se nel frattempo lo sistema.
+- "Trova nella pagina": quando c'e' una corrispondenza la pagina puo' leggere il testo selezionato.
+- `backup\riparazioni` si ripulisce delle voci eliminate solo se il file rovinato si riesce ad aprire.
+- `CHRUST_DATA_DIR` e `CHRUST_ENGINE_ARGS` restano letti dall'ambiente: chi puo' impostarli esegue gia' programmi come te.

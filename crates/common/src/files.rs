@@ -96,6 +96,42 @@ const RISKY_EXTENSIONS: &[&str] = &[
     "shs",
     "xnk",
     "website",
+    // collegamenti a un PC remoto, con dischi e appunti condivisi
+    "rdp",
+    // contenitori con allegati eseguibili o macro
+    "one",
+    "onepkg",
+    "xltm",
+    "potm",
+    "ppsm",
+    "sldm",
+    "xlsb",
+    "vsdm",
+    "vssm",
+    "vstm",
+    "accdb",
+    // installano o eseguono
+    "jnlp",
+    "msu",
+    "vsix",
+    "vsto",
+    "ppkg",
+    "diagpkg",
+    "wsb",
+    "hlp",
+    "pyz",
+    "pyzw",
+    "ps1xml",
+    "ps2",
+    "ps2xml",
+    "psc2",
+    "cdxml",
+    // temi e connettori di ricerca: caricano file da un server scelto da chi li ha fatti
+    "theme",
+    "themepack",
+    "deskthemepack",
+    "msstyles",
+    "searchconnector-ms",
 ];
 
 /// True se il nome file ha un'estensione eseguibile (Windows ignora punti e spazi finali).
@@ -127,6 +163,15 @@ mod tests {
             "app.appref-ms",
             "tool.py",
             "web.iqy",
+            "server.rdp",
+            "REMOTO.RDP.",
+            "note.one",
+            "app.jnlp",
+            "x.searchconnector-ms",
+            "t.theme",
+            "box.wsb",
+            "m.xlsb",
+            "u.msu",
         ] {
             assert!(is_risky_file(n), "{n}");
         }

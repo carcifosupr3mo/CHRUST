@@ -10,6 +10,7 @@ use engine::{Engine, EngineEvent, PxRect, TabId, TabOptions};
 use resource_mgr::Clock;
 use resource_mgr::policy::{self, TabRun, TabSnapshot, Transition};
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 use ui::actions::{Action, ZoomOp};
 use ui::model::{Model, NEWTAB_URL, TabState};
 use ui::monitor::{ResRow, ResourceInfo};
@@ -49,25 +50,30 @@ pub(crate) use tools::when;
 pub(crate) use webapps::LINKS_JS;
 
 struct PendingLogin {
+    /// Scheda che ha mostrato la richiesta: se si chiude, la richiesta decade.
+    tab: TabId,
+    asked: Instant,
     url: String,
     user: String,
-    pass: String,
+    pass: zeroize::Zeroizing<String>,
 }
 
+/// Quanto resta in attesa una richiesta "Salvare la password?".
+const LOGIN_PROMPT_LIFE: Duration = Duration::from_secs(180);
+
 fn is_secure_context(url: &str) -> bool {
-    url.starts_with("https://")
-        || ["http://localhost", "http://127.0.0.1", "http://[::1]"]
-            .iter()
-            .any(|p| {
-                let Some(rest) = url.strip_prefix(p) else {
-                    return false;
-                };
-                let rest = match rest.strip_prefix(':') {
-                    Some(port) => port.trim_start_matches(|c: char| c.is_ascii_digit()),
-                    None => rest,
-                };
-                rest.is_empty() || rest.starts_with(['/', '?', '#'])
-            })
+    ui::safe_text::is_secure_url(url)
+}
+
+/// Un indirizzo come lo ricorda una scheda: senza credenziali (finirebbero in cronologia,
+/// sessione e barra) e senza un frammento smisurato, che una pagina puo' allungare a piacere.
+fn tidy_url(url: &str) -> String {
+    const LONG: usize = 32 * 1024;
+    let url = strip_userinfo(url);
+    match url.split_once('#') {
+        Some((page, _)) if url.len() > LONG => page.to_string(),
+        _ => url,
+    }
 }
 
 /// Rettangoli (punti egui) di popup, menu, finestre e avvisi visibili sopra le pagine.
@@ -158,6 +164,8 @@ pub struct BrowserApp {
     pub lib: crate::library::Library,
     password_tabs: std::collections::HashSet<TabId>,
     pending_login: Option<PendingLogin>,
+    /// Schede aperte di recente da una pagina: (scheda di partenza, quando).
+    opened_by_pages: Vec<(TabId, Instant)>,
     fill_key: Option<(TabId, String, bool, bool, usize)>,
     pub(crate) ctx: egui::Context,
     last_title: String,
@@ -342,6 +350,7 @@ impl BrowserApp {
         // il selftest scarica senza finestre modali
         engine.set_ask_download_path(feat.settings.ask_download_path && test.is_none());
         engine.set_https_only(feat.settings.https_only);
+        engine.set_popup_sites(&feat.settings.popup_sites);
         // prova manuale dell'avviso "Connessione non sicura": una porta chiusa di 127.0.0.1
         // si comporta come un sito senza HTTPS (rende solo piu' severo "Solo HTTPS")
         if let Some(port) = std::env::var("CHRUST_HTTPS_TEST_PORT")
@@ -357,6 +366,8 @@ impl BrowserApp {
             gpu: feat.settings.hw_accel,
             // il selftest riproduce un audio fixture senza clic
             autoplay: feat.settings.autoplay_media || test.is_some(),
+            // nelle prove valgono sempre gli stessi processi, qualunque sia il PC
+            ram_gb: if test.is_some() { 0 } else { res.ram_gb },
         });
         ctx.set_zoom_factor(f32::from(feat.settings.ui_scale.clamp(85, 125)) / 100.0);
         let wake_ctx = ctx.clone();
@@ -411,6 +422,7 @@ impl BrowserApp {
             lib,
             password_tabs: std::collections::HashSet::new(),
             pending_login: None,
+            opened_by_pages: Vec::new(),
             fill_key: None,
             ctx: ctx.clone(),
             last_title: String::new(),
@@ -483,6 +495,10 @@ impl BrowserApp {
         }
         app.apply_shortcuts();
         app.load_rules();
+        // regole nate prima che esistesse la conferma delle cartelle: erano gia' in uso qui
+        if !secondary && !common::settings::file_has_key(&app.paths.settings(), "rule_folders") {
+            app.confirm_rule_folders();
+        }
         app.load_extensions();
         app.load_habits();
         app.load_webapps();
@@ -555,7 +571,8 @@ impl BrowserApp {
         if self.fill_key.as_ref() == Some(&key) {
             return;
         }
-        self.shell.fill_options = if key.2 && key.3 && is_secure_context(&key.1) {
+        let safe = is_secure_context(&key.1) && !self.cert_trouble(&key.1);
+        self.shell.fill_options = if key.2 && key.3 && safe {
             self.lib.vault_matches(&key.1)
         } else {
             Vec::new()
@@ -958,13 +975,14 @@ impl BrowserApp {
         for ev in self.engine.drain_events() {
             match ev {
                 EngineEvent::Navigated { tab, url } => {
+                    let url = tidy_url(&url);
                     if let Some(t) = self.model.tab_mut(tab)
                         && !url.is_empty()
                         && !url.starts_with("about:blank")
                         // l'indirizzo di una copia e' quello di Chrust, non il file
                         && !t.url.starts_with(ui::model::COPY_URL)
                     {
-                        if !t.is_temporary() {
+                        if !t.is_temporary() && url.len() <= 8192 {
                             self.lib.record_visit(&url, &t.title);
                         }
                         t.push_nav(&url);
@@ -1026,7 +1044,25 @@ impl BrowserApp {
                     if self.model.tab(from).is_some()
                         && (url.starts_with("http://") || url.starts_with("https://"))
                     {
-                        self.open_from(from, &url, false);
+                        if self.agent_refuses(from, &url) {
+                            // aperta da un'azione di Claude verso un sito non consentito
+                        } else if self.too_many_windows(from) {
+                            self.shell.notice =
+                                Some("Questa pagina apre troppe schede: richiesta ignorata".into());
+                        } else {
+                            self.open_from(from, &url, false);
+                        }
+                    }
+                }
+                EngineEvent::PopupBlocked { tab, url } => self.popup_blocked(tab, &url),
+                EngineEvent::AgentBlocked { tab, host } => self.agent_blocked(tab, &host),
+                EngineEvent::CertError { tab, url } => {
+                    tracing::info!("scheda {tab}: certificato non valido");
+                    let host = ui::safe_text::url_host(&url).to_ascii_lowercase();
+                    if !host.is_empty() && self.shell.insecure_hosts.len() < 1000 {
+                        self.shell.insecure_hosts.insert(host);
+                        // niente password gia' pronte da compilare su quella pagina
+                        self.fill_key = None;
                     }
                 }
                 EngineEvent::Ipc { tab, msg, source } => self.apply_ipc(tab, &msg, &source),
@@ -1112,7 +1148,13 @@ impl BrowserApp {
                     ));
                 }
                 EngineEvent::Unresponsive { tab } => self.page_not_responding(tab),
-                EngineEvent::FullScreen { on, .. } => self.shell.fullscreen = on,
+                EngineEvent::FullScreen { tab, on } => {
+                    // solo la pagina che si sta guardando prende (o lascia) lo schermo
+                    if self.visible_ids().contains(&tab) || !on {
+                        let host = host_of(&self.engine.url(tab).unwrap_or_default());
+                        self.shell.page_fullscreen(on, &host);
+                    }
+                }
                 EngineEvent::GoogleSession { profile, signed_in } => {
                     self.on_google_session(&profile, signed_in);
                 }
@@ -1153,7 +1195,7 @@ impl BrowserApp {
                     result,
                 } => self.extension_added(&profile, &dir, result),
                 EngineEvent::HttpsUpgrade { tab, url } => {
-                    tracing::info!("solo HTTPS: scheda {tab} portata su {url}");
+                    tracing::info!("solo HTTPS: scheda {tab} portata su https");
                     let _ = self.engine.load_url(tab, &url);
                 }
                 EngineEvent::HttpsUnavailable { tab, url, host } => {
@@ -1417,6 +1459,11 @@ impl BrowserApp {
             v["t"].as_str(),
             Some("dirty" | "media" | "scroll" | "restored" | "edit")
         ) && self.trusted_top_url(tab, source).is_some();
+        // titolo e script delle procedure: solo dal documento principale. Un riquadro di un
+        // altro sito non riscrive il titolo della scheda che lo ospita
+        let from_top =
+            v["top"].as_bool() == Some(true) && self.trusted_top_url(tab, source).is_some();
+        let on_screen = self.visible_ids().contains(&tab);
         let Some(t) = self.model.tab_mut(tab) else {
             return;
         };
@@ -1435,7 +1482,7 @@ impl BrowserApp {
                     if kind == "dom" {
                         self.wake.dom_ready.push(tab);
                     }
-                    t.url = h;
+                    t.url = tidy_url(&h);
                     let url = t.url.clone();
                     if self.cosmetic_done.get(&tab) != Some(&url) {
                         self.cosmetic_done.insert(tab, url.clone());
@@ -1446,10 +1493,11 @@ impl BrowserApp {
                 }
                 if let Some(title) = v["title"].as_str()
                     && !title.is_empty()
+                    && from_top
                 {
                     t.title = title.chars().take(256).collect();
                 }
-                if v["k"] == "dom" {
+                if v["k"] == "dom" && from_top {
                     self.macro_page(tab);
                 }
             }
@@ -1545,21 +1593,31 @@ impl BrowserApp {
                 if temporary && v["pass"].as_str().is_some_and(|p| !p.is_empty()) {
                     self.site_login(tab);
                 }
-                if !is_secure_context(&url) || temporary {
+                // la richiesta nasce da un modulo inviato nella scheda che si sta usando: una
+                // scheda di sfondo non la fa comparire ne' scalza quella di un altro sito
+                if !is_secure_context(&url)
+                    || temporary
+                    || !on_screen
+                    || !self.feat.settings.vault_save_prompt
+                    || self.cert_trouble(&url)
+                {
                     return;
                 }
                 let user: String = v["user"]
                     .as_str()
                     .unwrap_or_default()
                     .chars()
+                    .filter(|c| !ui::safe_text::is_deceptive(*c))
                     .take(256)
                     .collect();
-                let pass: String = v["pass"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .chars()
-                    .take(512)
-                    .collect();
+                let pass: zeroize::Zeroizing<String> = zeroize::Zeroizing::new(
+                    v["pass"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .chars()
+                        .take(512)
+                        .collect(),
+                );
                 if pass.is_empty()
                     || !self.lib.vault_unlocked()
                     || self.lib.vault_has_login(&url, &user, &pass)
@@ -1570,21 +1628,68 @@ impl BrowserApp {
                     }
                     return;
                 }
-                self.shell.login_prompt = Some(format!(
-                    "Salvare la password{} per {}?",
-                    if user.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" di {user}")
-                    },
-                    host_of(&url)
-                ));
-                if !self.feat.settings.vault_save_prompt {
-                    return;
-                }
-                self.pending_login = Some(PendingLogin { url, user, pass });
+                // il sito vero per primo; il nome utente, scelto dalla pagina, corto e ripulito
+                let host = ui::safe_text::elide_start(&host_of(&url), 60);
+                let shown = ui::safe_text::elide_end(&ui::safe_text::clean(&user), 32);
+                let verb = if self.lib.vault_has_user(&url, &user) {
+                    "aggiornare la password"
+                } else {
+                    "salvare la password"
+                };
+                self.shell.login_prompt = Some(if shown.is_empty() {
+                    format!("{host}: {verb}?")
+                } else {
+                    format!("{host}: {verb} di {shown}?")
+                });
+                self.pending_login = Some(PendingLogin {
+                    tab,
+                    asked: Instant::now(),
+                    url,
+                    user,
+                    pass,
+                });
             }
             _ => {}
+        }
+    }
+
+    /// Il certificato di questo sito non era valido: li' Chrust non compila ne' salva password,
+    /// anche se la persona ha scelto di proseguire.
+    fn cert_trouble(&self, url: &str) -> bool {
+        let host = ui::safe_text::url_host(url).to_ascii_lowercase();
+        self.shell.insecure_hosts.contains(&host)
+    }
+
+    /// Un gesto apre una finestra, non decine: oltre dieci in cinque secondi dalla stessa
+    /// scheda si ignorano.
+    fn too_many_windows(&mut self, from: TabId) -> bool {
+        self.opened_by_pages
+            .retain(|(_, at)| at.elapsed() < Duration::from_secs(5));
+        let n = self.opened_by_pages.iter().filter(|x| x.0 == from).count();
+        if n < 10 {
+            self.opened_by_pages.push((from, Instant::now()));
+        }
+        n >= 10
+    }
+
+    /// La richiesta di salvare una password vale finche' la sua scheda e' aperta. Non conta dove
+    /// e' andata: dopo l'invio di un modulo la pagina passa spesso a un altro indirizzo.
+    fn login_still_valid(&self, p: &PendingLogin) -> bool {
+        p.asked.elapsed() < LOGIN_PROMPT_LIFE
+            && self.lib.vault_unlocked()
+            && self.model.all_tabs().any(|t| t.id == p.tab)
+    }
+
+    /// Toglie la richiesta "Salvare la password?" rimasta appesa (scheda chiusa,
+    /// archivio bloccato, tempo scaduto).
+    pub(crate) fn drop_stale_login(&mut self) {
+        if self
+            .pending_login
+            .as_ref()
+            .is_some_and(|p| !self.login_still_valid(p))
+        {
+            self.pending_login = None;
+            self.shell.login_prompt = None;
         }
     }
 
@@ -1687,6 +1792,8 @@ impl BrowserApp {
         match self.engine.request_state(id) {
             Ok(()) => {
                 self.res.pending_hibernate.insert(id);
+                let url = self.model.tab(id).map(|t| t.url.clone());
+                self.wake.asked_url.insert(id, url.unwrap_or_default());
                 let est = self.est_tab_mb();
                 self.res.pending_est.insert(id, est);
             }
@@ -1697,6 +1804,16 @@ impl BrowserApp {
     fn finalize_hibernate(&mut self, id: TabId, json: &str) {
         let state: serde_json::Value =
             serde_json::from_str(json).unwrap_or(serde_json::Value::Null);
+        // la scheda e' passata a un'altra pagina mentre rispondeva: quei campi non sono suoi, e
+        // al risveglio finirebbero al sito nuovo. Resta aperta, ci si riprova piu' tardi
+        if let Some(from) = self.wake.asked_url.remove(&id)
+            && let Some(t) = self.model.tab(id)
+            && !crate::snapshot::same_page(&from, &t.url)
+        {
+            self.wake.asked.remove(&id);
+            self.res.pending_est.remove(&id);
+            return;
+        }
         // A form edited since the last check protects the tab (§5.5.2). Se e' l'utente a
         // ibernarla, basta che ogni campo compilato si possa rimettere com'era.
         let asked = self.wake.asked.remove(&id);
@@ -2012,11 +2129,11 @@ impl BrowserApp {
             Action::Zoom(op) => self.zoom(focused, op),
             Action::FindNext { text, forward } => {
                 if !text.is_empty() {
-                    let esc = text.replace('\\', "\\\\").replace('\'', "\\'");
-                    let _ = self.engine.eval(
-                        focused,
-                        &format!("window.find('{esc}', false, {}, true)", !forward),
-                    );
+                    // nel mondo isolato: la pagina non puo' sostituire `find` e leggere cio' che
+                    // si cerca
+                    let what = serde_json::Value::from(text).to_string();
+                    let js = format!("window.find({what}, false, {}, true)", !forward);
+                    let _ = self.engine.eval_isolated(focused, &js, 0);
                 }
             }
             Action::FindClose => {
@@ -2083,7 +2200,7 @@ impl BrowserApp {
             Action::OpenUserScriptsFolder => {
                 let dir = self.paths.userscripts();
                 let _ = std::fs::create_dir_all(&dir);
-                let _ = std::process::Command::new("explorer").arg(&dir).spawn();
+                let _ = common::sys::open_with_explorer(&dir);
             }
             Action::ReloadUserScripts => {
                 let scripts = self.feat.extra_scripts(&self.paths);
@@ -2159,12 +2276,20 @@ impl BrowserApp {
                 .cloud
                 .send(crate::cloud::Cmd::TaskDelete { list, task }),
             Action::NoteSave(text) => self.cloud.send(crate::cloud::Cmd::NoteSave(text)),
-            Action::SyncEnable(master) => self.cloud.send(crate::cloud::Cmd::SyncEnable { master }),
+            // stessi controlli da ogni pagina: lunghezza della password, finestra principale
+            Action::SyncEnable(master) => {
+                let arg = serde_json::json!({ "master": master }).to_string();
+                self.sync_command("sync_enable", &arg);
+            }
             Action::SyncNow => self.sync_now(),
-            Action::SyncDisable => self.cloud.send(crate::cloud::Cmd::SyncDisable),
+            Action::SyncDisable => self.sync_command("sync_off", ""),
             Action::VaultSavePending => {
                 self.shell.login_prompt = None;
-                if let Some(p) = self.pending_login.take() {
+                if let Some(p) = self
+                    .pending_login
+                    .take()
+                    .filter(|p| self.login_still_valid(p))
+                {
                     self.shell.notice =
                         Some(match self.lib.vault_save_login(&p.url, &p.user, &p.pass) {
                             Ok(()) => "Credenziali salvate".into(),
@@ -2179,6 +2304,7 @@ impl BrowserApp {
             Action::VaultFillWith(id) => {
                 let url = self.engine.url(focused).unwrap_or_default();
                 let allowed = is_secure_context(&url)
+                    && !self.cert_trouble(&url)
                     && self.lib.vault_matches(&url).iter().any(|(i, _)| *i == id);
                 if allowed
                     && let Some(origin) = vault::normalize_origin(&url)
@@ -2219,6 +2345,9 @@ impl BrowserApp {
                     Action::HistoryClear => {
                         self.memory_clear();
                         self.forget_habits();
+                        // le istantanee contengono gli stessi indirizzi della cronologia: da
+                        // qui passano la pagina Cronologia, "Cancella dati" e la sincronizzazione
+                        self.timeline_command("time_clear", "");
                     }
                     Action::HistoryDelete(id) => {
                         let url = self.lib.data.history.iter().find(|h| h.id == *id);
@@ -2242,23 +2371,27 @@ impl BrowserApp {
                 if let Some(n) = self.lib.handle(&other, &env) {
                     self.shell.notice = Some(n);
                 }
-                if matches!(other, Action::HistoryClear | Action::HistoryDelete(_)) {
-                    self.history_erased();
+                match other {
+                    Action::HistoryClear | Action::HistoryDelete(_) => {
+                        self.erased(crate::health::HISTORY);
+                    }
+                    Action::DownloadsClear => self.erased(&["downloads"]),
+                    _ => {}
                 }
             }
         }
     }
 
-    /// Dopo una cancellazione dalla cronologia: anche le copie di sicurezza la dimenticano.
-    fn history_erased(&self) {
+    /// Dopo una cancellazione dell'utente in `tables`: anche le copie di sicurezza la dimenticano.
+    pub(crate) fn erased(&self, tables: &'static [&'static str]) {
         // in coda al database, quindi a cancellazione avvenuta
         self.query(
             |_| Ok(()),
-            |app, ()| {
+            move |app, ()| {
                 let paths = app.paths.clone();
                 app.later(
-                    "copie-cronologia",
-                    move || crate::health::forget_history(&paths),
+                    "copie-ripulite",
+                    move || crate::health::forget(&paths, tables),
                     |_, ()| {},
                 );
             },
@@ -2285,8 +2418,15 @@ impl BrowserApp {
         } else if !target.exists() {
             let _ = std::fs::write(&target, "");
         }
-        let program = if is_file { "notepad" } else { "explorer" };
-        if let Err(e) = std::process::Command::new(program).arg(&target).spawn() {
+        let program = if is_file {
+            "notepad.exe"
+        } else {
+            "explorer.exe"
+        };
+        if let Err(e) = std::process::Command::new(common::sys::system_tool(program))
+            .arg(&target)
+            .spawn()
+        {
             tracing::warn!("apertura di {} non riuscita: {e}", target.display());
         }
     }
@@ -2464,6 +2604,7 @@ impl BrowserApp {
         let st = self.feat.settings.clone();
         load_ui_prefs(&mut self.model, &st);
         self.engine.set_https_only(st.https_only);
+        self.engine.set_popup_sites(&st.popup_sites);
         self.engine
             .set_tracking_level(tracking_level(&st.tracking_prevention));
         ui::omnibox::set_user_shortcuts(&st.omnibox_shortcuts);
@@ -2716,7 +2857,7 @@ impl BrowserApp {
         }
         self.engine.dismiss_context_menu();
         match cmd {
-            ImageCmd::Open => {
+            ImageCmd::Open if ui::safe_text::is_openable_image(&src) => {
                 self.open_from(tab, &src, true);
             }
             ImageCmd::CopyAddress => self.apply(Action::CopyText(src)),
@@ -3063,7 +3204,7 @@ impl eframe::App for BrowserApp {
             self.hwnd = engine::capture::hwnd_of(frame).ok();
             if let Some(h) = self.hwnd {
                 crate::winstyle::set_rounded_corners(h);
-                crate::winstyle::install_native_caption(h);
+                crate::winstyle::install_native_caption(h, &ctx);
             }
         }
         self.shell.system_dark = ctx.system_theme() == Some(egui::Theme::Dark);

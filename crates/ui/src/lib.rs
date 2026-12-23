@@ -18,6 +18,7 @@ pub mod onboarding;
 pub mod pages;
 pub mod palette;
 pub mod reader;
+pub mod safe_text;
 pub mod settings_page;
 pub mod sheet;
 pub mod shell;

@@ -1,7 +1,10 @@
-# Prepara la BOZZA di una release quando cambia la versione in crates/app/Cargo.toml.
-# La bozza non arriva a nessuno finche' l'autore non aggiunge la firma e la pubblica a mano
-# (procedura in CHRUST_GUIDA_COMPLETA.md, "Pubblicare una versione"). La chiave privata non sta
-# qui e non sta nei segreti di GitHub.
+# Quando cambia la versione in crates/app/Cargo.toml: prova il sorgente e prepara la BOZZA di una
+# release, SENZA file. Gli eseguibili li compila, firma e carica l'autore dal suo PC (procedura in
+# CHRUST_GUIDA_COMPLETA.md, "Pubblicare una versione"): un binario fatto qui non arriva a nessuno.
+# La chiave privata non sta qui e non sta nei segreti di GitHub.
+#
+# Chi compila (e quindi esegue codice delle dipendenze) puo' solo leggere; chi puo' scrivere non
+# compila e non usa azioni di altri. Le azioni sono fissate al commit: un'etichetta puo' cambiare.
 name: Release
 
 on:
@@ -10,28 +13,38 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release
   cancel-in-progress: false
 
+env:
+  RUST_VERSION: 1.100.1
+
 jobs:
-  release:
+  prova:
     runs-on: windows-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      exists: ${{ steps.ver.outputs.exists }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
 
       - name: Versione e release esistente
         id: ver
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
         run: |
-          $m = Select-String -Path crates/app/Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+          $m = Select-String -Path crates/app/Cargo.toml -Pattern '^version\s*=\s*"([0-9]+(\.[0-9]+)+)"' | Select-Object -First 1
+          if (-not $m) { Write-Error "versione non valida in crates/app/Cargo.toml"; exit 1 }
           $v = $m.Matches[0].Groups[1].Value
           "version=$v" >> $env:GITHUB_OUTPUT
-          gh release view "v$v" --repo "${{ github.repository }}" *> $null
+          gh release view "v$v" --repo $env:REPO *> $null
           if ($LASTEXITCODE -eq 0) {
             "exists=true" >> $env:GITHUB_OUTPUT
             Write-Host "La release v$v esiste gia': niente da pubblicare (alza la versione per crearne una nuova)."
@@ -52,11 +65,10 @@ jobs:
 
       - name: Toolchain Rust
         if: steps.ver.outputs.exists == 'false'
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache
-        if: steps.ver.outputs.exists == 'false'
-        uses: Swatinem/rust-cache@v2
+        shell: pwsh
+        run: |
+          rustup toolchain install $env:RUST_VERSION --profile minimal
+          rustup default $env:RUST_VERSION
 
       - name: Test
         if: steps.ver.outputs.exists == 'false'
@@ -66,21 +78,38 @@ jobs:
         if: steps.ver.outputs.exists == 'false'
         run: cargo build --release --locked -p app
 
-      - name: Prepara la bozza da firmare
+      - name: Impronta della compilazione di controllo
         if: steps.ver.outputs.exists == 'false'
+        shell: pwsh
+        run: |
+          $h = (Get-FileHash target/release/Chrust.exe -Algorithm SHA256).Hash.ToLower()
+          "Compilazione di controllo riuscita. SHA-256 (solo informativo): ``$h``" >> $env:GITHUB_STEP_SUMMARY
+
+  bozza:
+    needs: prova
+    if: needs.prova.outputs.exists == 'false'
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Prepara la bozza senza file
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          COMMIT: ${{ github.sha }}
+          VERSIONE: ${{ needs.prova.outputs.version }}
         run: |
-          $v = "${{ steps.ver.outputs.version }}"
-          New-Item -ItemType Directory out | Out-Null
-          Copy-Item target/release/Chrust.exe out/Chrust.exe
-          Copy-Item target/release/Chrust.exe out/Chrust-Setup.exe
-          $h = (Get-FileHash out/Chrust.exe -Algorithm SHA256).Hash.ToLower()
-          [IO.File]::WriteAllText("$PWD/out/Chrust.exe.sha256", "$h  Chrust.exe`n")
-          $notes = git log -1 --pretty=%B | Where-Object { $_ -notmatch '^Co-Authored-By' }
-          [IO.File]::WriteAllText("$PWD/out/notes.md", ($notes -join "`n"))
-          gh release create "v$v" out/Chrust-Setup.exe out/Chrust.exe out/Chrust.exe.sha256 `
-            --repo "${{ github.repository }}" --target "${{ github.sha }}" `
-            --title "Chrust $v" --notes-file out/notes.md --draft
-          "Bozza v$v pronta. SHA-256 di Chrust.exe: ``$h``. Manca Chrust.exe.sig: firma in locale, carica e pubblica." >> $env:GITHUB_STEP_SUMMARY
+          # le bozze le vede solo chi puo' scrivere: si ricontrolla qui
+          gh release view "v$env:VERSIONE" --repo $env:REPO *> $null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "La bozza v$env:VERSIONE c'e' gia'."
+            exit 0
+          }
+          $message = gh api "repos/$env:REPO/commits/$env:COMMIT" --jq .commit.message
+          $notes = $message | Where-Object { $_ -notmatch '^Co-Authored-By' }
+          [IO.File]::WriteAllText("$PWD/notes.md", ($notes -join "`n"))
+          gh release create "v$env:VERSIONE" --repo $env:REPO --target $env:COMMIT `
+            --title "Chrust $env:VERSIONE" --notes-file notes.md --draft
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          "Bozza v$env:VERSIONE pronta, senza file: compila e firma sul tuo PC, carica i quattro file e pubblica." >> $env:GITHUB_STEP_SUMMARY

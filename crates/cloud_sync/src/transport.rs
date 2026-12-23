@@ -11,6 +11,8 @@ use vault::container::{Header, KdfParams};
 pub const MAIN: &str = "chrust-sync.bin";
 const DAMAGED: &str = "chrust-sync-guasto.bin";
 const DAY: i64 = 86_400_000;
+/// Giorni di cronologia che viaggiano.
+pub const HISTORY_DAYS: i64 = 90;
 const ATTEMPTS: u32 = 5;
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -232,6 +234,7 @@ pub fn exchange(
 ) -> std::result::Result<Outcome, SyncError> {
     // cresce a ogni tentativo: cio' che si e' gia' letto non va perso se il file si rovina
     let mut local = local.clone();
+    local.sanitize(now);
     for attempt in 0..ATTEMPTS {
         if attempt > 0 {
             std::thread::sleep(std::time::Duration::from_millis(150 << attempt));
@@ -269,6 +272,8 @@ pub fn exchange(
                 base = merge(&base, &kept);
             }
         }
+        // nulla di cio' che arriva da fuori entra nell'unione senza controllo
+        base.sanitize(now);
         local = merge(&local, &base);
         let mut merged = local.clone();
         merged.settle(now);
@@ -335,18 +340,25 @@ impl Bundle {
             }
         }
         self.wipes.retain(|w| now - w.to < 120 * DAY);
+        // meno della vita di una cancellazione: un file vecchio rimesso al suo posto non
+        // riporta visite che una cancellazione ormai scaduta copriva
+        self.history
+            .retain(|v| now.saturating_sub(v.last_visit) < HISTORY_DAYS * DAY);
     }
 
     /// Riporta i contenuti di `old` in `self`: cio' che e' diverso o cancellato torna com'era,
     /// con la data di adesso perche' valga su tutti i PC. Le aggiunte successive restano.
     pub fn bring_back(&mut self, old: &Bundle, now: i64) {
+        let mut old = old.clone();
+        old.sanitize(now);
+        let old = &old;
         for b in &old.bookmarks {
             let mut b = b.clone();
             match self.bookmarks.iter_mut().find(|x| x.uuid == b.uuid) {
                 Some(c) => {
                     b.updated_at = c.updated_at;
                     if *c != b && !b.deleted {
-                        b.updated_at = now.max(c.updated_at + 1);
+                        b.updated_at = now.max(c.updated_at.saturating_add(1));
                         *c = b;
                     }
                 }
@@ -361,7 +373,7 @@ impl Bundle {
                     Some(c) => {
                         e.updated_at = c.updated_at;
                         if *c != e && !e.deleted {
-                            e.updated_at = now.max(c.updated_at + 1);
+                            e.updated_at = now.max(c.updated_at.saturating_add(1));
                             *c = e;
                         }
                     }
@@ -372,7 +384,7 @@ impl Bundle {
         for (k, r) in &old.records {
             let cur = self.records.get(k);
             if r.value.is_some() && cur.is_none_or(|c| c.value != r.value) {
-                let updated_at = now.max(cur.map_or(0, |c| c.updated_at + 1));
+                let updated_at = now.max(cur.map_or(0, |c| c.updated_at.saturating_add(1)));
                 self.records.insert(
                     k.clone(),
                     crate::Record {
@@ -598,6 +610,92 @@ pub(crate) mod tests {
         assert_eq!(k.header, KEY.header);
         t.files.retain(|n, _| n == MAIN);
         assert!(join(&mut t, "frase", eco).is_err());
+    }
+
+    /// Chi scrive nel pacchetto date nel futuro non blocca per sempre gli altri PC.
+    #[test]
+    fn dates_in_the_future_do_not_win_forever() {
+        let now = 400 * DAY;
+        let mut t = Memory::default();
+        let mut evil = setting("ostile", i64::MAX);
+        evil.bookmarks = with("b", i64::MAX).bookmarks;
+        evil.bookmarks.push(Bookmark {
+            uuid: "js".into(),
+            url: Some("javascript:alert(1)//https://".into()),
+            ..evil.bookmarks[0].clone()
+        });
+        evil.history = vec![
+            visit("https://futuro.test/", i64::MAX, 1),
+            visit("https://gonfiata.test/", now, i64::MAX),
+            visit("file://server/condivisa/x.html", now, 1),
+            visit("https://vecchia.test/", now - 200 * DAY, 1),
+        ];
+        t.files.insert(MAIN.into(), seal(&evil, &KEY).unwrap());
+
+        let mine = Bundle {
+            history: vec![visit("https://mia.test/", now, 3)],
+            ..Bundle::default()
+        };
+        let got = exchange(&mut t, &KEY, &mine, "a", now).unwrap().merged;
+        let cap = now + DAY;
+        assert_eq!(got.records["set:x"].updated_at, cap);
+        assert!(got.bookmarks.iter().all(|b| b.updated_at <= cap));
+        assert!(got.bookmarks.iter().all(|b| b.uuid != "js"));
+        let urls: Vec<&str> = got.history.iter().map(|v| v.url.as_str()).collect();
+        assert_eq!(urls, ["https://gonfiata.test/", "https://mia.test/"]);
+        assert!(got.history.iter().all(|v| v.visits <= 100_000));
+
+        // la modifica fatta qui dopo vince
+        let shadow = Shadow::aligned(
+            &got.records,
+            &BTreeMap::from([("set:x".into(), "ostile".into())]),
+        );
+        let later = now + 2 * DAY;
+        let edited = shadow.stamp(&BTreeMap::from([("set:x".into(), "mia".into())]), later);
+        assert_eq!(edited["set:x"].updated_at, later);
+        let mine = Bundle {
+            records: edited,
+            ..Bundle::default()
+        };
+        let got = exchange(&mut t, &KEY, &mine, "a", later).unwrap().merged;
+        assert_eq!(got.records["set:x"].value.as_deref(), Some("mia"));
+    }
+
+    /// Una cancellazione "fino alla fine dei tempi" vale fino a oggi e poi scade come le altre.
+    #[test]
+    fn a_wipe_without_end_expires() {
+        let now = 400 * DAY;
+        let mut t = Memory::default();
+        let evil = Bundle {
+            wipes: vec![crate::Wipe {
+                from: 0,
+                to: i64::MAX,
+                url: None,
+            }],
+            ..Bundle::default()
+        };
+        t.files.insert(MAIN.into(), seal(&evil, &KEY).unwrap());
+        let got = exchange(&mut t, &KEY, &Bundle::default(), "a", now).unwrap();
+        assert_eq!(got.merged.wipes[0].to, now + DAY);
+        // le visite dei giorni dopo non sono coperte
+        let next = now + 3 * DAY;
+        let mine = Bundle {
+            history: vec![visit("https://dopo.test/", next, 1)],
+            ..Bundle::default()
+        };
+        let got = exchange(&mut t, &KEY, &mine, "a", next).unwrap().merged;
+        assert_eq!(got.history.len(), 1);
+        let got = exchange(&mut t, &KEY, &mine, "a", now + 130 * DAY).unwrap();
+        assert!(got.merged.wipes.is_empty() && got.merged.history.is_empty());
+    }
+
+    fn visit(url: &str, last_visit: i64, visits: i64) -> crate::Visit {
+        crate::Visit {
+            url: url.into(),
+            title: String::new(),
+            visits,
+            last_visit,
+        }
     }
 
     fn setting(value: &str, at: i64) -> Bundle {

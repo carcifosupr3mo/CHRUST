@@ -1,6 +1,6 @@
 # Chrust — la guida completa
 
-Versione **1.7.0** · aggiornata al 22 dicembre 2026
+Versione **1.8.0** · aggiornata al 23 dicembre 2026
 
 ## Indice
 1. [Che cos'è](#1-che-cosè)
@@ -66,6 +66,7 @@ Da "App installate" di Windows, oppure con `Chrust.exe --uninstall`. Ti viene ch
 | `--install` | installa senza domande |
 | `--uninstall --silent` | rimuove senza domande, conservando i dati |
 | `--new-window --url <indirizzo>` | apre una finestra aggiuntiva |
+| `--open <indirizzo>` | usata da Windows per i collegamenti: ciò che segue è solo un indirizzo |
 | `--safe-mode` | parte senza script, stili personali, regole ed estensioni |
 
 ### Dove stanno i dati
@@ -490,19 +491,17 @@ cargo build --release -p app
 ### Pubblicare una versione
 1. Alza `version` in `crates/app/Cargo.toml`.
 2. Fai commit e push su `main`: il messaggio diventa la descrizione dell'aggiornamento.
-3. La Action `Release` esegue i test, compila e prepara una **bozza**, che nessuno riceve.
+3. La Action `Release` esegue i test, prova la compilazione e prepara una **bozza senza file**, che nessuno riceve.
 4. Compila lo stesso sorgente sul tuo PC e firma il file (la password la chiede lo strumento):
 
 ```powershell
 cargo build --release --locked -p app
 ```
 ```powershell
-cargo run --release -p release_sign -- firma --chiave D:\chiavi\chrust.key --exe target\release\Chrust.exe --versione 1.7.0
+cargo run --release -p release_sign -- firma --chiave D:\chiavi\chrust.key --exe target\release\Chrust.exe --versione 1.8.0 --uscita dist\da-pubblicare
 ```
 
-5. Nella bozza su GitHub sostituisci `Chrust.exe` e `Chrust-Setup.exe` con il tuo `Chrust.exe` (il secondo è lo stesso file con un altro nome), aggiungi `Chrust.exe.sig`, aggiorna `Chrust.exe.sha256` con l'impronta mostrata dallo strumento e premi **Publish release**.
-
-Puoi anche firmare il `Chrust.exe` scaricato dalla bozza: è più rapido, ma ti fidi della compilazione fatta da GitHub.
+5. Carica nella bozza su GitHub i quattro file preparati in `dist\da-pubblicare` (`Chrust.exe`, `Chrust-Setup.exe`, `Chrust.exe.sha256`, `Chrust.exe.sig`) e premi **Publish release**.
 
 Un push senza cambio di versione non crea release.
 
@@ -546,22 +545,23 @@ python scripts/desktop_nascosto.py python scripts/prova_finestre.py
 | 1.5.0 | Solo HTTPS, tracciamento, popup veri, scorciatoie personali, colore |
 | 1.6.0 | aggiornamenti firmati, identità, macchina del tempo, memoria, centro di comando, regole, estensioni, siti come app, archivio e lettura, progetti, registratore di azioni, scudo anti-truffa, siti usa e getta, centro multimediale, autodiagnosi |
 | 1.7.0 | schede, gruppi e workspace uguali in tutte le finestre; gruppi salvati; Claude al posto dell'assistente, dal PC e dal telefono |
+| 1.8.0 | revisione di sicurezza completa; popup non richiesti bloccati; Claude chiede prima di portare dati da un sito all'altro; pagine più veloci sui PC con molta RAM; finestra ingrandita che copre tutto lo schermo |
 
 ## 18. Cosa è verificato e cosa no
 
-### Verificato sulla 1.7.0
-- `cargo clippy` senza avvisi, 347 test passati.
+### Verificato sulla 1.8.0
+- `cargo clippy` senza avvisi, 383 test passati.
 - Selftest fase 7: 182 su 182.
-- Venti gruppi di prove (395 controlli): 19 passano per intero, compresi i nuovi `finestre` e `claude`. Nel gruppo `comando` 3 controlli su 10 richiedono tasti veri su una finestra visibile e non sono stati ripetuti.
-- Più finestre con Chrust vero (`scripts/prova_finestre.py`): 14 controlli su 14. Ripete il guasto che svuotava un workspace.
+- Ventuno gruppi di prove: 20 passano per intero, compreso il nuovo `popup`. Nel gruppo `comando` 3 controlli su 10 richiedono tasti veri su una finestra visibile e non sono stati ripetuti.
+- Più finestre con Chrust vero (`scripts/prova_finestre.py`), venti guasti provocati apposta (`scripts/prova_guasti.py`) ed estensioni (`scripts/prova_estensioni.py`): tutto superato.
 - Aggiornamento, versione difettosa e ritorno indietro (`scripts/prova_aggiornamento.py`): 7 scenari su 7.
-- Claude Code vero (2.1.351) riceve dal pannello solo i 13 strumenti di Chrust, e nessuno dei suoi.
-- Tre revisioni indipendenti (due di sicurezza su Claude, una sulle schede condivise): 18 rilievi, tutti corretti.
+- Revisione di sicurezza di tutto il codice con verifica indipendente di ogni rilievo, e due riletture delle correzioni.
 
 ### Non verificato
 - **Una conversazione vera con Claude e il comando dal telefono:** servono l'accesso dell'autore. Le prove usano un finto Claude che chiama gli strumenti veri. In particolare va controllato una volta, dal telefono, che la sessione non possa eseguire comandi né leggere file del PC.
 - Siti veri con Claude: le prove usano pagine locali.
-- Non ripetuti sulla 1.7.0: i venti guasti provocati apposta (`scripts/prova_guasti.py`) e la modalità sicura con le estensioni (`scripts/prova_estensioni.py`), passati sulla 1.6.0.
+- Non ripetuta sulla 1.8.0: la modalità sicura con estensioni vere, passata sulla 1.6.0.
+- Le protezioni nuove con siti veri: certificato non valido, avviso di schermo intero e blocco dell'archivio con Win+L sono provati solo in parte dalle prove automatiche.
 - La release firmata su GitHub, che richiede la chiave dell'autore.
 - La sincronizzazione con un account Google vero: è provata su un Drive finto.
 - Siti veri per registratore di azioni, scudo, centro multimediale e siti come app: le prove usano pagine locali.

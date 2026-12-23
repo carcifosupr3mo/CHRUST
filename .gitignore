@@ -7,3 +7,14 @@
 *.update
 *.pdb
 .claude/settings.local.json
+
+# chiavi, certificati e segreti: mai in un repository pubblico
+*.key
+*.pem
+*.pfx
+*.p12
+.env
+.env.*
+client_secret*.json
+/da-pubblicare/
+__pycache__/

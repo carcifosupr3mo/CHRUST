@@ -369,10 +369,12 @@ impl ReaderState {
         if doc.copy && ui.button("Copia completa").clicked() {
             actions.push(Action::cmd("archive_open", &doc.uid));
         }
-        if ui
-            .button("Pagina originale")
-            .on_hover_text(&doc.url)
-            .clicked()
+        let web = doc.url.starts_with("https://") || doc.url.starts_with("http://");
+        if web
+            && ui
+                .button("Pagina originale")
+                .on_hover_text(&doc.url)
+                .clicked()
         {
             actions.push(Action::Navigate {
                 input: doc.url.clone(),

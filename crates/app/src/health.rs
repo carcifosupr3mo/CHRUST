@@ -409,16 +409,63 @@ pub fn remember(paths: &AppPaths) {
     }
 }
 
-/// Cronologia cancellata: non deve restare in nessuna copia, o una riparazione la farebbe tornare.
-/// Da chiamare dopo la cancellazione, su un thread.
-pub fn forget_history(paths: &AppPaths) {
-    for copy in database_copies(paths) {
-        if let Err(e) = storage::forget_missing(&copy, &paths.db()) {
-            // una copia che non si puo' ripulire non resta
-            tracing::warn!("copia del database eliminata: {e}");
-            let _ = std::fs::remove_file(&copy);
+/// Tabelle toccate quando si cancella la cronologia: le istantanee hanno gli stessi indirizzi.
+pub const HISTORY: &[&str] = &["history", "timeline"];
+
+/// Ogni copia del database in cui possono restare righe eliminate. Il secondo valore dice se
+/// la copia si puo' buttare quando non si riesce a ripulirla: gli originali rovinati messi da
+/// parte da una riparazione no, sono li' per essere letti a mano.
+fn copies_to_clean(paths: &AppPaths) -> Vec<(PathBuf, bool)> {
+    let backup = paths.root().join("backup");
+    let mut out: Vec<(PathBuf, bool)> = database_copies(paths)
+        .into_iter()
+        .map(|p| (p, true))
+        .collect();
+    let inside = |dir: PathBuf| {
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path().join("Chrust.db"))
+            .filter(|p| p.is_file())
+            .collect::<Vec<_>>()
+    };
+    for e in std::fs::read_dir(&backup).into_iter().flatten().flatten() {
+        // dati sostituiti dal ritorno alla versione precedente
+        if e.file_name().to_string_lossy().starts_with("scartati-") {
+            let db = e.path().join("Chrust.db");
+            if db.is_file() {
+                out.push((db, true));
+            }
         }
     }
+    out.extend(
+        inside(backup.join("riparazioni"))
+            .into_iter()
+            .map(|p| (p, false)),
+    );
+    out
+}
+
+/// Righe eliminate dall'utente in `tables`: non devono restare in nessuna copia, o una
+/// riparazione le farebbe tornare. Da chiamare dopo la cancellazione, su un thread.
+pub fn forget(paths: &AppPaths, tables: &[&str]) {
+    for (copy, disposable) in copies_to_clean(paths) {
+        match storage::forget_missing(&copy, &paths.db(), tables) {
+            Ok(()) => {}
+            // una copia che non si puo' ripulire non resta
+            Err(e) if disposable => {
+                tracing::warn!("copia del database eliminata: {e}");
+                let _ = std::fs::remove_file(&copy);
+            }
+            Err(e) => tracing::warn!("originale rovinato non ripulito: {e}"),
+        }
+    }
+}
+
+/// Cronologia cancellata (vedi `forget`).
+pub fn forget_history(paths: &AppPaths) {
+    forget(paths, HISTORY);
 }
 
 /// Il file e' appena stato salvato: la sua copia buona lo segue, cosi' cio' che si elimina non

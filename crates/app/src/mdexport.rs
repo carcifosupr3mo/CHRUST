@@ -200,6 +200,13 @@ pub fn link(title: &str, url: &str) -> String {
         .replace('(', "%28")
         .replace(')', "%29")
         .replace(['<', '>', '\n', '\r'], "");
+    // il file finisce in altri programmi, che aprono i collegamenti con cio' che Windows
+    // associa allo schema: solo pagine web, file locali e note accanto
+    let low = u.to_ascii_lowercase();
+    let known = ["https://", "http://", "file:///"];
+    if !known.iter().any(|s| low.starts_with(s)) && u.contains(':') {
+        return t.trim().to_string();
+    }
     format!("[{}]({u})", if t.trim().is_empty() { &u } else { t.trim() })
 }
 
@@ -277,6 +284,9 @@ mod tests {
         // un tag scritto nella pagina resta testo, anche con la barra davanti
         assert_eq!(from_page("\\<img src=x>", "p", &[]), "\\\\\\<img src=x>");
         assert!(!link("<img src=x>", "https://x.example/").contains('<'));
+        assert_eq!(link("Calc", "ms-calculator:"), "Calc");
+        assert_eq!(link("X", "javascript:alert(1)"), "X");
+        assert_eq!(link("Nota", "Note/Idee.md"), "[Nota](Note/Idee.md)");
         assert_eq!(
             link("A [b]", "https://x.example/a (1)"),
             "[A  b](https://x.example/a%20%281%29)"

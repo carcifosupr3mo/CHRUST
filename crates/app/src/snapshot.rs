@@ -66,7 +66,9 @@ impl PageState {
     /// Script che rimette scorrimento e campi, poi avvisa con `{t:'restored'}`. Agisce solo
     /// sullo stesso indirizzo e si ferma appena l'utente tocca la pagina.
     pub fn restore_script(&self) -> String {
-        let data = serde_json::to_string(self).unwrap_or_else(|_| "{}".into());
+        let mut data = serde_json::to_value(self).unwrap_or_default();
+        data["bare"] = self.url.split('#').next().unwrap_or("").into();
+        let data = data.to_string();
         // `<` e i separatori di riga Unicode non servono qui, ma lo script resta valido ovunque
         let data = data
             .replace('<', "\\u003c")
@@ -76,11 +78,14 @@ impl PageState {
     }
 }
 
-const RESTORE_JS: &str = r#"(function(d){if(window.__chrustRestored)return;window.__chrustRestored=1;
+// `use strict` e confronto senza funzioni: finche' l'indirizzo non e' quello giusto non si chiama
+// nulla che la pagina possa aver sostituito per leggere i dati
+const RESTORE_JS: &str = r#"(function(d){'use strict';
+var here=location.href,same=here===d.bare||here===d.bare+location.hash||here===d.bare+'#';
+if(same){if(window.__chrustRestored)return;window.__chrustRestored=1}
 var done=function(){requestAnimationFrame(function(){requestAnimationFrame(function(){
 try{window.ipc.postMessage(JSON.stringify({t:'restored'}))}catch(e){}})})};
-var bare=function(u){return String(u).split('#')[0]};
-if(bare(location.href)!==bare(d.url))return done();
+if(!same)return done();
 var one=function(p){try{return document.querySelector(p)}catch(e){return null}};
 var put=function(e,k,v){var P=e instanceof HTMLTextAreaElement?HTMLTextAreaElement:e instanceof HTMLSelectElement?HTMLSelectElement:HTMLInputElement;
 if(!(e instanceof P)||e.type==='password'||e.type==='hidden'||e.type==='file')return;
@@ -329,6 +334,8 @@ mod tests {
             "</script>\"}); alert(1); //\u{2028}".into(),
         )];
         let js = s.restore_script();
+        assert!(js.starts_with("(function(d){'use strict';") && !js.contains("String("));
+        assert!(js.find("location.href") < js.find("__chrustRestored"));
         assert!(!js.contains("</script>") && !js.contains('\u{2028}'));
         assert!(!js.contains("__DATA__"));
         assert!(js.contains("\\u003c/script>\\\"}); alert(1)"));

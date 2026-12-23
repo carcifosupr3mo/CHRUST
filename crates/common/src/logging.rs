@@ -20,7 +20,12 @@ pub fn init(log_dir: &Path, verbose: bool) -> Result<LogGuard> {
         .map_err(|e| Error::Logging(e.to_string()))?;
     let (writer, guard) = tracing_appender::non_blocking(appender);
     let level = if verbose { "debug" } else { "info" };
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(level));
+    // `RUST_LOG` ereditata da un altro programma non decide che cosa finisce su disco
+    let filter = if verbose || cfg!(debug_assertions) {
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(level))
+    } else {
+        EnvFilter::new(level)
+    };
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_writer(writer)

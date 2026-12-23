@@ -145,11 +145,15 @@ fn find_program() -> Option<Program> {
         .chain(std::env::split_paths(&path))
         .filter(|d| d.is_absolute())
         .collect();
-    ["claude.exe", "claude.cmd"]
-        .iter()
-        .flat_map(|n| dirs.iter().map(move |d| d.join(n)))
+    first_program(&dirs).map(|p| Program(p, Vec::new()))
+}
+
+/// Le cartelle contano piu' dei nomi: quelle dove Claude Code si installa vincono sempre su un
+/// file omonimo in una cartella qualunque del PATH.
+fn first_program(dirs: &[PathBuf]) -> Option<PathBuf> {
+    dirs.iter()
+        .flat_map(|d| ["claude.exe", "claude.cmd"].map(|n| d.join(n)))
         .find(|p| p.is_file())
-        .map(|p| Program(p, Vec::new()))
 }
 
 fn signed_in(p: &Program) -> bool {
@@ -167,7 +171,7 @@ fn signed_in(p: &Program) -> bool {
 /// Chiude il processo e quelli che ha avviato.
 fn kill_tree(child: &mut Child) {
     if matches!(child.try_wait(), Ok(None)) {
-        let _ = Command::new("taskkill.exe")
+        let _ = Command::new(common::sys::system_tool("taskkill.exe"))
             .args(["/T", "/F", "/PID", &child.id().to_string()])
             .creation_flags(NO_WINDOW)
             .stdin(Stdio::null())
@@ -362,6 +366,7 @@ impl BrowserApp {
             "claude_new" => {
                 self.claude_close();
                 self.claude.session = None;
+                self.agent_forget_reads();
                 self.shell.claude.messages.clear();
                 self.shell.claude.draft.clear();
             }
@@ -458,7 +463,8 @@ impl BrowserApp {
         }
     }
 
-    /// Che cosa guarda la persona: il sito non consentito resta senza titolo.
+    /// Che cosa guarda la persona. Questo testo entra nel suo messaggio: mai titoli o indirizzi,
+    /// che li sceglie il sito e il modello leggerebbe come parole di lei.
     fn claude_context(&self) -> String {
         let list = self.agent_active_line();
         format!("[Da Chrust, non dalla persona: scheda in uso {list}]")
@@ -571,6 +577,7 @@ impl BrowserApp {
                     self.claude_say(Who::Error, &format!("Claude si e' chiuso. {last}"));
                     // una conversazione che non riparte non deve bloccare le prossime
                     self.claude.session = None;
+                    self.agent_forget_reads();
                 }
             }
         }
@@ -621,6 +628,7 @@ impl BrowserApp {
             && !matches!(c.try_wait(), Ok(None))
         {
             self.claude.phone = None;
+            self.agent_forget_phone();
             self.shell.claude.phone = false;
         }
     }
@@ -696,6 +704,7 @@ impl BrowserApp {
             std::thread::spawn(move || kill_tree(&mut c));
         }
         self.shell.claude.phone = false;
+        self.agent_forget_phone();
     }
 }
 

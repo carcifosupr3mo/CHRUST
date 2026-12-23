@@ -73,6 +73,11 @@ impl Process {
     }
 }
 
+/// Istante di creazione del processo `pid`: con il numero lo identifica davvero.
+pub fn process_created(pid: u32) -> Option<u64> {
+    Process::open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?.created()
+}
+
 /// Nessun altro processo Chrust usa questo profilo. L'uso e' un file aperto in lettura
 /// condivisa: anche un processo morto male lo rilascia.
 fn alone(paths: &AppPaths) -> bool {

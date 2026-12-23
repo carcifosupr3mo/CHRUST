@@ -309,6 +309,8 @@ impl BrowserApp {
             .spawn(move || {
                 let cfg = ureq::Agent::config_builder()
                     .timeout_global(Some(Duration::from_secs(60)))
+                    // nemmeno un reindirizzamento porta la lista fuori da HTTPS
+                    .https_only(true)
                     .build();
                 let agent: ureq::Agent = cfg.into();
                 let mut status: FilterMsg = Vec::new();
@@ -433,9 +435,7 @@ impl BrowserApp {
                 }
             }
             "set_default_browser" => {
-                let _ = std::process::Command::new("cmd")
-                    .args(["/C", "start", "", "ms-settings:defaultapps"])
-                    .spawn();
+                let _ = common::sys::open_default_apps();
             }
             "pick_csv" => {
                 if let Some(p) = crate::dialogs::open_file(
@@ -651,8 +651,13 @@ impl BrowserApp {
                 self.refresh_settings_view();
             }
             "userscript_toggle" => {
+                let waiting = &mut self.feat.settings.pending_scripts;
                 let list = &mut self.feat.settings.disabled_userscripts;
-                if let Some(i) = list.iter().position(|f| f == arg) {
+                if let Some(i) = waiting.iter().position(|f| f == arg) {
+                    // accenderlo qui e' il consenso: da ora vale anche su questo PC
+                    waiting.remove(i);
+                    list.retain(|f| f != arg);
+                } else if let Some(i) = list.iter().position(|f| f == arg) {
                     list.remove(i);
                 } else {
                     list.push(arg.to_string());
@@ -730,8 +735,7 @@ impl BrowserApp {
         for p in parts.split(',') {
             match p {
                 "history" => {
-                    // le istantanee contengono gli stessi indirizzi della cronologia
-                    self.timeline_command("time_clear", "");
+                    // svuota anche la linea del tempo (vedi `Action::HistoryClear`)
                     self.apply(Action::HistoryClear);
                     done.push("cronologia");
                 }
@@ -791,7 +795,15 @@ impl BrowserApp {
                     st.search_engine = value.to_string();
                 }
             }
-            "search_custom" => st.search_custom = value.trim().to_string(),
+            "search_custom" => {
+                let v = value.trim();
+                if v.is_empty() || crate::webapps::is_web(v) {
+                    st.search_custom = v.to_string();
+                } else {
+                    self.shell.notice =
+                        Some("Il motore di ricerca deve cominciare con https://".into());
+                }
+            }
             "suggest_google" => st.suggest_google = flag,
             "omnibox_shortcuts" => {
                 st.omnibox_shortcuts = split_lines(value)
@@ -1077,7 +1089,8 @@ impl BrowserApp {
                             .trim_end_matches(".js")
                             .trim_end_matches(".user")
                             .to_string(),
-                        enabled: !st.disabled_userscripts.contains(&file),
+                        enabled: !st.disabled_userscripts.contains(&file)
+                            && !st.pending_scripts.contains(&file),
                         file,
                         css,
                     })

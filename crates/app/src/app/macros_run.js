@@ -4,6 +4,8 @@
 const out = r => JSON.stringify({ seq: SEQ, host: location.hostname, url: location.href, ...r });
 // la protezione del clic precedente non deve fermare questo passaggio
 if (window.__chrustGuardOff) { window.__chrustGuardOff(); window.__chrustGuardOff = null }
+// controllo e azione nello stesso istante: la scheda puo' essere passata a un altro sito
+if (!HOSTS.includes(location.hostname.toLowerCase())) return out({ why: 'altrove' });
 if (document.readyState === 'loading') return out({ why: 'carica' });
 if (captcha()) return out({ why: 'captcha' });
 const r = find(STEP.target);
@@ -25,6 +27,8 @@ if (CHECK) {
 }
 // il giro di sola lettura: serve a sapere se chiedere conferma prima di toccare qualcosa
 if (LOOK) return out({ ok: true, ...facts });
+// ora invia o cancella e nessuno l'ha confermato: si torna a chiedere, senza toccare nulla
+if ((facts.send || facts.kill) && !SURE) return out({ ok: true, ...facts });
 if (STEP.kind === 'scegli') {
   const o = [...e.options].filter(o => o.value === STEP.value || norm(o.text) === STEP.value);
   if (o.length < 1) return out({ why: 'opzione' });
@@ -59,6 +63,7 @@ const x = b.left + b.width / 2, y = b.top + b.height / 2;
 const top_ = document.elementFromPoint(x, y);
 const mine = top_ && (e === top_ || e.contains(top_) || (e.labels && [...e.labels].some(l => l.contains(top_))));
 if (!mine) return out({ why: 'coperto' });
+if (framed(top_, [e, seen], x, y)) return out({ why: 'riquadro' });
 // il clic che sta per arrivare vale solo su questo elemento: se la pagina ne mette un altro sotto
 // il puntatore, non passa
 const inside = t => t instanceof Node && (e === t || e.contains(t) || (e.labels && [...e.labels].some(l => l.contains(t))));

@@ -152,6 +152,11 @@ pub struct ShellOutput {
 pub struct Shell {
     pub url_text: String,
     url_editing: bool,
+    /// La persona ha scritto nella barra da quando mostra l'indirizzo della pagina.
+    url_dirty: bool,
+    /// Siti il cui certificato non era valido in questa sessione: niente lucchetto, anche se
+    /// la persona ha scelto di proseguire.
+    pub insecure_hosts: std::collections::HashSet<String>,
     focus_url: bool,
     /// Estensioni attive nella scheda in uso: (nome, pagina da aprire).
     pub extensions: Vec<(String, Option<String>)>,
@@ -161,6 +166,8 @@ pub struct Shell {
     find_text: String,
     focus_find: bool,
     pub fullscreen: bool,
+    /// Avviso "a schermo intero" e fino a quando mostrarlo.
+    fs_notice: Option<(String, std::time::Instant)>,
     pub system_dark: bool,
     pub notice: Option<String>,
     /// Popup "Aggiornamento disponibile" / avanzamento download.
@@ -266,6 +273,8 @@ impl Shell {
         Self {
             url_text: String::new(),
             url_editing: false,
+            url_dirty: false,
+            insecure_hosts: Default::default(),
             focus_url: false,
             extensions: Vec::new(),
             last_synced: (0, String::new()),
@@ -274,6 +283,7 @@ impl Shell {
             find_text: String::new(),
             focus_find: false,
             fullscreen: false,
+            fs_notice: None,
             system_dark: false,
             notice: None,
             update: None,
@@ -348,11 +358,27 @@ impl Shell {
         }
     }
 
+    /// Il certificato di questo sito non era valido.
+    pub(crate) fn bad_cert(&self, url: &str) -> bool {
+        self.insecure_hosts
+            .contains(crate::safe_text::url_host(url))
+    }
+
+    /// Connessione cifrata con un certificato valido, oppure una pagina di Chrust.
+    pub(crate) fn tab_secure(&self, t: &TabModel) -> bool {
+        t.is_native() || (crate::safe_text::is_secure_url(&t.url) && !self.bad_cert(&t.url))
+    }
+
     pub fn info_bar(&mut self, bar: InfoBar) {
         match self.info_bars.iter_mut().find(|b| b.id == bar.id) {
             Some(b) => *b = bar,
             None => self.info_bars.push(bar),
         }
+    }
+
+    /// C'e' un avviso con questo nome?
+    pub fn has_info_bar(&self, id: &str) -> bool {
+        self.info_bars.iter().any(|b| b.id == id)
     }
 
     pub fn close_info_bar(&mut self, id: &str) {
@@ -362,10 +388,6 @@ impl Shell {
     /// La prossima apertura delle Impostazioni mostra la sezione `title`.
     pub fn show_settings_section(&mut self, title: &str) {
         self.settings_state.go_to(title);
-    }
-
-    pub fn has_info_bar(&self, id: &str) -> bool {
-        self.info_bars.iter().any(|b| b.id == id)
     }
 
     pub fn request_url_focus(&mut self) {
@@ -813,6 +835,7 @@ impl Shell {
         if self.update.is_some() {
             self.update_card(ui, &colors, &mut out.actions);
         }
+        self.fullscreen_notice(ui, &colors);
 
         let onboarding_open = self.onboarding.open;
         if onboarding_open {
@@ -943,12 +966,7 @@ impl Shell {
         let tab = model.active_tab();
         let pc = crate::google::PanelCtx {
             blocked: tab.map_or(0, |t| t.blocked),
-            secure: tab.is_some_and(|t| {
-                t.url.starts_with("https://")
-                    || t.url.starts_with("http://127.0.0.1")
-                    || t.url.starts_with("http://localhost")
-                    || t.is_native()
-            }),
+            secure: tab.is_some_and(|t| self.tab_secure(t)),
             dark_label: self.dark_mode_label,
         };
         match self
@@ -1009,6 +1027,8 @@ impl Shell {
                     crate::glyphs::Glyph::ShieldOutline,
                 );
                 ui.add_space(20.0);
+                // il nome lo sceglie il sito: resta una riga, con l'estensione vera in vista
+                let name = crate::safe_text::elide_middle(&crate::safe_text::clean(&name), 48);
                 let more = self.download_prompts.len() - 1;
                 ui.label(
                     egui::RichText::new(format!(
@@ -1040,6 +1060,7 @@ impl Shell {
                     crate::glyphs::Glyph::Globe,
                 );
                 ui.add_space(20.0);
+                let host = crate::safe_text::elide_start(&crate::safe_text::clean(&host), 48);
                 ui.label(
                     egui::RichText::new(format!("{host} vuole inviarti notifiche")).color(c.text),
                 );
@@ -1437,6 +1458,50 @@ impl Shell {
         }
     }
 
+    /// Una pagina e' passata a schermo intero (o ne e' uscita). La barra degli indirizzi non si
+    /// vede piu' e la pagina potrebbe disegnarne una finta: per qualche secondo Chrust dice chi
+    /// occupa lo schermo e come uscirne.
+    pub fn page_fullscreen(&mut self, on: bool, host: &str) {
+        self.fullscreen = on;
+        self.fs_notice = on.then(|| {
+            let host = crate::safe_text::elide_start(&crate::safe_text::clean(host), 60);
+            (
+                format!("{host} è a schermo intero · premi Esc per uscire"),
+                std::time::Instant::now() + std::time::Duration::from_secs(5),
+            )
+        });
+    }
+
+    fn fullscreen_notice(&mut self, ui: &egui::Ui, c: &Colors) {
+        let Some((text, until)) = self.fs_notice.clone() else {
+            return;
+        };
+        let now = std::time::Instant::now();
+        if !self.fullscreen || now >= until {
+            self.fs_notice = None;
+            return;
+        }
+        ui.ctx().request_repaint_after(until - now);
+        // area in primo piano: la WebView viene ritagliata sotto, la pagina non puo' coprirla
+        egui::Area::new(ui.scope_id().with("fullscreen_notice"))
+            .order(egui::Order::Foreground)
+            .anchor(Align2::CENTER_TOP, Vec2::new(0.0, 24.0))
+            .interactable(false)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style())
+                    .fill(c.surface)
+                    .stroke(Stroke::new(1.0, c.border))
+                    .corner_radius(CornerRadius::same(R))
+                    .inner_margin(egui::Margin::symmetric(16, 10))
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(text).size(13.5).color(c.text))
+                                .extend(),
+                        );
+                    });
+            });
+    }
+
     fn notice_toast(&mut self, ui: &mut egui::Ui, c: &Colors) {
         let Some(msg) = self.notice.clone() else {
             return;
@@ -1688,7 +1753,7 @@ fn crash_page(ui: &mut egui::Ui, rect: Rect, t: &TabModel, c: &Colors, out: &mut
             .color(c.text),
     );
     child.add_space(8.0);
-    child.label(egui::RichText::new(&t.url).color(c.text_dim));
+    child.label(egui::RichText::new(crate::safe_text::short_url(&t.url)).color(c.text_dim));
     child.add_space(16.0);
     if child.button("Ricarica scheda").clicked() {
         out.actions.push(Action::Recover(t.id));

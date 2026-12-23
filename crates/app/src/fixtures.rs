@@ -23,7 +23,11 @@ pub fn find_fixture_dir() -> Option<PathBuf> {
         let mut cur: Option<&Path> = Some(&s);
         while let Some(d) = cur {
             let cand = d.join("tests").join("fixtures");
-            if cand.is_dir() {
+            // solo le pagine di prova del progetto, non una cartella omonima piu' in alto
+            if ["claude_finto.py", "truffa.html", "index.html"]
+                .iter()
+                .all(|f| cand.join(f).is_file())
+            {
                 return Some(cand);
             }
             cur = d.parent();
@@ -124,6 +128,10 @@ fn serve_talk(s: &mut TcpStream, target: &str) -> bool {
 fn serve(mut s: TcpStream, dir: &Path) {
     let mut buf = [0u8; 4096];
     let n = s.read(&mut buf).unwrap_or(0);
+    if n == 0 {
+        // connessione aperta in anticipo dal motore e mai usata: non e' una richiesta
+        return;
+    }
     let req = String::from_utf8_lossy(&buf[..n]);
     let target = req
         .lines()

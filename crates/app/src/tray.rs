@@ -258,6 +258,19 @@ fn copy_wide(dst: &mut [u16], s: &str) {
     dst[n] = 0;
 }
 
+/// Una copia che gira da Download o da una cartella temporanea non si avvia da sola: li' un
+/// altro file potrebbe prenderne il nome ed essere eseguito a ogni accesso.
+fn autostart_allowed(exe: &std::path::Path) -> bool {
+    let inside_temp = exe.starts_with(std::env::temp_dir());
+    let downloads = exe.parent().is_some_and(|d| {
+        d.components().any(|c| {
+            let c = c.as_os_str().to_string_lossy().to_lowercase();
+            c == "downloads" || c == "download"
+        })
+    });
+    !inside_temp && !downloads
+}
+
 /// Avvio automatico con Windows (HKCU\...\Run), nascosto nell'area di notifica.
 pub fn set_autostart(enable: bool) -> windows::core::Result<()> {
     use windows::Win32::System::Registry::{
@@ -269,6 +282,14 @@ pub fn set_autostart(enable: bool) -> windows::core::Result<()> {
             .filter(|p| p.exists())
             .or_else(|| std::env::current_exe().ok())
             .ok_or_else(windows::core::Error::from_thread)?;
+        if !autostart_allowed(&exe) {
+            // toglie anche una voce scritta da una versione precedente
+            set_autostart(false)?;
+            return Err(windows::core::Error::new(
+                windows::Win32::Foundation::E_ACCESSDENIED,
+                "installa Chrust, o spostalo fuori da Download, per avviarlo con Windows",
+            ));
+        }
         let value: Vec<u16> = format!("\"{}\" --background", exe.display())
             .encode_utf16()
             .chain(std::iter::once(0))
@@ -294,7 +315,19 @@ pub fn set_autostart(enable: bool) -> windows::core::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::copy_wide;
+    use super::{autostart_allowed, copy_wide};
+
+    #[test]
+    fn no_autostart_from_download_folders() {
+        let p = std::path::Path::new;
+        assert!(!autostart_allowed(p("C:\\Users\\a\\Downloads\\Chrust.exe")));
+        assert!(!autostart_allowed(
+            &std::env::temp_dir().join("x\\Chrust.exe")
+        ));
+        assert!(autostart_allowed(p(
+            "C:\\Users\\a\\AppData\\Local\\Programs\\Chrust\\Chrust.exe"
+        )));
+    }
 
     #[test]
     fn copy_wide_truncates_and_terminates() {

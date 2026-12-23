@@ -5,6 +5,7 @@
 
 pub mod capture;
 pub mod engine;
+pub use engine::AgentScope;
 pub mod extensions;
 mod isolated;
 pub mod keys;

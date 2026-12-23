@@ -86,7 +86,39 @@ impl Db {
         Self::copy_before_migration(&conn, path)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
+        // cio' che si elimina (cronologia, istantanee, pagine salvate, note) non deve restare
+        // leggibile nelle pagine libere del file
+        conn.pragma_update(None, "secure_delete", "ON")?;
         Self::init(conn)
+    }
+
+    /// Gli indici di ricerca tolgono davvero le parole delle righe eliminate, invece di
+    /// segnarle soltanto come cancellate. L'impostazione resta scritta nel database.
+    fn secure_search(&self) {
+        for table in ["history_fts", "archive_fts"] {
+            let on = self
+                .conn
+                .query_row(
+                    &format!("SELECT v FROM {table}_config WHERE k = 'secure-delete'"),
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
+                .optional();
+            // tabella assente (schema piu' vecchio in una copia): niente da fare
+            if matches!(on, Ok(v) if v != Some(1)) {
+                let set = format!("INSERT INTO {table}({table}, rank) VALUES('secure-delete', 1)");
+                if let Err(e) = self.conn.execute(&set, []) {
+                    eprintln!("indice {table}: {e}");
+                }
+            }
+        }
+    }
+
+    /// Dopo una cancellazione: il registro delle scritture non conserva le pagine di prima.
+    pub(crate) fn scrub(&self) {
+        let _ = self
+            .conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
     }
 
     /// Schema piu' vecchio di questa versione: copia del database accanto all'originale
@@ -111,6 +143,7 @@ impl Db {
         conn.pragma_update(None, "foreign_keys", "ON")?;
         let mut db = Self { conn };
         db.migrate()?;
+        db.secure_search();
         Ok(db)
     }
 
@@ -237,14 +270,21 @@ impl Db {
     pub fn history_delete(&mut self, id: i64) -> Result<()> {
         self.conn
             .execute("DELETE FROM history WHERE id = ?1", [id])?;
+        self.scrub();
         Ok(())
     }
 
     /// Deletes everything visited at or after `since_ms` (0 = all). Returns the row count.
     pub fn history_delete_since(&mut self, since_ms: i64) -> Result<usize> {
-        Ok(self
-            .conn
-            .execute("DELETE FROM history WHERE last_visit >= ?1", [since_ms])?)
+        let n = if since_ms <= 0 {
+            // tutto davvero: anche una riga con una data rovinata
+            self.conn.execute("DELETE FROM history", [])?
+        } else {
+            self.conn
+                .execute("DELETE FROM history WHERE last_visit >= ?1", [since_ms])?
+        };
+        self.scrub();
+        Ok(n)
     }
 
     /// Cancella le visite di un periodo, o di un solo indirizzo fino a `to`.
@@ -254,10 +294,12 @@ impl Db {
         to: i64,
         url: Option<&str>,
     ) -> Result<usize> {
-        Ok(self.conn.execute(
+        let n = self.conn.execute(
             "DELETE FROM history WHERE last_visit BETWEEN ?1 AND ?2 AND (?3 IS NULL OR url = ?3)",
             params![from, to, url],
-        )?)
+        )?;
+        self.scrub();
+        Ok(n)
     }
 
     pub fn history_url(&self, id: i64) -> Result<Option<String>> {
@@ -577,6 +619,7 @@ impl Db {
     pub fn downloads_clear(&mut self) -> Result<()> {
         self.conn
             .execute("DELETE FROM downloads WHERE state <> 'progress'", [])?;
+        self.scrub();
         Ok(())
     }
 
@@ -737,6 +780,45 @@ mod tests {
     #[test]
     fn migrations_set_version() {
         assert_eq!(db().schema_version().unwrap(), SCHEMA_VERSION);
+    }
+
+    /// Cio' che si cancella non resta leggibile nel file: ne' nella tabella, ne' nell'indice
+    /// di ricerca, ne' nel registro delle scritture.
+    #[test]
+    fn deleted_history_does_not_survive_in_the_file() {
+        let dir = std::env::temp_dir().join(format!("chrust-db-wipe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("Chrust.db");
+        let found = |word: &[u8]| {
+            ["Chrust.db", "Chrust.db-wal"].iter().any(|f| {
+                std::fs::read(dir.join(f))
+                    .unwrap_or_default()
+                    .windows(word.len())
+                    .any(|w| w == word)
+            })
+        };
+        let mut d = Db::open(&p).unwrap();
+        for i in 0..40 {
+            d.history_visit(&format!("https://altro{i}.example/"), "pagina", i)
+                .unwrap();
+        }
+        d.history_visit("https://segretissimo.example/", "riservatona", 100)
+            .unwrap();
+        d.history_visit("https://unasola.example/", "singolarina", 200)
+            .unwrap();
+        d.scrub();
+        assert!(found(b"segretissimo") && found(b"singolarina"));
+        // una riga sola, con il database ancora aperto
+        let id = d.history_recent(1).unwrap()[0].id;
+        d.history_delete(id).unwrap();
+        assert!(!found(b"singolarina") && !found(b"unasola"));
+        assert!(found(b"segretissimo"));
+        d.history_delete_since(0).unwrap();
+        assert!(!found(b"segretissimo") && !found(b"riservatona"));
+        drop(d);
+        assert!(!found(b"segretissimo") && !found(b"riservatona"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

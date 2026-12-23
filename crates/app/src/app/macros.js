@@ -16,15 +16,17 @@ const seenPw = window.__chrustSeen || (window.__chrustSeen = (() => {
 const norm = s => String(s || '').replace(/\s+/g, ' ').trim().slice(0, 120);
 const auto = s => /\d{4,}|[0-9a-f]{8,}|^:r|^(ember|react|mui|radix|headlessui)/i.test(s);
 const secretName = /pass|pwd|\bpw\b|\bpin\b|otp|cvv|cvc|csc|iban|secret|segret|one-time|cc-|card.?num|numero.?(di.?|della.?)?carta|(security|verif|auth)\w*.?code|codice.?(di.?)?(sicur|verif|acces)/i;
-const sendWord = /\b(invia|invio|manda|spedisci|pubblica|conferma|ordina|acquista|compra|paga|prenota|iscriviti|firma|accett\w*|condividi|rispondi|trasferisci|versa|procedi|registrati|send|submit|publish|post|confirm|order|buy|pay|book|sign|agree|accept|place|share|reply|transfer|checkout|proceed|register|subscribe)\b/i;
-const killWord = /\b(elimina\w*|cancella\w*|rimuov\w*|svuota\w*|cestin\w*|revoc\w*|disiscriv\w*|blocca|distrugg\w*|disdici|disattiva|delete|remove|erase|clear|destroy|discard|deactivate|trash|bin|revoke|unsubscribe|block|ban|leave)\b/i;
+const sendWord = /\b(invita\w*|invite|trasmett\w*|rinnov\w*|renew|upgrade|installa|install|unisciti|join|vota|vote|attiva|invia|invio|manda|spedisci|pubblica|conferma|ordina|acquista|compra|paga|prenota|iscriviti|firma|accett\w*|condividi|rispondi|trasferisci|versa|procedi|registrati|send|submit|publish|post|confirm|order|buy|pay|book|sign|agree|accept|place|share|reply|transfer|checkout|proceed|register|subscribe)\b/i;
+const killWord = /\b(annull\w*\s(\w+\s){0,3}(ordin|abbonament|prenotazion|iscrizion)\w*|cancel\w*\s(\w+\s){0,3}(order|subscription|booking|membership|plan)|reimposta\w*|ripristina\w*|reset|disabilita\w*|disable|azzera\w*|elimina\w*|cancella\w*|rimuov\w*|svuota\w*|cestin\w*|revoc\w*|disiscriv\w*|blocca|distrugg\w*|disdici|disattiva|delete|remove|erase|clear|destroy|discard|deactivate|trash|bin|revoke|unsubscribe|block|ban|leave)\b/i;
 const vis = e => {
   const r = e.getBoundingClientRect();
   return r.width > 0 && r.height > 0 && (!e.checkVisibility || e.checkVisibility({ checkVisibilityCSS: true }));
 };
 // una casella disegnata dal sito nasconde quella vera: vale la sua etichetta
 const usable = e => vis(e) || (/^(checkbox|radio)$/.test(e.type) && e.labels && [...e.labels].some(vis));
-const all = css => { try { return [...document.querySelectorAll(css)] } catch { return [] } };
+// dal prototipo: un elemento con `name="querySelectorAll"` nasconderebbe il metodo di `document`
+const qsa = Document.prototype.querySelectorAll;
+const all = css => { try { return [...qsa.call(document, css)] } catch { return [] } };
 const labelOf = e => norm((e.labels && e.labels[0] && e.labels[0].innerText) || e.getAttribute('aria-label') || '');
 const textOf = e => /^(INPUT|SELECT|TEXTAREA)$/.test(e.tagName)
   ? (/^(submit|button|reset)$/.test(e.type) ? norm(e.value) : '')
@@ -43,8 +45,10 @@ const codeLike = e => /^(code|codice|token|otp|pin|mfa|totp|2fa)$/i.test(e.name 
 // `seenPw`: campo che e' stato di tipo password, anche se ora mostra il testo
 const secret = e => e.type === 'password' || seenPw.has(e) || codeLike(e) || card(e.value) || /cc-|one-time/.test(e.autocomplete || '') || secretName.test(names(e));
 // pagina con un controllo "non sono un robot" o con campi di pagamento visibili
-const captcha = () => all('iframe[src*="captcha"],iframe[src*="challenges.cloudflare"],.g-recaptcha,.h-captcha,.cf-turnstile,[id*="captcha" i],[class*="captcha" i]').some(e => vis(e) && !e.closest('.grecaptcha-badge'));
-const paying = () => all('[autocomplete*="cc-"],iframe[src*="stripe.com"],iframe[src*="paypal"],iframe[src*="adyen"]').some(vis);
+// questi due controlli non passano da `all`: se qualcosa va storto lo script si ferma, non tace
+const must = css => [...qsa.call(document, css)];
+const captcha = () => must('iframe[src*="captcha"],iframe[src*="challenges.cloudflare"],.g-recaptcha,.h-captcha,.cf-turnstile,[id*="captcha" i],[class*="captcha" i]').some(e => vis(e) && !e.closest('.grecaptcha-badge'));
+const paying = () => must('[autocomplete*="cc-"],iframe[src*="stripe.com"],iframe[src*="paypal"],iframe[src*="adyen"]').some(vis);
 
 const path = e => {
   const out = [];
@@ -68,6 +72,13 @@ const describe = e => {
   add(path(e), false);
   return { tag, type: e.type && typeof e.type === 'string' ? e.type : '', text: textOf(e), label: labelOf(e), css };
 };
+
+/// Sotto il punto c'e' (o c'e' dentro il comando) un riquadro: il clic finirebbe a un altro sito.
+const FRAMES = 'iframe,frame,object,embed,portal,fencedframe';
+const framed = (hit, boxes, x, y) => (hit.matches && hit.matches(FRAMES)) || boxes.some(b => [...b.querySelectorAll(FRAMES)].some(f => {
+  const r = f.getBoundingClientRect();
+  return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+}));
 
 /// L'elemento descritto da `t`, o il motivo per cui non si puo' usare.
 const find = t => {

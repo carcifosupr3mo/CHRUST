@@ -75,7 +75,8 @@ pub(super) fn drive(t: &mut SelfTest, app: &mut BrowserApp) {
                 return;
             }
             let hidden = starts(0, "SI ")
-                && has(0, "altro.localhost (sito non ancora consentito)")
+                && has(0, "sito non ancora consentito")
+                && !has(0, "altro.localhost")
                 && !has(0, "page1.html")
                 && !has(0, "cookie");
             t.check("siti_non_consentiti_senza_titolo", hidden, seen());
@@ -320,6 +321,84 @@ pub(super) fn drive(t: &mut SelfTest, app: &mut BrowserApp) {
                     && has(16, "page2.html"),
                 seen(),
             );
+            // un secondo sito consentito: portarci cio' che si e' letto nel primo si chiede
+            let there = t.fixtures.url_on("altro", "/link.html");
+            let steal = t.fixtures.url("/page2.html?preso=segreto");
+            send(
+                t,
+                app,
+                &json!([
+                    ["allow_site", {"site": "altro.localhost"}],
+                    ["open_url", {"url": there}],
+                    ["read_page", {}],
+                    ["click", {"ref": "@Sito di lavoro"}],
+                    ["open_url", {"url": steal}],
+                ]),
+            );
+            t.next();
+        }
+        12 => {
+            let asks = |s: &str| {
+                let ask = app.shell.claude.ask.as_ref();
+                ask.is_some_and(|a| a.title.contains(s))
+            };
+            if until(
+                t,
+                asks("altro.localhost"),
+                "secondo_sito_da_consentire",
+                seen(),
+            ) {
+                app.cmd("agent_yes", "");
+            }
+        }
+        13 => {
+            // un indirizzo completo sul secondo sito, dopo aver letto il primo
+            if until(
+                t,
+                app.shell
+                    .claude
+                    .ask
+                    .as_ref()
+                    .is_some_and(|a| a.detail.contains("link.html")),
+                "anche_all_andata_si_chiede",
+                seen(),
+            ) {
+                app.cmd("agent_yes", "always");
+            }
+        }
+        14 => {
+            let ask = app.shell.claude.ask.clone();
+            let ok = ask.is_some_and(|a| {
+                a.title.contains("Aprire questo indirizzo") && a.detail.contains("preso=segreto")
+            });
+            if ok && !t.settled(24) {
+                // la foto prima della risposta: la domanda deve essere a schermo
+                if t.settle == 10 {
+                    shot(t, app, "claude_trasferimento.png");
+                }
+                return;
+            }
+            if until(t, ok, "dati_verso_un_altro_sito_solo_con_un_si", seen()) {
+                t.check(
+                    "indirizzo_non_aperto_prima",
+                    !app.model.all_tabs().any(|x| x.url.contains("preso=")),
+                    "",
+                );
+                // il link portava a un sito mai consentito: la scheda e' rimasta dov'era
+                t.check(
+                    "un_link_non_porta_fuori_dai_siti_consentiti",
+                    has(3, "s1.localhost, sito non consentito")
+                        && !app.model.all_tabs().any(|x| x.url.contains("s1.localhost")),
+                    seen(),
+                );
+                app.cmd("agent_no", "");
+            }
+        }
+        15 => {
+            if !finished(app) {
+                return;
+            }
+            t.check("trasferimento_negato", starts(4, "NO "), seen());
             app.cmd("claude_new", "");
             app.shell.claude.show_options = true;
             app.model.theme = ui::ThemeMode::Dark;

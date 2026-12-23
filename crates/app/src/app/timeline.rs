@@ -447,6 +447,7 @@ impl BrowserApp {
                 self.timeline.last = 0;
                 self.timeline.last_uids.clear();
                 self.timeline_reload();
+                self.erased(&["timeline"]);
             }
             _ => {}
         }

@@ -29,15 +29,13 @@ const KEEP_COPIES: usize = 2;
 
 /// File di dati copiati prima di un aggiornamento, oltre al database. Un test controlla che
 /// ogni file usato dal programma stia qui o tra quelli esclusi di proposito.
-const DATA_FILES: [&str; 17] = [
+const DATA_FILES: [&str; 15] = [
     "settings.toml",
     "theme.toml",
     "session.json",
     "session.bak.json",
     "vault.bin",
     "vault.bin.bak",
-    "vault.key",
-    "sync.key",
     // insieme a impostazioni e regole: da solo farebbe sembrare nuove le voci vecchie, che la
     // sincronizzazione manderebbe agli altri PC
     "sync_state.json",
@@ -53,7 +51,12 @@ const DATA_FILES: [&str; 17] = [
 
 /// Non si copiano: (file, motivo).
 #[cfg(test)]
-const NOT_COPIED: [(&str, &str); 10] = [
+const NOT_COPIED: [(&str, &str); 12] = [
+    (
+        "vault.key",
+        "chiave: in una copia riaprirebbe l'archivio dopo aver spento Windows Hello",
+    ),
+    ("sync.key", "chiave: resta solo quella in uso"),
     ("Chrust.db", "copiato a parte, con l'API di SQLite"),
     (
         "memoria.db",
@@ -114,9 +117,66 @@ fn blocked_path(paths: &AppPaths) -> PathBuf {
     update_dir(paths).join("versioni-difettose.txt")
 }
 
+/// Toglie `name` da ogni copia dei dati: cio' che si e' spento non torna con un ripristino.
+pub fn forget_in_copies(root: &Path, name: &str) {
+    let dirs = std::fs::read_dir(root.join("backup"));
+    for e in dirs.into_iter().flatten().flatten() {
+        let dir = e.file_name().to_string_lossy().into_owned();
+        if dir.starts_with("aggiornamento-") || dir.starts_with("scartati-") {
+            let _ = std::fs::remove_file(e.path().join(name));
+        }
+    }
+}
+
+/// Il programma di questa installazione, anche quando gira la copia rinominata `.old`.
+fn program_path(paths: &AppPaths) -> Option<PathBuf> {
+    if cfg!(test) {
+        return Some(paths.root().join(common::EXE_NAME));
+    }
+    let exe = std::env::current_exe().ok()?;
+    let name = exe.file_name()?.to_string_lossy().into_owned();
+    let cut = name
+        .to_lowercase()
+        .find(".exe.old")
+        .map_or(name.len(), |i| i + 4);
+    Some(exe.with_file_name(&name[..cut]))
+}
+
 impl Pending {
     pub fn load(paths: &AppPaths) -> Option<Self> {
-        serde_json::from_slice(&std::fs::read(pending_path(paths)).ok()?).ok()
+        let p: Self = serde_json::from_slice(&std::fs::read(pending_path(paths)).ok()?).ok()?;
+        p.credible(paths, &program_path(paths)?).then_some(p)
+    }
+
+    /// Da questo file dipende quale programma si avvia e quali dati si rimettono al loro posto:
+    /// deve parlare di questa installazione e delle sue copie, o non vale niente.
+    fn credible(&self, paths: &AppPaths, program: &Path) -> bool {
+        let low = |p: &Path| p.to_string_lossy().to_lowercase();
+        let version = |v: &str| {
+            v.len() <= 32
+                && v.split('.').count() >= 2
+                && v.split('.')
+                    .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        };
+        let old_ok = low(&self.old)
+            .strip_prefix(&format!("{}.old", low(program)))
+            .is_some_and(|rest| {
+                rest.is_empty()
+                    || rest
+                        .strip_prefix('.')
+                        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            });
+        let copy_ok = self.copy.as_ref().is_none_or(|c| {
+            c.parent()
+                .is_some_and(|d| low(d) == low(&paths.root().join("backup")))
+                && c.file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with("aggiornamento-"))
+        });
+        low(&self.exe) == low(program)
+            && old_ok
+            && copy_ok
+            && version(&self.from)
+            && version(&self.to)
     }
 
     pub fn save(&self, paths: &AppPaths) -> Result<()> {
@@ -342,6 +402,10 @@ pub fn on_start(paths: &AppPaths, after_update: bool) -> Start {
 pub fn confirm(paths: &AppPaths) {
     if ON_TRIAL.swap(false, Ordering::Relaxed) {
         let _ = std::fs::remove_file(pending_path(paths));
+        // le versioni precedenti copiavano anche le chiavi
+        for key in ["vault.key", "sync.key"] {
+            forget_in_copies(paths.root(), key);
+        }
         note(
             paths,
             &format!("versione {} confermata", crate::install::VERSION),
@@ -420,7 +484,15 @@ pub fn watch(paths: &AppPaths, parent: Option<u32>) -> Result<()> {
         // nulla e' ancora stato migrato: si torna indietro senza toccare i dati
         return roll_back(paths, &mut p);
     }
-    let intact = crate::updater::check_signed_file(&p.exe, &p.to, &p.sha256, &p.signature);
+    // firmato e davvero piu' nuovo: un vecchio eseguibile, anche se firmato, non torna cosi'
+    let intact = crate::updater::check_signed_file(&p.exe, &p.to, &p.sha256, &p.signature)
+        .and_then(|()| {
+            if crate::updater::is_newer(&p.to, &p.from) {
+                Ok(())
+            } else {
+                bail!("non e' piu' nuovo della versione {}", p.from)
+            }
+        });
     if let Err(e) = intact {
         note(paths, &format!("nuovo eseguibile rifiutato: {e:#}"));
         return roll_back(paths, &mut p);
@@ -630,6 +702,65 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_foreign_pending_file_is_not_followed() {
+        let paths = temp("estraneo");
+        let good = pending(&paths, crate::install::VERSION);
+        good.save(&paths).unwrap();
+        assert!(Pending::load(&paths).is_some());
+        let elsewhere = std::env::temp_dir().join("altro");
+        let bad = [
+            Pending {
+                old: elsewhere.join("Chrust.exe.old"),
+                ..pending(&paths, "2.0.0")
+            },
+            Pending {
+                old: paths.root().join("calc.exe"),
+                ..pending(&paths, "2.0.0")
+            },
+            Pending {
+                exe: elsewhere.join("Chrust.exe"),
+                ..pending(&paths, "2.0.0")
+            },
+            Pending {
+                copy: Some(elsewhere.clone()),
+                ..pending(&paths, "2.0.0")
+            },
+            Pending {
+                copy: Some(paths.root().join("backup\\aggiornamento-1\\..\\..\\altro")),
+                ..pending(&paths, "2.0.0")
+            },
+            pending(&paths, "2.0.0 testo"),
+        ];
+        for mut p in bad {
+            p.starts = 99;
+            p.restoring = true;
+            p.save(&paths).unwrap();
+            assert!(!being_watched(&paths));
+            assert_eq!(on_start(&paths, false), Start::Normal);
+            assert!(!pending_path(&paths).exists());
+        }
+        let _ = std::fs::remove_dir_all(paths.root());
+    }
+
+    #[test]
+    fn copies_never_hold_keys() {
+        let paths = temp("chiavi");
+        for f in ["vault.key", "sync.key", "settings.toml"] {
+            std::fs::write(paths.root().join(f), "x").unwrap();
+        }
+        drop(storage::Db::open(&paths.db()).unwrap());
+        let copy = copy_data(&paths, "aggiornamento-1.0.0-1").unwrap();
+        assert!(copy.join("settings.toml").exists());
+        assert!(!copy.join("vault.key").exists() && !copy.join("sync.key").exists());
+        // copie delle versioni precedenti
+        std::fs::write(copy.join("vault.key"), "x").unwrap();
+        forget_in_copies(paths.root(), "vault.key");
+        assert!(!copy.join("vault.key").exists() && copy.join("settings.toml").exists());
+        assert!(paths.root().join("vault.key").exists());
+        let _ = std::fs::remove_dir_all(paths.root());
     }
 
     #[test]

@@ -26,6 +26,36 @@ pub(crate) struct Shield {
     learned: Option<usize>,
 }
 
+/// L'ultima pagina web visitata nella scheda prima di arrivare sul sito di `here`.
+fn page_before(history: &[String], at: usize, here: &str) -> Option<String> {
+    let place = site(&host_of(here));
+    history
+        .iter()
+        .take(at + 1)
+        .rev()
+        .find(|u| crate::webapps::is_web(u) && site(&host_of(u)) != place)
+        .cloned()
+}
+
+#[cfg(test)]
+#[test]
+fn going_back_leaves_the_fake_site() {
+    let h = |l: &[&str]| -> Vec<String> { l.iter().map(|s| s.to_string()).collect() };
+    let bad = "https://paypal.com.verifica.example/login";
+    let list = h(&[
+        "https://prima.example/a",
+        "https://buona.example/",
+        bad,
+        bad,
+    ]);
+    let back = |at| page_before(&list, at, bad);
+    assert_eq!(back(3).as_deref(), Some("https://buona.example/"));
+    // la voce del sito falso non e' ancora in cronologia
+    assert_eq!(back(1).as_deref(), Some("https://buona.example/"));
+    assert_eq!(page_before(&h(&["chrust://newtab", bad]), 1, bad), None);
+    assert_eq!(page_before(&[], 0, bad), None);
+}
+
 impl BrowserApp {
     fn shield_file(&self) -> PathBuf {
         self.paths.root().join("siti.bin")
@@ -195,6 +225,31 @@ impl BrowserApp {
         self.shell.close_info_bar(&format!("shield{tab}"));
     }
 
+    /// Finestra chiesta da una pagina senza un gesto della persona: un avviso solo per scheda,
+    /// cosi' una raffica non produce nulla.
+    pub(super) fn popup_blocked(&mut self, tab: TabId, url: &str) {
+        let Some(from) = self.model.tab(tab).map(|t| host_of(&t.url)) else {
+            return;
+        };
+        if !crate::webapps::is_web(url) || !self.visible_ids().contains(&tab) {
+            return;
+        }
+        let shown = |h: &str| ui::safe_text::elide_start(&ui::safe_text::clean(h), 40);
+        let arg = format!("{tab}\t{from}\t{url}");
+        self.shell.info_bar(ui::shell::InfoBar::new(
+            &format!("popup{tab}"),
+            &format!(
+                "{} voleva aprire una finestra: {}",
+                shown(&from),
+                shown(&host_of(url))
+            ),
+            &[
+                ("Apri", Action::cmd("shield_popup", &arg)),
+                ("Consenti sempre", Action::cmd("shield_popups", &arg)),
+            ],
+        ));
+    }
+
     pub(super) fn shield_command(&mut self, name: &str, arg: &str) {
         let (tab, rest) = arg.split_once('\t').unwrap_or((arg, ""));
         let tab: TabId = tab.parse().unwrap_or(0);
@@ -216,8 +271,15 @@ impl BrowserApp {
             }
             "shield_back" => {
                 self.shield_clear(tab);
-                if self.engine.can_go_back(tab) {
-                    let _ = self.engine.go_back(tab);
+                // l'ultima pagina di un altro sito, dalla cronologia di Chrust: quella del motore un
+                // istante dopo l'arrivo puo' non essere aggiornata, e il sito puo' riempirla di
+                // voci sue per non lasciar uscire
+                let before = self
+                    .model
+                    .tab(tab)
+                    .and_then(|t| page_before(&t.nav_history, t.nav_idx, &t.url));
+                if let Some(url) = before {
+                    self.navigate_tab(tab, &url);
                 } else {
                     // nessuna pagina prima: al suo posto una scheda nuova
                     self.open_url(NEWTAB_URL, false);
@@ -231,6 +293,34 @@ impl BrowserApp {
                     self.open_from(tab, &format!("https://{r}/"), false);
                     self.close_tab(tab);
                 }
+            }
+            "shield_popups" | "shield_popup" => {
+                // "scheda\thost\tindirizzo": la finestra bloccata si apre con la stessa
+                // identita' della scheda che l'ha chiesta
+                let mut parts = arg.splitn(3, '\t');
+                let tab: TabId = parts.next().and_then(|t| t.parse().ok()).unwrap_or(0);
+                let place = site(parts.next().unwrap_or(""));
+                let url = parts.next().unwrap_or("").to_string();
+                if name == "shield_popups" && !place.is_empty() {
+                    // da ora il sito puo' aprire finestre da solo
+                    let list = &mut self.feat.settings.popup_sites;
+                    if !list.contains(&place) {
+                        list.push(place);
+                    }
+                    self.engine.set_popup_sites(list);
+                    self.feat.save();
+                    self.refresh_settings_view();
+                }
+                if crate::webapps::is_web(&url) && self.model.tab(tab).is_some() {
+                    self.open_from(tab, &url, false);
+                }
+            }
+            "shield_popups_forget" => {
+                self.feat.settings.popup_sites.clear();
+                self.engine.set_popup_sites(&[]);
+                self.feat.save();
+                self.refresh_settings_view();
+                self.shell.notice = Some("I popup sono di nuovo bloccati ovunque".into());
             }
             "shield_forget" => {
                 self.feat.settings.trusted_sites.clear();

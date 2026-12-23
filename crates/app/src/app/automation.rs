@@ -417,6 +417,10 @@ impl BrowserApp {
                     if moved.is_some() {
                         continue;
                     }
+                    if !self.folder_confirmed(folder) {
+                        self.log_rule(&v, "non spostato: cartella mai scelta su questo PC".into());
+                        continue;
+                    }
                     let did = match move_file(path, Path::new(folder)) {
                         Ok(to) => {
                             let text = format!("spostato in {}", to.display());
@@ -434,6 +438,36 @@ impl BrowserApp {
             }
         }
         moved
+    }
+
+    /// La cartella e' stata scelta su questo PC (salvando una regola da qui)?
+    fn folder_confirmed(&self, folder: &str) -> bool {
+        let key = rules::folder_key(folder);
+        self.feat.settings.rule_folders.contains(&key)
+    }
+
+    /// Cartelle delle regole che questo PC non ha mai confermato.
+    pub(super) fn unconfirmed_folders(&self) -> Vec<String> {
+        let all = self.auto.rules.iter().flat_map(|r| &r.then);
+        all.filter_map(|a| match a {
+            Act::MoveDownload { folder } if !self.folder_confirmed(folder) => Some(folder.clone()),
+            _ => None,
+        })
+        .collect()
+    }
+
+    /// Le cartelle di tutte le regole presenti diventano confermate: la persona le ha appena
+    /// salvate da qui, oppure erano gia' in uso prima che esistesse la conferma.
+    pub(super) fn confirm_rule_folders(&mut self) {
+        let new: Vec<String> = self
+            .unconfirmed_folders()
+            .iter()
+            .map(|f| rules::folder_key(f))
+            .collect();
+        self.feat.settings.rule_folders.extend(new);
+        self.feat.settings.rule_folders.sort();
+        self.feat.settings.rule_folders.dedup();
+        self.feat.save();
     }
 
     /// Esegue un'azione ammessa. Qui passano solo operazioni gia' disponibili nei menu.
@@ -700,6 +734,18 @@ impl BrowserApp {
             return;
         }
         self.auto.guard.reset(&rule.id);
+        // salvata da qui: la sua cartella vale su questo PC
+        if let Some(Act::MoveDownload { folder }) = rule
+            .then
+            .iter()
+            .find(|a| matches!(a, Act::MoveDownload { .. }))
+        {
+            let key = rules::folder_key(folder);
+            if !self.feat.settings.rule_folders.contains(&key) {
+                self.feat.settings.rule_folders.push(key);
+                self.feat.save();
+            }
+        }
         match old {
             Some(i) => self.auto.rules[i] = rule,
             None => self.auto.rules.push(rule),

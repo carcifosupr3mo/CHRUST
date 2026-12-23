@@ -109,6 +109,62 @@ pub struct Bundle {
     pub wipes: Vec<Wipe>,
 }
 
+/// Tolleranza per gli orologi non allineati: oltre, una data e' "nel futuro".
+const CLOCK_SLACK: i64 = 86_400_000;
+/// Visite di una pagina credibili per una persona.
+const MAX_VISITS: i64 = 100_000;
+const MAX_URL: usize = 4096;
+
+fn is_web(url: &str) -> bool {
+    (url.starts_with("https://") || url.starts_with("http://")) && url.len() <= MAX_URL
+}
+
+impl Bundle {
+    /// Da chiamare su ogni pacchetto prima di unirlo. Vince la data piu' recente: una data nel
+    /// futuro vincerebbe per sempre su modifiche ed eliminazioni di tutti i PC, e una visita
+    /// datata oltre "adesso" non sarebbe coperta da nessuna cancellazione. Percio' le date si
+    /// fermano a `now` piu' un giorno; restano solo indirizzi web e contatori credibili.
+    pub fn sanitize(&mut self, now: i64) {
+        let cap = now.saturating_add(CLOCK_SLACK);
+        let clamp = |t: &mut i64| *t = (*t).min(cap);
+        self.bookmarks
+            .retain(|b| b.url.as_deref().is_none_or(is_web));
+        self.bookmarks
+            .iter_mut()
+            .for_each(|b| clamp(&mut b.updated_at));
+        self.history
+            .retain(|v| is_web(&v.url) && (0..=cap).contains(&v.last_visit));
+        for v in &mut self.history {
+            v.visits = v.visits.clamp(1, MAX_VISITS);
+        }
+        self.permissions
+            .iter_mut()
+            .for_each(|p| clamp(&mut p.updated_at));
+        for d in self.devices.values_mut() {
+            clamp(&mut d.updated_at);
+            // si aprono con un clic: un `file://server/...` farebbe collegare a quel server
+            d.tabs.retain(|(_, url)| is_web(url));
+        }
+        self.userscripts
+            .values_mut()
+            .for_each(|s| clamp(&mut s.updated_at));
+        for s in [&mut self.settings, &mut self.theme, &mut self.google_client]
+            .into_iter()
+            .flatten()
+        {
+            clamp(&mut s.updated_at);
+        }
+        for e in self.vault.iter_mut().flatten() {
+            clamp(&mut e.updated_at);
+        }
+        self.records
+            .values_mut()
+            .for_each(|r| clamp(&mut r.updated_at));
+        self.wipes.retain(|w| (0..=cap).contains(&w.from));
+        self.wipes.iter_mut().for_each(|w| clamp(&mut w.to));
+    }
+}
+
 /// A parita' di data decide il contenuto, cosi' tutti i PC scelgono lo stesso.
 fn wins<T: Serialize + PartialEq>(new: &T, cur: &T, stamp: impl Fn(&T) -> i64) -> bool {
     match stamp(new).cmp(&stamp(cur)) {

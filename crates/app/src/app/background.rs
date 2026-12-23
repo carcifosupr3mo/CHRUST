@@ -156,6 +156,11 @@ impl BrowserApp {
         if self.bg.in_tray && !self.ext_urls.is_empty() {
             self.show_window(ctx);
         }
+        if crate::winstyle::take_session_lock() {
+            tracing::info!("sessione di Windows bloccata: archivio password chiuso");
+            self.lib.session_locked();
+        }
+        self.drop_stale_login();
         // richiesta di permesso di una scheda chiusa o crashata: la barra non resta appesa
         if let Some((tab, _)) = &self.shell.permission_prompt
             && self.model.tab(*tab).is_none()
@@ -175,6 +180,10 @@ impl BrowserApp {
             self.apply_engine_events();
             self.run_finished_tasks();
             self.poll_cloud();
+            // appunti da svuotare e archivio da bloccare non aspettano che la finestra torni
+            if let Some(n) = self.lib.timers(ctx) {
+                self.shell.notice = Some(n);
+            }
             if self.res.poll() {
                 self.timeline_tick();
                 self.engine.housekeeping();

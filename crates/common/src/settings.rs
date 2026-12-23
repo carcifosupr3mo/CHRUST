@@ -136,7 +136,23 @@ pub const WORKSPACE_KEYS: [&str; 15] = [
 
 /// Voci che riguardano questo PC e non si sincronizzano: percorsi, limiti di memoria, schermo,
 /// stato interno, memoria personale. Quelle dei workspace viaggiano con il loro workspace.
-pub const LOCAL_KEYS: [&str; 28] = [
+/// Anche le protezioni restano di ogni PC: un altro PC (o chi ne ha preso il posto) non deve
+/// poterle spegnere qui, ne' decidere quali cartelle e quali script valgono su questo.
+pub const LOCAL_KEYS: [&str; 42] = [
+    "popup_sites",
+    "https_only",
+    "fraud_shield",
+    "trusted_sites",
+    "auto_update",
+    "update_guard",
+    "safe_mode_auto",
+    "ask_download_path",
+    "adblock_enabled",
+    "adblock_disabled_sites",
+    "tracking_prevention",
+    "vault_lock_minutes",
+    "rule_folders",
+    "pending_scripts",
     "workspaces",
     "active_workspace",
     "identities",
@@ -166,6 +182,41 @@ pub const LOCAL_KEYS: [&str; 28] = [
     "claude_model",
     "claude_sites",
 ];
+
+pub const SYNC_PASSWORD_SHORT: &str =
+    "La password di sincronizzazione deve avere almeno 8 caratteri.";
+
+/// La password che protegge cio' che va su Drive (password comprese): mai meno di 8 caratteri.
+pub fn sync_password_ok(master: &str) -> bool {
+    master.chars().count() >= 8
+}
+
+/// Il file delle impostazioni contiene gia' la voce `key` (false anche se il file manca).
+pub fn file_has_key(path: &Path, key: &str) -> bool {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| t.parse::<toml::Table>().ok())
+        .is_some_and(|t| t.contains_key(key))
+}
+
+impl WorkspaceDef {
+    /// Workspace ricevuto da un altro PC: pagina di avvio e motore di ricerca personale valgono
+    /// solo se sono indirizzi web. Gli altri si tolgono e resta il valore predefinito.
+    pub fn keep_web_addresses(&mut self) {
+        let web = |s: &str| s.starts_with("https://") || s.starts_with("http://");
+        let bad = |key: &str, v: &toml::Value| match (key, v.as_str().map(str::trim)) {
+            (_, None) => true,
+            (_, Some("")) => false,
+            ("startup_url", Some(s)) => !web(s) && s.contains(':'),
+            (_, Some(s)) => !web(s),
+        };
+        for key in ["startup_url", "search_custom"] {
+            if self.prefs.get(key).is_some_and(|v| bad(key, v)) {
+                self.prefs.remove(key);
+            }
+        }
+    }
+}
 
 /// Il testo e' un file TOML leggibile.
 pub fn is_toml(text: &str) -> bool {
@@ -369,6 +420,12 @@ pub struct Settings {
     pub claude_model: String,
     /// Siti che Claude puo' usare senza chiederlo ogni volta.
     pub claude_sites: Vec<String>,
+    /// Siti che possono aprire finestre anche senza un clic.
+    pub popup_sites: Vec<String>,
+    /// Cartelle in cui una regola puo' spostare i download: solo quelle scelte su questo PC.
+    pub rule_folders: Vec<String>,
+    /// Script e stili arrivati da un altro PC e non ancora accesi qui (nomi dei file).
+    pub pending_scripts: Vec<String>,
     /// Etichetta della pillola di Claude (vuota = solo icona).
     pub assistant_label: String,
     /// Saluto sopra la ricerca nella Home (vuoto = nessuno).
@@ -498,6 +555,9 @@ impl Default for Settings {
             claude: true,
             claude_model: "sonnet".into(),
             claude_sites: Vec::new(),
+            popup_sites: Vec::new(),
+            rule_folders: Vec::new(),
+            pending_scripts: Vec::new(),
             assistant_label: "Claude".into(),
             home_greeting: String::new(),
             url_placeholder: String::new(),
@@ -853,6 +913,59 @@ mod tests {
         assert!(!c.notifications);
         assert_eq!(c.shared_values().len(), shared.len());
         assert_eq!((c.dark_mode, c.download_dir), (b.dark_mode, b.download_dir));
+    }
+
+    /// Un altro PC non spegne le protezioni di questo, ne' sceglie cartelle e script.
+    #[test]
+    fn protections_do_not_travel() {
+        let shared = Settings::default().shared_values();
+        let attack = [
+            ("https_only", "v = false"),
+            ("fraud_shield", "v = false"),
+            ("trusted_sites", "v = ['truffa.example']"),
+            ("auto_update", "v = false"),
+            ("update_guard", "v = false"),
+            ("safe_mode_auto", "v = false"),
+            ("ask_download_path", "v = false"),
+            ("adblock_enabled", "v = false"),
+            ("adblock_disabled_sites", "v = ['*']"),
+            ("tracking_prevention", "v = 'none'"),
+            ("vault_lock_minutes", "v = 0"),
+            ("rule_folders", "v = ['c:\\\\']"),
+            ("pending_scripts", "v = []"),
+        ];
+        for (k, _) in attack {
+            assert!(!shared.contains_key(k), "{k} viaggia ancora");
+        }
+        let mine = Settings {
+            pending_scripts: vec!["a.js".into()],
+            ..Settings::default()
+        };
+        assert_eq!(mine.with_shared(&attack), mine);
+    }
+
+    #[test]
+    fn workspaces_from_elsewhere_keep_only_web_addresses() {
+        let prefs = |start: &str, search: &str| {
+            let mut w = WorkspaceDef::personal();
+            w.prefs.insert("startup_url".into(), start.into());
+            w.prefs.insert("search_custom".into(), search.into());
+            w.keep_web_addresses();
+            (
+                w.prefs.contains_key("startup_url"),
+                w.prefs.contains_key("search_custom"),
+            )
+        };
+        assert_eq!(
+            prefs("https://a.test/", "https://s.test/?q=%s"),
+            (true, true)
+        );
+        assert_eq!(prefs("scuola.test", ""), (true, true));
+        assert_eq!(
+            prefs("file:///C:/x.html", "javascript:alert(1)//%s"),
+            (false, false)
+        );
+        assert_eq!(prefs("javascript:alert(1)", "s.test/?q=%s"), (false, false));
     }
 
     #[test]

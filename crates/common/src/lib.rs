@@ -8,6 +8,7 @@ pub mod logging;
 pub mod messages;
 pub mod paths;
 pub mod settings;
+pub mod sys;
 
 /// Product name: single place to rename the application.
 pub const APP_NAME: &str = "Chrust";

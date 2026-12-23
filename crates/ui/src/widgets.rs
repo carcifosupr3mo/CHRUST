@@ -382,6 +382,26 @@ pub fn chip(ui: &mut Ui, c: &Colors, text: &str) -> bool {
 }
 
 /// Badge colorato di stato.
+/// Un nome di file che sta in `max_w`: ripulito dai caratteri ingannevoli e accorciato al
+/// centro, cosi' l'estensione vera resta visibile.
+pub fn fit_file_name(p: &egui::Painter, name: &str, font: &FontId, max_w: f32) -> String {
+    let name = crate::safe_text::elide_middle(&crate::safe_text::clean(name), 200);
+    let width = |s: &str| {
+        p.layout_no_wrap(s.to_string(), font.clone(), Color32::WHITE)
+            .size()
+            .x
+    };
+    let mut n = name.chars().count();
+    let mut shown = name.clone();
+    let mut w = width(&shown);
+    while w > max_w && n > 8 {
+        n = ((n as f32 * max_w / w) as usize).clamp(8, n - 1);
+        shown = crate::safe_text::elide_middle(&name, n);
+        w = width(&shown);
+    }
+    shown
+}
+
 pub fn badge(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) {
     let font = FontId::proportional(11.5);
     let g = ui

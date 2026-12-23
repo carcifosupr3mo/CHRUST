@@ -107,6 +107,9 @@ impl Projects {
     }
 }
 
+/// Cio' che sparisce con un progetto, una nota o un elemento: anche dalle copie di sicurezza.
+const PROJECT_TABLES: &[&str] = &["projects", "project_notes", "project_items"];
+
 impl BrowserApp {
     pub(crate) fn load_projects(&mut self) {
         self.query(
@@ -197,6 +200,7 @@ impl BrowserApp {
                 self.projects.notes.retain(|n| n.id != id);
                 self.projects.note.clear();
                 self.query(move |db| db.project_note_delete(&id), |_, ()| {});
+                self.erased(PROJECT_TABLES);
             }
             "project_add_page" => {
                 let page = self.last_web_tab();
@@ -230,6 +234,7 @@ impl BrowserApp {
                         move |db| db.project_item_remove(&shown, &kind, &target),
                         |_, ()| {},
                     );
+                    self.erased(PROJECT_TABLES);
                 }
             }
             "project_item" => self.project_item_open(arg),
@@ -561,6 +566,7 @@ impl BrowserApp {
         self.projects.note.clear();
         let id = id.to_string();
         self.query(move |db| db.project_delete(&id), |_, ()| {});
+        self.erased(PROJECT_TABLES);
     }
 
     // ---- materiale ---------------------------------------------------------------------------
@@ -1068,6 +1074,7 @@ fn export_files(
     section(
         "Segnalibri",
         of("segnalibro")
+            .filter(|i| crate::webapps::is_web(&i.target))
             .map(|i| format!("- {}", mdexport::link(&i.title, &i.target)))
             .collect(),
     );
@@ -1100,7 +1107,7 @@ fn export_files(
             format!("Pagine/{name}.md"),
             format!(
                 "---\nurl: {}\nsalvata: {}\n---\n\n{}\n",
-                json!(d.row.url),
+                json!(Some(&d.row.url).filter(|u| crate::webapps::is_web(u))),
                 json!(when(d.row.at)),
                 mdexport::from_page(&d.text, &d.kinds, &marks)
             ),
@@ -1146,12 +1153,23 @@ mod tests {
             text: "testo".into(),
             at: 0,
         };
-        let items = [ProjectItem {
-            kind: "download".into(),
-            target: "C:\\Scaricati\\a b.pdf".into(),
-            title: "a b.pdf".into(),
+        let bookmark = |target: &str| ProjectItem {
+            kind: "segnalibro".into(),
+            target: target.into(),
+            title: "Segno".into(),
             at: 0,
-        }];
+        };
+        let items = [
+            ProjectItem {
+                kind: "download".into(),
+                target: "C:\\Scaricati\\a b.pdf".into(),
+                title: "a b.pdf".into(),
+                at: 0,
+            },
+            bookmark("https://b.example/"),
+            bookmark("file:///C:/Windows/System32/calc.exe"),
+            bookmark("javascript://%0Aalert(1)"),
+        ];
         let f = export_files(&p, &[note("Idee"), note("idee")], &items, &[]);
         let names: Vec<&str> = f.iter().map(|x| x.0.as_str()).collect();
         assert_eq!(names, ["Tesi bozza.md", "Note/Idee.md", "Note/idee 2.md"]);
@@ -1159,5 +1177,8 @@ mod tests {
         assert!(f[0].1.contains("- [Uno](https://a.example/)"));
         assert!(!f[0].1.contains("chrust://"));
         assert!(f[0].1.contains("(file:///C:/Scaricati/a%20b.pdf)"));
+        // un segnalibro arrivato da fuori con un altro schema non diventa un collegamento
+        assert!(f[0].1.contains("- [Segno](https://b.example/)"));
+        assert!(!f[0].1.contains("calc.exe") && !f[0].1.contains("javascript:"));
     }
 }

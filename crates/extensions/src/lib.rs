@@ -10,6 +10,8 @@ const MAX_BYTES: u64 = 300 * 1024 * 1024;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Manifest {
+    /// Identificativo fissato dal campo `key`, se c'e'.
+    pub key_id: Option<String>,
     pub name: String,
     pub version: String,
     pub description: String,
@@ -167,6 +169,7 @@ pub fn read(dir: &Path) -> Result<Manifest, String> {
     let mut optional = strings(&m["optional_permissions"]);
     optional.extend(strings(&m["optional_host_permissions"]));
     Ok(Manifest {
+        key_id: key_id(&m["key"])?,
         name,
         version,
         description: shown(&text(&m["description"]), 300),
@@ -178,12 +181,55 @@ pub fn read(dir: &Path) -> Result<Manifest, String> {
     })
 }
 
-/// Un modello di indirizzi che vale per qualunque sito.
+/// L'identificativo che il motore ricava dal campo `key` del manifest: due cartelle con la stessa
+/// chiave sono, per lui, la stessa estensione, con gli stessi dati. Una chiave che non si capisce
+/// non si accetta: non si saprebbe di chi prende il posto.
+fn key_id(key: &Value) -> Result<Option<String>, String> {
+    use base64::Engine;
+    use sha2::{Digest, Sha256};
+    if key.is_null() {
+        return Ok(None);
+    }
+    let bad = || "il campo \"key\" del manifest non e' valido".to_string();
+    let text: String = key
+        .as_str()
+        .ok_or_else(bad)?
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .collect();
+    let raw = base64::engine::general_purpose::STANDARD
+        .decode(text)
+        .ok()
+        .filter(|r| !r.is_empty())
+        .ok_or_else(bad)?;
+    let id = Sha256::digest(&raw)
+        .iter()
+        .take(16)
+        .flat_map(|b| [b >> 4, b & 15])
+        .map(|n| char::from(b'a' + n))
+        .collect();
+    Ok(Some(id))
+}
+
+/// Un modello di indirizzi che vale per qualunque sito, o per tutti quelli di un dominio di
+/// primo livello (`*://*.com/*`).
 fn everywhere(pattern: &str) -> bool {
-    pattern == "<all_urls>"
-        || pattern
-            .split_once("://")
-            .is_some_and(|(_, rest)| rest.split('/').next() == Some("*"))
+    const TWO_LEVELS: [&str; 10] = [
+        "co.uk", "org.uk", "gov.uk", "com.au", "com.br", "co.jp", "co.in", "com.tr", "com.mx",
+        "co.za",
+    ];
+    if pattern == "<all_urls>" {
+        return true;
+    }
+    let Some((_, rest)) = pattern.split_once("://") else {
+        return false;
+    };
+    let host = rest.split('/').next().unwrap_or("");
+    let host = host.split(':').next().unwrap_or("").to_ascii_lowercase();
+    host == "*"
+        || host
+            .strip_prefix("*.")
+            .is_some_and(|d| !d.contains('.') || TWO_LEVELS.contains(&d))
 }
 
 /// Cosa puo' fare, dal piu' delicato, in parole semplici.
@@ -267,14 +313,31 @@ pub fn explain(m: &Manifest) -> Vec<(Risk, String)> {
     out.extend(m.permissions.iter().map(|p| explained(p)));
     if !m.optional.is_empty() {
         let wide = m.optional.iter().any(|p| everywhere(p));
-        out.push((
-            if wide { Risk::Medium } else { Risk::Low },
-            if wide {
-                "In seguito potrebbe chiedere l'accesso a tutti i siti".into()
-            } else {
-                "In seguito potrebbe chiedere altri permessi".into()
-            },
-        ));
+        // gli stessi giudizi dei permessi chiesti subito: "facoltativo" non vuol dire innocuo
+        let mut serious: Vec<String> = m
+            .optional
+            .iter()
+            .filter(|p| !p.contains("://") && *p != "<all_urls>")
+            .map(|p| explained(p))
+            .filter(|(r, _)| *r == Risk::High)
+            .map(|(_, t)| t.to_lowercase())
+            .collect();
+        serious.sort();
+        serious.dedup();
+        if wide {
+            serious.insert(0, "l'accesso a tutti i siti".into());
+        }
+        out.push(if serious.is_empty() {
+            (
+                Risk::Low,
+                "In seguito potrebbe chiedere altri permessi".into(),
+            )
+        } else {
+            (
+                Risk::High,
+                format!("In seguito potrebbe chiedere: {}", serious.join("; ")),
+            )
+        });
     }
     out.sort();
     out.dedup();
@@ -464,6 +527,36 @@ mod tests {
             );
         }
         assert!(!everywhere("*://*.example.com/*"));
+        for p in [
+            "*://*.com/*",
+            "https://*:8443/*",
+            "*://*.it/",
+            "*://*.co.uk/*",
+        ] {
+            assert!(everywhere(p), "{p}");
+        }
+        for optional in ["debugger", "*://*.com/*", "nativeMessaging"] {
+            let m = Manifest {
+                optional: vec![optional.into()],
+                ..Manifest::default()
+            };
+            assert_eq!(explain(&m)[0].0, Risk::High, "{optional}");
+        }
+    }
+
+    #[test]
+    fn the_key_decides_who_the_extension_is() {
+        // valore noto: SHA-256("chiave") = b0..., prime 16 coppie, da 0-f ad a-p
+        let id = |k: &str| key_id(&Value::from(k));
+        let a = id("Y2hpYXZl").unwrap().unwrap();
+        assert!(a.len() == 32 && a.bytes().all(|b| (b'a'..=b'p').contains(&b)));
+        assert_eq!(id(" Y2hp\nYXZl ").unwrap().unwrap(), a);
+        assert_ne!(id("Y2hpYXZm").unwrap().unwrap(), a);
+        assert_eq!(key_id(&Value::Null).unwrap(), None);
+        for bad in ["", "non base64!", "-----BEGIN PUBLIC KEY-----"] {
+            assert!(id(bad).is_err(), "{bad}");
+        }
+        assert!(key_id(&Value::from(3)).is_err());
     }
 
     #[test]

@@ -255,6 +255,7 @@ impl BrowserApp {
             if !w.has_safe_id() {
                 continue;
             }
+            w.keep_web_addresses();
             changed = true;
             let active = w.id == self.model.active_ws;
             let snapshot = self.feat.settings.workspace_snapshot();
@@ -323,10 +324,19 @@ impl BrowserApp {
             });
         }
         self.set_rule_values(list);
+        // la cartella di una regola la decide questo PC: vedi `download_rules`
+        if !self.unconfirmed_folders().is_empty() {
+            self.shell.notice = Some(
+                "Una regola arrivata da un altro PC sposta i download in una cartella mai \
+                 usata qui: per farla valere aprila e salvala da questo PC."
+                    .into(),
+            );
+        }
     }
 
     fn apply_file_records(&mut self, news: &[(&str, Option<&str>)]) {
         let mut scripts = false;
+        let mut waiting = false;
         for (k, v) in news {
             let path = if let Some(n) = k.strip_prefix("script:") {
                 safe_file_name(n, ".js").then(|| self.paths.userscripts().join(n))
@@ -343,6 +353,21 @@ impl BrowserApp {
                 continue;
             };
             scripts |= *k != "theme";
+            // uno script deciso da un altro PC non gira qui finche' non lo si accende qui
+            if let Some(name) = k.strip_prefix("script:").or_else(|| k.strip_prefix("css:")) {
+                let pending = &mut self.feat.settings.pending_scripts;
+                let same = |t: &str| std::fs::read(&path).is_ok_and(|old| old == t.as_bytes());
+                match v {
+                    None => pending.retain(|n| n != name),
+                    Some(t) if !same(t) => {
+                        if !pending.iter().any(|n| n == name) {
+                            pending.push(name.to_string());
+                        }
+                        waiting = true;
+                    }
+                    Some(_) => {}
+                }
+            }
             let r = match v {
                 Some(t) => common::fsutil::write_atomic(&path, t.as_bytes()),
                 None => std::fs::remove_file(&path),
@@ -352,8 +377,16 @@ impl BrowserApp {
             }
         }
         if scripts {
+            self.feat.save();
             self.apply_dark_scripts();
             self.refresh_settings_view();
+        }
+        if waiting {
+            self.shell.notice = Some(
+                "Script arrivati da un altro PC: restano spenti finche' non li accendi in \
+                 Impostazioni."
+                    .into(),
+            );
         }
     }
 
@@ -376,9 +409,8 @@ impl BrowserApp {
         match name {
             "sync_enable" => {
                 let master = v["master"].as_str().unwrap_or("").to_string();
-                if master.chars().count() < 8 {
-                    self.shell.google.sync_status =
-                        "La password di sincronizzazione deve avere almeno 8 caratteri.".into();
+                if !common::settings::sync_password_ok(&master) {
+                    self.shell.google.sync_status = common::settings::SYNC_PASSWORD_SHORT.into();
                 } else {
                     self.shell.google.sync_status = "Collegamento in corso...".into();
                     self.cloud.send(Cmd::SyncEnable { master });
