@@ -208,12 +208,15 @@ pub(super) fn drive(t: &mut SelfTest, app: &mut BrowserApp) {
             t.next();
         }
         _ => {
+            let detail = app.model.active_tab().map_or(String::new(), |x| {
+                format!("{} {:?} {}", x.url, x.nav_history, x.nav_idx)
+            });
             let ok = fraud.is_none()
                 && app
                     .model
                     .active_tab()
                     .is_some_and(|x| x.url.ends_with("/page1.html"));
-            if until(t, ok, "torna_indietro_ancora", String::new()) {
+            if until(t, ok, "torna_indietro_ancora", detail) {
                 t.finish();
             }
         }

@@ -26,14 +26,23 @@ pub(crate) struct Shield {
     learned: Option<usize>,
 }
 
-/// L'ultima pagina web visitata nella scheda prima di arrivare sul sito di `here`.
-fn page_before(history: &[String], at: usize, here: &str) -> Option<String> {
+/// L'ultima pagina web visitata nella scheda prima di arrivare sul sito di `here`, saltando gli
+/// altri siti falsi: a una truffa si arriva spesso passando da un'altra.
+fn page_before(
+    history: &[String],
+    at: usize,
+    here: &str,
+    fake: impl Fn(&str) -> bool,
+) -> Option<String> {
     let place = site(&host_of(here));
     history
         .iter()
         .take(at + 1)
         .rev()
-        .find(|u| crate::webapps::is_web(u) && site(&host_of(u)) != place)
+        .find(|u| {
+            let host = host_of(u);
+            crate::webapps::is_web(u) && site(&host) != place && !fake(u)
+        })
         .cloned()
 }
 
@@ -48,12 +57,20 @@ fn going_back_leaves_the_fake_site() {
         bad,
         bad,
     ]);
-    let back = |at| page_before(&list, at, bad);
+    let fake = |url: &str| url.contains("paypa1");
+    let back = |at| page_before(&list, at, bad, fake);
     assert_eq!(back(3).as_deref(), Some("https://buona.example/"));
     // la voce del sito falso non e' ancora in cronologia
     assert_eq!(back(1).as_deref(), Some("https://buona.example/"));
-    assert_eq!(page_before(&h(&["chrust://newtab", bad]), 1, bad), None);
-    assert_eq!(page_before(&[], 0, bad), None);
+    assert_eq!(
+        page_before(&h(&["chrust://newtab", bad]), 1, bad, fake),
+        None
+    );
+    assert_eq!(page_before(&[], 0, bad, fake), None);
+    // arrivati da un altro sito falso: si salta anche quello
+    let chain = h(&["https://buona.example/", "https://paypa1.example/", bad]);
+    let out = page_before(&chain, 2, bad, fake);
+    assert_eq!(out.as_deref(), Some("https://buona.example/"));
 }
 
 impl BrowserApp {
@@ -107,7 +124,7 @@ impl BrowserApp {
     fn shield_host(&self, url: &str) -> (String, bool) {
         let host = host_of(url);
         // le pagine del selftest stanno su `<dominio>.localhost`
-        if self.test.is_some()
+        if crate::is_selftest()
             && let Some(h) = host.strip_suffix(".localhost")
         {
             return (h.to_string(), true);
@@ -129,11 +146,14 @@ impl BrowserApp {
         {
             return;
         }
-        if let Some(v) = lookalike::check(&host, https, &self.shield.known, true)
-            && v.level == Level::Danger
-        {
+        if let Some(v) = self.shield_fake(&host, https) {
             self.shield_cover(tab, &host, &v);
         }
+    }
+
+    /// Il giudizio che copre una pagina: `host` si spaccia per un altro sito.
+    fn shield_fake(&self, host: &str, https: bool) -> Option<lookalike::Verdict> {
+        lookalike::check(host, https, &self.shield.known, true).filter(|v| v.level == Level::Danger)
     }
 
     /// `host` imita un sito conosciuto?
@@ -274,10 +294,13 @@ impl BrowserApp {
                 // l'ultima pagina di un altro sito, dalla cronologia di Chrust: quella del motore un
                 // istante dopo l'arrivo puo' non essere aggiornata, e il sito puo' riempirla di
                 // voci sue per non lasciar uscire
-                let before = self
-                    .model
-                    .tab(tab)
-                    .and_then(|t| page_before(&t.nav_history, t.nav_idx, &t.url));
+                let before = self.model.tab(tab).and_then(|t| {
+                    let fake = |url: &str| {
+                        let (host, https) = self.shield_host(url);
+                        self.shield_fake(&host, https).is_some()
+                    };
+                    page_before(&t.nav_history, t.nav_idx, &t.url, fake)
+                });
                 if let Some(url) = before {
                     self.navigate_tab(tab, &url);
                 } else {
