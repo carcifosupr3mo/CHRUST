@@ -137,4 +137,5 @@
 ## Chrust comandato da ogni Claude sul PC (2026-12-25)
 - [x] Pulsante "Collega" per app Claude e Claude Code (terminale, VS Code, scheda Code); Chrust si apre da solo; domanda subito sui siti nuovi; annullare o fermare da Claude ferma Chrust
 - [x] Revisione di sicurezza (4 rilievi, corretti); selftest gruppo `app_claude`
+- [x] Versione 1.9.0 preparata; la firma e la pubblicazione le fa l'autore
 - [ ] Da provare dopo l'installazione: chat dell'app Claude con Chrust chiuso

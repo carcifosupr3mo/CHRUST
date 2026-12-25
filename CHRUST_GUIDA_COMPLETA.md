@@ -1,6 +1,6 @@
 # Chrust — la guida completa
 
-Versione **1.8.0** · aggiornata al 23 dicembre 2026
+Versione **1.9.0** · aggiornata al 25 dicembre 2026
 
 ## Indice
 1. [Che cos'è](#1-che-cosè)
@@ -500,7 +500,7 @@ cargo build --release -p app
 cargo build --release --locked -p app
 ```
 ```powershell
-cargo run --release -p release_sign -- firma --chiave D:\chiavi\chrust.key --exe target\release\Chrust.exe --versione 1.8.0 --uscita dist\da-pubblicare
+cargo run --release -p release_sign -- firma --chiave D:\chiavi\chrust.key --exe target\release\Chrust.exe --versione 1.9.0 --uscita dist\da-pubblicare
 ```
 
 5. Carica nella bozza su GitHub i quattro file preparati in `dist\da-pubblicare` (`Chrust.exe`, `Chrust-Setup.exe`, `Chrust.exe.sha256`, `Chrust.exe.sig`) e premi **Publish release**.
@@ -548,8 +548,15 @@ python scripts/desktop_nascosto.py python scripts/prova_finestre.py
 | 1.6.0 | aggiornamenti firmati, identità, macchina del tempo, memoria, centro di comando, regole, estensioni, siti come app, archivio e lettura, progetti, registratore di azioni, scudo anti-truffa, siti usa e getta, centro multimediale, autodiagnosi |
 | 1.7.0 | schede, gruppi e workspace uguali in tutte le finestre; gruppi salvati; Claude al posto dell'assistente, dal PC e dal telefono |
 | 1.8.0 | revisione di sicurezza completa; popup non richiesti bloccati; Claude chiede prima di portare dati da un sito all'altro; pagine più veloci sui PC con molta RAM; finestra ingrandita che copre tutto lo schermo |
+| 1.9.0 | Chrust si comanda dall'app Claude e da Claude Code nel terminale e in VS Code; "Torna indietro" dello scudo esce davvero dai siti falsi |
 
 ## 18. Cosa è verificato e cosa no
+
+### Verificato sulla 1.9.0
+- `cargo clippy` senza avvisi, 387 test passati. Selftest fase 7: 182 su 182.
+- Gruppi `app_claude` (nuovo), `claude`, `finestre`, `scudo` e `popup` passati per intero sull'eseguibile finale; gli altri non sono stati ripetuti.
+- Il ponte con Claude Code vero (2.1.358): si collega e riceve i 14 strumenti di Chrust.
+- Revisione di sicurezza del nuovo collegamento: 4 rilievi, corretti.
 
 ### Verificato sulla 1.8.0
 - `cargo clippy` senza avvisi, 383 test passati.
@@ -562,6 +569,8 @@ python scripts/desktop_nascosto.py python scripts/prova_finestre.py
 ### Non verificato
 - **Una conversazione vera con Claude e il comando dal telefono:** servono l'accesso dell'autore. Le prove usano un finto Claude che chiama gli strumenti veri. In particolare va controllato una volta, dal telefono, che la sessione non possa eseguire comandi né leggere file del PC.
 - Siti veri con Claude: le prove usano pagine locali.
+- La chat dell'app Claude che comanda Chrust, e Chrust installato che si apre da solo: vanno provati dopo l'aggiornamento.
+- Non ripetuti sulla 1.9.0: aggiornamento e ritorno indietro, guasti provocati, più finestre con Chrust vero, estensioni.
 - Non ripetuta sulla 1.8.0: la modalità sicura con estensioni vere, passata sulla 1.6.0.
 - Le protezioni nuove con siti veri: certificato non valido, avviso di schermo intero e blocco dell'archivio con Win+L sono provati solo in parte dalle prove automatiche.
 - La release firmata su GitHub, che richiede la chiave dell'autore.

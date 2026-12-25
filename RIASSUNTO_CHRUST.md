@@ -1,14 +1,14 @@
 # Chrust — riassunto completo
 
-Aggiornato alla versione **1.8.0** (23 dicembre 2026).
+Aggiornato alla versione **1.9.0** (25 dicembre 2026).
 
 ## 1. Che cos'è
 
 Chrust è un browser per Windows scritto in Rust. Le pagine web sono mostrate con WebView2 e l'interfaccia è disegnata con egui.
 
 - **Codice:** https://github.com/carcifosupr3mo/CHRUST (ramo `main`)
-- **Ultima release pubblicata:** v1.7.0. La 1.8.0 diventa un aggiornamento quando l'autore firma e pubblica la bozza (sezione 7)
-- **Copia locale:** `dist\Chrust.exe` (1.7.0); la 1.8.0 da firmare è in `dist\da-pubblicare`
+- **Ultima release pubblicata:** v1.8.0. La 1.9.0 diventa un aggiornamento quando l'autore firma e pubblica la bozza (sezione 7)
+- **Copia locale:** `dist\Chrust.exe` (1.9.0, da firmare)
 - **Struttura:** `app`, `ui`, `engine`, `common`, `storage`, `vault`, `importer`, `google_hub`, `cloud_sync`, `adblock_ext`, `resource_mgr`, `rules`, `extensions`, `release_sign`
 
 ## 2. Cosa fa oggi
@@ -105,6 +105,14 @@ Tolti su richiesta: assistente IA locale, sincronizzazione senza Google, ponte c
 | Velocità | sui PC con più di 8 GB di RAM le pagine si caricano senza i limiti pensati per risparmiare memoria |
 | Finestra | ingrandita copre sempre tutto lo schermo, anche tra monitor con scale diverse |
 
+## 2 quinquies. Novità della 1.9.0
+
+| Novità | In breve |
+|---|---|
+| Claude ovunque sul PC | pannello Claude, ingranaggio, *Collega*: Chrust si comanda dall'app Claude e da Claude Code (terminale, VS Code). Se è chiuso si apre da solo |
+| Conferme | una sola domanda per ogni sito nuovo; invii e cancellazioni li confermi sempre in Chrust; annullare o fermare vale da entrambe le parti |
+| Scudo anti-truffa | "Torna indietro" esce davvero dai siti falsi |
+
 ## 3. Storia delle versioni
 
 | Versione | Contenuto principale |
@@ -123,6 +131,7 @@ Tolti su richiesta: assistente IA locale, sincronizzazione senza Google, ponte c
 | 1.6.0 | Le novità della sezione 2 bis e la correzione del blocco nella creazione delle pagine |
 | 1.7.0 | Finestre uguali, gruppi salvati, Claude (sezione 2 ter) |
 | 1.8.0 | Revisione di sicurezza, popup bloccati, velocità, finestra ingrandita (sezione 2 quater) |
+| 1.9.0 | Chrust comandato dall'app Claude e da Claude Code (sezione 2 quinquies) |
 
 ## 4. Verifiche sulla 1.8.0
 
@@ -175,6 +184,6 @@ La chiave privata resta solo all'autore: né nel repository né su GitHub.
 
 ## 8. Prossimi passi consigliati
 
-1. Firmare e pubblicare la 1.8.0; provare Claude con l'account vero, anche dal telefono.
+1. Firmare e pubblicare la 1.9.0; provare "Collega" con l'app Claude vera e Claude con l'account vero, anche dal telefono.
 2. Provare la sincronizzazione con un account Google vero su due PC.
 3. Valutare la firma del codice per togliere l'avviso di SmartScreen.
