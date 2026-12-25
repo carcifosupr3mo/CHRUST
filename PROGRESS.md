@@ -133,3 +133,8 @@
 - [x] Audit di tutto il codice con verifica indipendente di ogni rilievo, correzioni e prove nuove
 - [x] Revisione finale delle correzioni (6 rilievi, corretti)
 - [ ] Da pubblicare: serve una versione nuova, firmata dall'autore
+
+## Chrust comandato da ogni Claude sul PC (2026-12-25)
+- [x] Pulsante "Collega" per app Claude e Claude Code (terminale, VS Code, scheda Code); Chrust si apre da solo; domanda subito sui siti nuovi; annullare o fermare da Claude ferma Chrust
+- [x] Revisione di sicurezza (4 rilievi, corretti); selftest gruppo `app_claude`
+- [ ] Da provare dopo l'installazione: chat dell'app Claude con Chrust chiuso

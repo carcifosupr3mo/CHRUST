@@ -55,6 +55,11 @@ pub struct ClaudeState {
     pub sites: Vec<(String, bool)>,
     pub input: String,
     pub show_options: bool,
+    /// L'app Claude e il Claude Code di tutti i giorni comandano Chrust.
+    pub apps_on: bool,
+    pub apps_busy: bool,
+    /// Programmi di Claude trovati sul PC: (nome, collegato oppure perche' no).
+    pub apps: Vec<(String, Result<bool, String>)>,
 }
 
 const MODELS: [(&str, &str); 4] = [
@@ -143,7 +148,7 @@ impl ClaudeState {
             "cl_options",
             Glyph::Gear,
             self.show_options,
-            "Telefono, siti consentiti e modello",
+            "App Claude, telefono, siti consentiti e modello",
         ) {
             self.show_options = !self.show_options;
         }
@@ -151,6 +156,19 @@ impl ClaudeState {
             out.push(Action::cmd("claude_new", ""));
         }
         ui.add_space(6.0);
+        // la domanda puo' venire dall'app Claude: si mostra anche se il pannello non e' pronto
+        if let Some(ask) = &self.ask
+            && (self.ready != Ready::Yes || self.show_options)
+        {
+            Self::question(ui, c, ask, out);
+            ui.add_space(8.0);
+        }
+        if self.show_options {
+            egui::ScrollArea::vertical()
+                .id_salt("cl_options_scroll")
+                .show(ui, |ui| self.options(ui, c, out));
+            return close;
+        }
         match self.ready {
             Ready::Yes => {}
             Ready::Checking => {
@@ -170,6 +188,7 @@ impl ClaudeState {
                     "Chrust usa il Claude Code installato su questo PC, con il tuo account. Installalo, poi torna qui.",
                     ("Come si installa", "claude_guide"),
                 );
+                self.apps_card(ui, c, out);
                 return close;
             }
             Ready::Login => {
@@ -181,14 +200,9 @@ impl ClaudeState {
                     "Claude in Chrust ha un accesso suo, separato dal Claude Code che usi per altro: cosi' non ne eredita strumenti e permessi. Si apre un terminale: segui le istruzioni, poi premi Ricontrolla. Chrust non vede la tua password.",
                     ("Accedi", "claude_login"),
                 );
+                self.apps_card(ui, c, out);
                 return close;
             }
-        }
-        if self.show_options {
-            egui::ScrollArea::vertical()
-                .id_salt("cl_options_scroll")
-                .show(ui, |ui| self.options(ui, c, out));
-            return close;
         }
 
         let input_h = 86.0;
@@ -395,7 +409,61 @@ impl ClaudeState {
             });
     }
 
+    /// Comandare Chrust dall'app Claude, da Claude Code nel terminale e in VS Code.
+    fn apps_card(&self, ui: &mut egui::Ui, c: &Colors, out: &mut Vec<Action>) {
+        widgets::card(ui, c, |ui| {
+            widgets::card_title(ui, c, "Comanda da Claude", None);
+            let text = if self.apps_on {
+                "Scrivi a Claude, per esempio: \"apri in Chrust il sito…\". Se Chrust e' chiuso si apre da solo. Siti nuovi e invii li confermi qui."
+            } else {
+                "Usa Chrust dall'app Claude e da Claude Code, nel terminale o in VS Code. Siti nuovi e invii li confermi sempre qui."
+            };
+            ui.label(RichText::new(text).size(12.5).color(c.text_dim));
+            for (name, state) in self.apps.iter().filter(|_| self.apps_on) {
+                let (text, col) = match state {
+                    Ok(true) => (format!("{name}: collegato"), c.accent),
+                    Ok(false) => (format!("{name}: non collegato"), c.text_dim),
+                    Err(e) => (format!("{name}: {e}"), c.danger()),
+                };
+                ui.label(RichText::new(text).size(12.5).color(col));
+            }
+            if self.apps_on && self.apps.iter().any(|(_, s)| *s == Ok(true)) {
+                ui.label(
+                    RichText::new("La prima volta chiudi del tutto e riapri l'app Claude, e comincia una sessione nuova in Claude Code.")
+                        .size(12.0)
+                        .color(c.text_dim),
+                );
+            }
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                if self.apps_busy {
+                    ui.label(RichText::new("Un momento…").size(12.5).color(c.text_dim));
+                    return;
+                }
+                let done = !self.apps.is_empty() && self.apps.iter().all(|(_, s)| *s == Ok(true));
+                if !self.apps_on || !done {
+                    let label = if self.apps_on { "Riprova" } else { "Collega" };
+                    if widgets::primary_button(ui, c, label).clicked() {
+                        out.push(Action::cmd("claude_apps", "on"));
+                    }
+                }
+                if self.apps_on && widgets::secondary_button(ui, c, "Scollega").clicked() {
+                    out.push(Action::cmd("claude_apps", "off"));
+                }
+            });
+        });
+    }
+
     fn options(&self, ui: &mut egui::Ui, c: &Colors, out: &mut Vec<Action>) {
+        self.apps_card(ui, c, out);
+        if self.ready == Ready::Yes {
+            self.own_options(ui, c, out);
+        }
+        self.sites_card(ui, c, out);
+    }
+
+    /// Cio' che riguarda il Claude Code del pannello.
+    fn own_options(&self, ui: &mut egui::Ui, c: &Colors, out: &mut Vec<Action>) {
         widgets::card(ui, c, |ui| {
             widgets::card_title(ui, c, "Comanda dal telefono", None);
             let text = if self.phone {
@@ -434,6 +502,9 @@ impl ClaudeState {
                     .color(c.text_dim),
             );
         });
+    }
+
+    fn sites_card(&self, ui: &mut egui::Ui, c: &Colors, out: &mut Vec<Action>) {
         widgets::card(ui, c, |ui| {
             widgets::card_title(ui, c, "Siti consentiti", None);
             if self.sites.is_empty() {

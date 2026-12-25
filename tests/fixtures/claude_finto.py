@@ -6,6 +6,7 @@ Li chiama davvero, attraverso il ponte MCP indicato da `--mcp-config`. Un `ref` 
 """
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -22,10 +23,29 @@ def text(t):
     say(type="assistant", message={"content": [{"type": "text", "text": t}]})
 
 
+def registry(args):
+    """`claude mcp add|remove --scope user`, nella sola cartella di prova."""
+    file = os.path.join(os.environ["CLAUDE_CONFIG_DIR"], ".claude.json")
+    data = json.load(open(file, encoding="utf-8")) if os.path.exists(file) else {}
+    servers = data.setdefault("mcpServers", {})
+    if args[0] == "remove":
+        assert args == ["remove", "chrust", "--scope", "user"], args
+        if not servers.pop("chrust", None):
+            sys.exit("No MCP server named chrust")
+    else:
+        assert args[:5] == ["add", "--scope", "user", "chrust", "--"], args
+        assert "chrust" not in servers
+        servers["chrust"] = {"type": "stdio", "command": args[5], "args": args[6:], "env": {}}
+    json.dump(data, open(file, "w", encoding="utf-8"))
+
+
 def main():
     args = sys.argv[1:]
     if args[:2] == ["auth", "status"]:
         print(json.dumps({"loggedIn": True}))
+        return
+    if args[:1] == ["mcp"]:
+        registry(args[1:])
         return
     # le protezioni che Chrust deve sempre chiedere
     for flag in ("--restricted", "--strict-mcp-config", "--disable-slash-commands"):

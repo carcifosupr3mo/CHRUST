@@ -138,7 +138,7 @@ pub const WORKSPACE_KEYS: [&str; 15] = [
 /// stato interno, memoria personale. Quelle dei workspace viaggiano con il loro workspace.
 /// Anche le protezioni restano di ogni PC: un altro PC (o chi ne ha preso il posto) non deve
 /// poterle spegnere qui, ne' decidere quali cartelle e quali script valgono su questo.
-pub const LOCAL_KEYS: [&str; 42] = [
+pub const LOCAL_KEYS: [&str; 43] = [
     "popup_sites",
     "https_only",
     "fraud_shield",
@@ -179,6 +179,7 @@ pub const LOCAL_KEYS: [&str; 42] = [
     "timeline",
     "predictor",
     "claude",
+    "claude_apps",
     "claude_model",
     "claude_sites",
 ];
@@ -416,6 +417,8 @@ pub struct Settings {
     pub ui_scale: u8,
     /// Claude puo' usare le pagine, dal pannello o dal telefono.
     pub claude: bool,
+    /// Anche l'app Claude e il Claude Code di tutti i giorni comandano Chrust.
+    pub claude_apps: bool,
     /// Modello del pannello (alias di Claude Code); vuoto = quello dell'account.
     pub claude_model: String,
     /// Siti che Claude puo' usare senza chiederlo ogni volta.
@@ -553,6 +556,7 @@ impl Default for Settings {
             shortcuts: vec![],
             ui_scale: 100,
             claude: true,
+            claude_apps: false,
             claude_model: "sonnet".into(),
             claude_sites: Vec::new(),
             popup_sites: Vec::new(),

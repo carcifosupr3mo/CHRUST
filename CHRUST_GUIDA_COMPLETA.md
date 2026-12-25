@@ -335,6 +335,8 @@ Il pulsante **Claude** nella barra (o Ctrl+Maiusc+A) apre una chat accanto alla 
 - password, codici, pagamenti e controlli anti-robot restano a te; schede temporanee e pagine di Chrust sono escluse;
 - **Ferma** è sempre in vista mentre lavora.
 
+**Dall'app Claude, dal terminale o da VS Code:** pannello Claude, ingranaggio, *Collega*. Poi chiudi del tutto e riapri l'app Claude (in Claude Code comincia una sessione nuova) e scrivi, per esempio, "apri in Chrust il sito…". Se Chrust è chiuso si apre da solo. Siti nuovi, invii e cancellazioni si confermano sempre nella finestra di Chrust; *Ferma* vale anche qui, e per riprendere Chrust te lo chiede. *Scollega* toglie tutto.
+
 **Dal telefono:** ingranaggio, *Collega il telefono*. Si apre un terminale: la prima volta chiede se fidarti della cartella di Chrust, scrivi `y`. Poi nell'app Claude apri *Code* e scegli la sessione *Chrust*. Le conferme arrivano sul telefono. Il PC deve restare acceso e sbloccato.
 
 Il testo delle pagine che Claude legge viene inviato ad Anthropic: per i siti interni di lavoro verifica prima che sia permesso.

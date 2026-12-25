@@ -51,6 +51,8 @@ mod windows;
 
 #[path = "claude.rs"]
 mod claude;
+#[path = "claude_apps.rs"]
+mod claude_apps;
 
 #[path = "hibernation.rs"]
 mod hibernation;
@@ -96,6 +98,7 @@ pub(super) fn drive_group(t: &mut SelfTest, app: &mut BrowserApp, group: &str) {
         "tempo" => timeline::drive(t, app),
         "finestre" => windows::drive(t, app),
         "claude" => claude::drive(t, app),
+        "app_claude" => claude_apps::drive(t, app),
         "ibernazione" => hibernation::drive(t, app),
         _ => {
             t.check("gruppo_esistente", false, group);

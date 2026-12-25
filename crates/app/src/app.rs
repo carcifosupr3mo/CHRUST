@@ -21,7 +21,7 @@ mod archive;
 mod automation;
 mod background;
 mod center;
-mod claude;
+pub(crate) mod claude;
 mod ext;
 mod extensions;
 mod gweb;
@@ -478,6 +478,7 @@ impl BrowserApp {
             helpers: 0,
         };
         app.init_background();
+        app.claude_apps_start();
         app.shell.onboarding.open =
             !app.feat.settings.onboarded && app.test.is_none() && !secondary;
         app.cloud

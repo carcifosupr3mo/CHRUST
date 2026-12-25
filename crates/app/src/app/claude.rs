@@ -10,6 +10,7 @@
 
 use super::BrowserApp;
 use crate::agent_link::{self, Source, TOOLS, full_name};
+use crate::claude_apps::{self, Places};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::windows::process::CommandExt;
@@ -97,17 +98,26 @@ pub(crate) struct Claude {
     stopping: Option<Instant>,
     phone: Option<Child>,
     listening: bool,
+    /// Il canale per l'app Claude e Claude Code e' aperto.
+    apps_listening: bool,
     exe: Option<Program>,
 }
 
 /// Programma e argomenti iniziali.
 #[derive(Debug, Clone, PartialEq)]
-struct Program(PathBuf, Vec<String>);
+pub(crate) struct Program(PathBuf, Vec<String>);
 
 impl Program {
-    fn command(&self) -> Command {
+    /// Il Claude Code della persona, con la sua configurazione.
+    pub(crate) fn plain(&self) -> Command {
         let mut c = Command::new(&self.0);
         c.args(&self.1);
+        c
+    }
+
+    /// Il Claude Code di Chrust, con una configurazione sua.
+    fn command(&self) -> Command {
+        let mut c = self.plain();
         if let Some(dir) = config_dir() {
             c.env("CLAUDE_CONFIG_DIR", dir);
         }
@@ -124,7 +134,7 @@ fn config_dir() -> Option<PathBuf> {
 }
 
 /// Il Claude Code installato: prima il programma vero, poi quello di npm.
-fn find_program() -> Option<Program> {
+pub(crate) fn find_program() -> Option<Program> {
     // solo nelle prove: un finto Claude che parla lo stesso formato
     if crate::is_selftest()
         && let Some(dir) = crate::fixtures::find_fixture_dir()
@@ -315,14 +325,8 @@ impl BrowserApp {
                 let _ = std::fs::remove_file(e.path());
             }
         }
-        let done = self.answer();
-        let done = std::sync::Mutex::new(done);
-        let submit = move |r| {
-            if let Ok(f) = done.lock() {
-                f(Box::new(move |app: &mut Self| app.agent_submit(r)));
-            }
-        };
-        match agent_link::listen(&self.claude_lock(), submit) {
+        let from = &[Source::Panel, Source::Phone];
+        match agent_link::listen(&self.claude_lock(), from, self.agent_door()) {
             Ok(()) => self.claude.listening = true,
             Err(e) => {
                 tracing::warn!("claude: canale non aperto: {e}");
@@ -333,6 +337,121 @@ impl BrowserApp {
             }
         }
         self.claude.listening
+    }
+
+    /// Le richieste dei ponti passano al filo della finestra.
+    fn agent_door(&self) -> impl Fn(agent_link::Request) + Send + Sync + 'static {
+        let done = std::sync::Mutex::new(self.answer());
+        move |r| {
+            if let Ok(f) = done.lock() {
+                f(Box::new(move |app: &mut Self| app.agent_submit(r)));
+            }
+        }
+    }
+
+    // ---- app Claude e Claude Code ---------------------------------------------------------
+
+    /// All'avvio: se il collegamento e' acceso si ascolta subito, e si rimette cio' che manca (un
+    /// aggiornamento dell'app Claude puo' riscrivere la sua configurazione).
+    pub(super) fn claude_apps_start(&mut self) {
+        let s = &self.feat.settings;
+        let on = s.claude && s.claude_apps && !crate::is_selftest();
+        if !on || crate::is_secondary_window() || !self.claude_apps_listen() {
+            return;
+        }
+        self.shell.claude.apps_on = true;
+        let lock = self.claude_apps_lock();
+        self.later(
+            "claude-app",
+            move || Places::real().map(|p| p.repair(&lock)),
+            |app, list| app.shell.claude.apps = list.unwrap_or_default(),
+        );
+    }
+
+    /// Le finestre aggiuntive non ascoltano: comanda sempre quella principale.
+    fn claude_apps_lock(&self) -> PathBuf {
+        self.claude_dir().join("app.lock")
+    }
+
+    fn claude_apps_listen(&mut self) -> bool {
+        if self.claude.apps_listening {
+            return true;
+        }
+        let _ = std::fs::create_dir_all(self.claude_dir());
+        let lock = self.claude_apps_lock();
+        match agent_link::listen(&lock, &[Source::Apps], self.agent_door()) {
+            Ok(()) => self.claude.apps_listening = true,
+            Err(e) => {
+                tracing::warn!("app claude: canale non aperto: {e}");
+                self.shell.notice = Some("Non riesco ad aprire il collegamento con Claude.".into());
+            }
+        }
+        self.claude.apps_listening
+    }
+
+    fn claude_apps_set(&mut self, on: bool) {
+        if self.shell.claude.apps_busy {
+            return;
+        }
+        if on && crate::is_secondary_window() {
+            self.shell.notice = Some("Collega Claude dalla finestra principale di Chrust.".into());
+            return;
+        }
+        if on && !self.claude_apps_listen() {
+            return;
+        }
+        let lock = self.claude_apps_lock();
+        if self.feat.settings.claude_apps != on {
+            self.feat.settings.claude_apps = on;
+            self.feat.save();
+        }
+        if !on {
+            self.agent_forget_apps();
+        }
+        self.shell.claude.apps_on = on;
+        self.shell.claude.apps_busy = true;
+        let Some(places) = self.claude_places() else {
+            self.shell.claude.apps_busy = false;
+            return;
+        };
+        self.later(
+            "claude-app",
+            move || {
+                if on {
+                    places.connect(&lock)
+                } else {
+                    places.disconnect()
+                }
+            },
+            |app, list| {
+                app.shell.claude.apps_busy = false;
+                app.shell.claude.apps = list;
+            },
+        );
+    }
+
+    fn claude_places(&self) -> Option<Places> {
+        if crate::is_selftest() {
+            // mai le configurazioni vere della persona
+            return Some(Places::under(&self.paths.root().join("finte")));
+        }
+        Places::real()
+    }
+
+    /// Stato mostrato nel pannello, senza cambiare niente.
+    fn claude_apps_look(&mut self) {
+        self.shell.claude.apps_on = self.feat.settings.claude_apps;
+        let lock = self.claude_apps_lock();
+        if self.shell.claude.apps_busy {
+            return;
+        }
+        if let Some(places) = self.claude_places() {
+            self.later(
+                "claude-app",
+                move || places.look(&claude_apps::entry(&lock)),
+                |app, list| app.shell.claude.apps = list,
+            );
+        }
     }
 
     fn claude_say(&mut self, who: Who, text: &str) {
@@ -361,6 +480,7 @@ impl BrowserApp {
                 }
             }
             "claude_check" => self.claude_check(),
+            "claude_apps" => self.claude_apps_set(arg == "on"),
             "claude_send" => self.claude_send(arg),
             "claude_stop" => self.agent_command("agent_stop", ""),
             "claude_new" => {
@@ -391,6 +511,7 @@ impl BrowserApp {
     pub(super) fn claude_opened(&mut self) {
         self.shell.claude.model = self.feat.settings.claude_model.clone();
         self.claude_sites_changed();
+        self.claude_apps_look();
         if self.shell.claude.ready != Ready::Yes {
             self.claude_check();
         }
@@ -645,6 +766,9 @@ impl BrowserApp {
             .chain(self.claude.phone.take())
         {
             kill_tree(&mut c);
+        }
+        if self.claude.apps_listening {
+            let _ = std::fs::remove_file(self.claude_apps_lock());
         }
         if self.claude.listening {
             let _ = std::fs::remove_file(self.claude_lock());

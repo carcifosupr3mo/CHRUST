@@ -549,6 +549,10 @@ pub fn uninstall(remove_user_data: Option<&Path>) -> Result<()> {
             let _ = crate::webapps::remove_files(&paths, &app);
         }
     }
+    // anche Claude cercherebbe un programma che non c'e' piu'
+    if let Some(places) = crate::claude_apps::Places::real() {
+        places.disconnect();
+    }
     delete_tree(&format!("Software\\Classes\\{PROG_ID}"));
     delete_tree(CLIENT_KEY);
     delete_tree(UNINSTALL_KEY);

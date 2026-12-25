@@ -4,6 +4,7 @@
 
 mod agent_link;
 mod app;
+mod claude_apps;
 mod cloud;
 mod dialogs;
 mod features;

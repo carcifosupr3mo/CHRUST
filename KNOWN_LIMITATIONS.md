@@ -218,6 +218,10 @@
 - Portare su un sito cio' che Claude ha letto in un altro si chiede ogni volta, o una volta per conversazione. Dal telefono serve un consenso per ogni sito di destinazione. Resta possibile che un sito con piu' utenti (posta, documenti) porti dati da un account all'altro dello stesso sito.
 - Durante un'azione di Claude la scheda non puo' passare a siti non consentiti: un accesso che rimanda a un altro sito si ferma finche' non lo consenti.
 - Tra il controllo di un pulsante e il clic passano pochi millisecondi in cui la pagina puo' spostare un riquadro di un altro sito sotto il puntatore.
+- **App Claude e Claude Code:** Chrust si puo' comandare solo da programmi su questo PC. Da claude.ai nel browser e dalle sessioni cloud no: servirebbe esporre Chrust su Internet. L'estensione Claude in Chrome comanda Chrome, Edge e simili, non Chrust: WebView2 non ha le funzioni che le servono (schede e pannello laterale). In VS Code vale l'estensione Claude Code.
+- Dopo "Collega" l'app Claude va chiusa del tutto e riaperta. Anche Claude chiede il permesso di usare gli strumenti di Chrust: e' una domanda sua, si puo' rispondere "consenti sempre". Le domande di Chrust restano.
+- Con il collegamento acceso Chrust rimette la sua voce a ogni avvio: per toglierla usa "Scollega". Se disinstalli Chrust con Claude aperto, il file del programma puo' restare finche' Claude non si chiude.
+- **Non verificato dal vivo:** la chat dell'app Claude e l'apertura automatica di Chrust installato. Il ponte e' provato con Claude Code 2.1.358 vero.
 - Dal telefono: il PC deve restare acceso e sbloccato, con Chrust e il terminale di Claude Code aperti. Le conferme si danno nell'app Claude.
 - Le regole della documentazione di Anthropic permettono di usare il proprio Claude Code con il proprio abbonamento; un prodotto offerto ad altri deve usare una chiave API. Prima di pubblicizzare la funzione ad altri utenti conviene chiederlo ad Anthropic.
 

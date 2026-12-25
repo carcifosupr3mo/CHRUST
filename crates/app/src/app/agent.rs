@@ -12,7 +12,7 @@ use super::BrowserApp;
 use super::macros::COMMON_JS;
 use crate::agent_link::{Answer, Request, Source};
 use serde_json::{Value, json};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 use ui::actions::Action;
 use ui::model::{NEWTAB_URL, TabId, TabModel};
@@ -64,6 +64,17 @@ struct Job {
     flow_ok: bool,
     /// La pagina voleva passare a un sito non consentito: fermata.
     blocked: Option<String>,
+    /// Domanda fatta prima di cominciare: dopo il si' la richiesta riparte da capo.
+    first: Option<First>,
+}
+
+/// Che cosa si chiede alla persona prima di cominciare (solo app Claude e Claude Code).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum First {
+    /// Aveva premuto Ferma.
+    Resume,
+    /// Il sito della richiesta e' nuovo.
+    Site,
 }
 
 #[derive(Default)]
@@ -77,12 +88,17 @@ pub(crate) struct Agent {
     sites: HashSet<String>,
     bar: Option<(Instant, String)>,
     paused: Option<Instant>,
-    /// L'ultima richiesta veniva dal telefono.
-    from_phone: bool,
+    /// Da dove veniva l'ultima richiesta, e da quale ponte.
+    from: Option<Source>,
+    client: String,
+    /// La persona ha fermato le app Claude: per riprendere si chiede a lei.
+    held: bool,
     /// Che cosa sa la conversazione del pannello, e che cosa quella del telefono: sono due, e
     /// ricominciarne una non fa dimenticare niente all'altra.
     panel: Known,
     phone: Known,
+    /// Una per ponte: ogni sessione di Claude Code ha il suo, l'app Claude uno per tutte le chat.
+    apps: HashMap<String, Known>,
     /// Schede aperte da Claude: le puo' richiudere anche se sono finite altrove.
     opened: HashSet<String>,
 }
@@ -99,10 +115,10 @@ struct Known {
 impl Agent {
     /// La conversazione da cui arriva la richiesta in corso.
     fn known(&mut self) -> &mut Known {
-        if self.from_phone {
-            &mut self.phone
-        } else {
-            &mut self.panel
+        match self.from {
+            Some(Source::Phone) => &mut self.phone,
+            Some(Source::Apps) => self.apps.entry(self.client.clone()).or_default(),
+            _ => &mut self.panel,
         }
     }
 }
@@ -228,6 +244,8 @@ impl BrowserApp {
         } else if req.source == Source::Phone && !self.shell.claude.phone {
             // scollegato: una sessione rimasta aperta altrove non ha piu' accesso
             Some("Il telefono e' stato scollegato da Chrust: si ricollega solo dal PC.")
+        } else if req.source == Source::Apps && !self.feat.settings.claude_apps {
+            Some("Il collegamento con le app Claude e' spento in Chrust: lo riaccende la persona.")
         } else if self.agent.paused.is_some_and(|t| t.elapsed() < PAUSE) {
             // anche i comandi partiti un attimo prima di "Ferma"
             Some(STOPPED)
@@ -248,7 +266,7 @@ impl BrowserApp {
     }
 
     /// La persona ha scritto di nuovo a Claude dal pannello: si riparte.
-    pub(super) fn agent_resume(&mut self) {
+    pub(crate) fn agent_resume(&mut self) {
         self.agent.paused = None;
     }
 
@@ -263,7 +281,8 @@ impl BrowserApp {
             "agent_stop" => {
                 self.claude_stop();
                 self.agent_stop();
-                if self.agent.from_phone && self.shell.claude.phone {
+                self.agent.held |= self.agent.from == Some(Source::Apps);
+                if self.agent.from == Some(Source::Phone) && self.shell.claude.phone {
                     self.claude_command("claude_phone_stop", "");
                     self.shell.notice = Some(
                         "Claude fermato e telefono scollegato. Per riprendere: Claude, ingranaggio, Collega il telefono".into(),
@@ -334,6 +353,23 @@ impl BrowserApp {
         self.agent.panel = Known::default();
     }
 
+    /// App Claude scollegate: si ferma subito anche cio' che avevano gia' chiesto.
+    pub(super) fn agent_forget_apps(&mut self) {
+        const OFF: &str = "La persona ha scollegato Claude da Chrust. Non riprovare.";
+        let queue = std::mem::take(&mut self.agent.queue);
+        let (apps, rest) = queue.into_iter().partition(|r| r.source == Source::Apps);
+        self.agent.queue = rest;
+        let apps: VecDeque<Request> = apps;
+        for r in apps {
+            let _ = r.reply.send(Err(OFF.into()));
+        }
+        if matches!(&self.agent.now, Some(j) if j.req.source == Source::Apps) {
+            self.agent_end(Err(OFF.into()));
+        }
+        self.agent.apps.clear();
+        self.agent.held = false;
+    }
+
     /// Telefono scollegato: i consensi dati da li' non valgono per il prossimo collegamento.
     pub(super) fn agent_forget_phone(&mut self) {
         self.agent.phone = Known::default();
@@ -386,7 +422,7 @@ impl BrowserApp {
     fn agent_flow(&mut self, host: &str, content: &str, title: String) -> Result<bool, String> {
         let agent = &self.agent;
         let approved = agent.now.as_ref().is_some_and(|j| j.flow_ok);
-        if agent.from_phone {
+        if agent.from == Some(Source::Phone) {
             // la conversazione del telefono puo' essere piu' vecchia di questo avvio di Chrust:
             // che cosa abbia gia' letto non si sa. E la domanda la fa Claude, non Chrust
             if approved || content.is_empty() || agent.phone.flows.contains(host) {
@@ -396,8 +432,16 @@ impl BrowserApp {
                 "Per portare un testo o un indirizzo completo su {host} serve il consenso della persona, una volta per sito: usa allow_transfer con site \"{host}\", poi ripeti."
             ));
         }
-        let known = &agent.panel;
-        if approved || !flow_needs_consent(&known.read, &known.flows, host, content) {
+        let none = Known::default();
+        let known = match agent.from {
+            Some(Source::Apps) => agent.apps.get(&agent.client).unwrap_or(&none),
+            _ => &agent.panel,
+        };
+        // una chat dell'app Claude o di Claude Code puo' essere piu' vecchia di questo avvio, e
+        // contenere file o messaggi letti con altri strumenti: che cosa sappia non si sa mai
+        let unsure =
+            agent.from == Some(Source::Apps) && !content.is_empty() && !known.flows.contains(host);
+        if approved || !unsure && !flow_needs_consent(&known.read, &known.flows, host, content) {
             return Ok(true);
         }
         let mut others: Vec<&str> = known
@@ -412,11 +456,13 @@ impl BrowserApp {
         if more > 0 {
             from += &format!(" e altri {more}");
         }
-
+        if from.is_empty() {
+            from = "altri siti o documenti in questa conversazione".into();
+        }
         self.agent_ask(ui::claude::Ask {
             title,
             detail: format!(
-                "Claude ha letto anche {from}. Controlla che qui non finisca qualcosa che non vuoi condividere con {host}:\n{}",
+                "Claude puo' aver letto anche {from}. Controlla che qui non finisca qualcosa che non vuoi condividere con {host}:\n{}",
                 // gia' senza caratteri invisibili: e' proprio cio' che partira'
                 content
             ),
@@ -597,7 +643,8 @@ impl BrowserApp {
 
     fn agent_start(&mut self, req: Request) {
         self.agent.seq += 1;
-        self.agent.from_phone = req.source == Source::Phone;
+        self.agent.from = Some(req.source);
+        self.agent.client.clone_from(&req.client);
         let args = req.args.clone();
         let tool = req.tool.clone();
         self.agent.now = Some(Job {
@@ -612,7 +659,11 @@ impl BrowserApp {
             sure: false,
             flow_ok: false,
             blocked: None,
+            first: None,
         });
+        if self.agent_first(&tool, &args) {
+            return;
+        }
         if ["list_tabs", "switch_workspace", "open_group"].contains(&tool.as_str()) {
             self.agent_saw_tabs();
         }
@@ -630,6 +681,44 @@ impl BrowserApp {
         if let Some(a) = now {
             self.agent_end(a);
         }
+    }
+
+    /// App Claude e Claude Code: cio' che serve si chiede subito alla persona, senza rimandare
+    /// Claude ad `allow_site`. `true`: la domanda e' a schermo.
+    fn agent_first(&mut self, tool: &str, args: &Value) -> bool {
+        if self.agent.from != Some(Source::Apps) {
+            return false;
+        }
+        if self.agent.held {
+            self.agent_ask(ui::claude::Ask {
+                title: "Claude vuole usare di nuovo Chrust".into(),
+                detail: "L'avevi fermato. La richiesta arriva dall'app Claude o da Claude Code."
+                    .into(),
+                yes: "Fallo riprendere".into(),
+                always: None,
+            });
+            if let Some(j) = &mut self.agent.now {
+                j.first = Some(First::Resume);
+            }
+            return true;
+        }
+        let host = match tool {
+            "open_url" => web_host(arg(args, "url")),
+            "read_page" => self
+                .agent_find(arg(args, "tab"))
+                .and_then(|id| self.agent_host(id))
+                .ok(),
+            _ => None,
+        };
+        // il resto (indirizzi non validi, siti che ne imitano altri) lo rifiuta il passo normale
+        let Some(host) = host.filter(|h| !self.site_allowed(h) && !self.shield_danger(h)) else {
+            return false;
+        };
+        self.agent_ask_site(host, arg(args, "url"));
+        if let Some(j) = &mut self.agent.now {
+            j.first = Some(First::Site);
+        }
+        true
     }
 
     fn agent_workspace(&mut self, name: &str) -> Answer {
@@ -703,23 +792,58 @@ impl BrowserApp {
                 "{host} consentito finche' Chrust resta aperto."
             )));
         }
+        self.agent_ask_site(host, "");
+        None
+    }
+
+    /// `url`: l'indirizzo da aprire subito dopo il si', se c'e'.
+    fn agent_ask_site(&mut self, host: String, url: &str) {
+        let mut detail = "Potra' leggere le pagine di questo sito, con i tuoi accessi, e usarne link e campi. Il testo che legge viene inviato ad Anthropic. Invii e cancellazioni li confermi sempre tu.".to_string();
+        if self.agent.from == Some(Source::Apps) {
+            detail += " In questa conversazione potra' anche scriverci cio' che sa da altri siti o documenti.";
+        }
+        if !url_payload(url).is_empty() {
+            detail += &format!("\nApre: {}", line(url, 4096));
+        }
         self.agent_ask(ui::claude::Ask {
             title: format!("Consentire a Claude di usare {host}?"),
-            detail: "Potra' leggere le pagine di questo sito, con i tuoi accessi, e usarne link e campi. Il testo che legge viene inviato ad Anthropic. Invii e cancellazioni li confermi sempre tu.".into(),
+            detail,
             yes: "Consenti ora".into(),
             always: Some("Sempre per questo sito".into()),
         });
         if let Some(j) = &mut self.agent.now {
             j.host = host;
         }
-        None
+    }
+
+    fn agent_allow_host(&mut self, host: &str, always: bool) {
+        if always {
+            self.feat.settings.claude_sites.push(host.to_string());
+            self.feat.save();
+        } else {
+            self.agent.sites.insert(host.to_string());
+        }
+        if self.agent.from == Some(Source::Apps) {
+            // lo diceva la domanda: una sola per sito
+            self.agent.known().flows.insert(host.to_string());
+        }
+        self.claude_sites_changed();
     }
 
     fn agent_ask(&mut self, ask: ui::claude::Ask) {
         // la domanda puo' restare aperta minuti: intanto la scheda la usa la persona
         self.engine.set_agent_scope(None);
+        let title = ask.title.clone();
         self.shell.claude.ask = Some(ask);
         self.shell.show_claude();
+        // chi scrive dall'app Claude o da un terminale non sta guardando Chrust
+        if self.agent.from == Some(Source::Apps) && !crate::is_selftest() {
+            let ctx = self.ctx.clone();
+            if !ctx.input(|i| i.focused) {
+                self.show_window(&ctx);
+                self.notify_system(&title, "Claude aspetta la tua risposta in Chrust.", None);
+            }
+        }
         if let Some(j) = &mut self.agent.now {
             j.phase = Phase::Person;
             // chi ha gia' aspettato in coda ha meno tempo: dopo, il ponte non ascolta piu'
@@ -861,6 +985,11 @@ impl BrowserApp {
 
     fn agent_step(&mut self) {
         let Some(j) = &self.agent.now else { return };
+        if j.req.gone() {
+            // annullata da Claude: la domanda sparisce e niente continua da solo
+            self.agent_end(Err("Richiesta annullata.".into()));
+            return;
+        }
         let (tab, phase, late) = (j.tab, j.phase, Instant::now() >= j.until);
         // il gesto e' fatto, o la pagina c'e' ma continua a caricare qualcosa: si va avanti
         let enough = match phase {
@@ -1093,7 +1222,7 @@ impl BrowserApp {
                     r["y"], r["height"]
                 )));
             }
-            "confirm_click" if source == Source::Panel && !sure => {
+            "confirm_click" if source != Source::Phone && !sure => {
                 // Chrust chiede alla persona, con cio' che c'e' scritto davvero sulla pagina
                 let name = line(r["name"].as_str().unwrap_or(""), 80);
                 let option = line(arg(&args, "option"), 80);
@@ -1218,15 +1347,26 @@ impl BrowserApp {
             ));
             return;
         }
+        if j.req.expired() {
+            // annullata un attimo prima del clic: Claude la crede gia' finita
+            self.agent_end(Err("Richiesta annullata.".into()));
+            return;
+        }
+        if let Some(first) = j.first {
+            let host = j.host.clone();
+            match first {
+                First::Resume => self.agent.held = false,
+                First::Site => self.agent_allow_host(&host, always),
+            }
+            self.shell.claude.ask = None;
+            if let Some(j) = self.agent.now.take() {
+                self.agent_start(j.req);
+            }
+            return;
+        }
         if j.req.tool == "allow_site" {
             let host = j.host.clone();
-            if always {
-                self.feat.settings.claude_sites.push(host.clone());
-                self.feat.save();
-            } else {
-                self.agent.sites.insert(host.clone());
-            }
-            self.claude_sites_changed();
+            self.agent_allow_host(&host, always);
             self.agent_end(Ok(format!("{host} consentito.")));
             return;
         }
