@@ -159,6 +159,11 @@ impl BrowserApp {
             "health" => self.health_command(name, arg),
             "claude" => self.claude_command(name, arg),
             "agent" => self.agent_command(name, arg),
+            "pw" => self.passwords_command(name, arg),
+            "rustpass" => {
+                self.rustpass_command(name, arg);
+                self.autofill_command(name, arg);
+            }
             _ => return false,
         }
         true

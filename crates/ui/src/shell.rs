@@ -2,6 +2,7 @@
 
 mod chrome;
 pub(crate) mod popups;
+mod rustpass;
 
 pub(crate) use chrome::avatar;
 
@@ -158,14 +159,17 @@ pub struct Shell {
     /// la persona ha scelto di proseguire.
     pub insecure_hosts: std::collections::HashSet<String>,
     focus_url: bool,
-    /// Estensioni attive nella scheda in uso: (nome, pagina da aprire).
-    pub extensions: Vec<(String, Option<String>)>,
+    /// Estensioni attive nella scheda in uso: (nome, cosa aprire).
+    pub extensions: Vec<(String, crate::rustpass::ExtOpen)>,
+    pub rustpass: crate::rustpass::Panel,
+    pub rustpass_card: Option<crate::rustpass::Card>,
     last_synced: (TabId, String),
     pub palette: Palette,
     pub find_open: bool,
     find_text: String,
     focus_find: bool,
     pub fullscreen: bool,
+    pub privacy: crate::privacy::Privacy,
     /// Avviso "a schermo intero" e fino a quando mostrarlo.
     fs_notice: Option<(String, std::time::Instant)>,
     pub system_dark: bool,
@@ -208,6 +212,7 @@ pub struct Shell {
     refocus_next: bool,
     shield_btn_rect: Rect,
     menu_btn_rect: Rect,
+    ext_btn_rect: Rect,
     tab_rects: Vec<(TabId, Rect)>,
     drag_from: Option<usize>,
     /// Ultima posizione del puntatore durante il trascinamento di una scheda.
@@ -260,6 +265,7 @@ pub struct Shell {
     debug_menu: Option<String>,
     /// Benvenuto guidato del primo avvio (aperto dall'app se `!settings.onboarded`).
     pub onboarding: crate::onboarding::Onboarding,
+    pub passwords: crate::password_setup::SetupView,
 }
 
 impl Default for Shell {
@@ -277,12 +283,15 @@ impl Shell {
             insecure_hosts: Default::default(),
             focus_url: false,
             extensions: Vec::new(),
+            rustpass: Default::default(),
+            rustpass_card: None,
             last_synced: (0, String::new()),
             palette: Palette::default(),
             find_open: false,
             find_text: String::new(),
             focus_find: false,
             fullscreen: false,
+            privacy: Default::default(),
             fs_notice: None,
             system_dark: false,
             notice: None,
@@ -317,6 +326,7 @@ impl Shell {
             refocus_next: false,
             shield_btn_rect: Rect::NOTHING,
             menu_btn_rect: Rect::NOTHING,
+            ext_btn_rect: Rect::NOTHING,
             tab_rects: Vec::new(),
             drag_from: None,
             drag_last: None,
@@ -355,6 +365,7 @@ impl Shell {
             edit_fresh: false,
             debug_menu: None,
             onboarding: Default::default(),
+            passwords: Default::default(),
         }
     }
 
@@ -434,6 +445,10 @@ impl Shell {
         shift: bool,
         alt: bool,
     ) -> Option<Action> {
+        // sotto la schermata di privacy non agisce nessun'altra scorciatoia
+        if self.privacy.locked() {
+            return None;
+        }
         let list = self.bindings();
         let id = shortcuts::from_page(&list, vk, ctrl, shift, alt)?
             .id
@@ -585,7 +600,56 @@ impl Shell {
             });
     }
 
+    /// Mostra o toglie la schermata di privacy.
+    pub fn toggle_privacy(&mut self) {
+        self.privacy.toggle();
+        if self.privacy.locked() {
+            self.close_popovers();
+            self.palette.close();
+            self.refocus_next = true;
+        }
+    }
+
+    /// Al posto di tutta la finestra: niente barre, titoli o pagine, e nessun comando.
+    fn privacy_screen(&mut self, ui: &mut egui::Ui, model: &Model) -> ShellOutput {
+        let ctx = ui.ctx().clone();
+        if let Some(id) = ctx.memory(|m| m.focused()) {
+            ctx.memory_mut(|m| m.surrender_focus(id));
+        }
+        let accent = model
+            .ui_cfg
+            .accent
+            .unwrap_or_else(|| theme::palette(model.theme, true).accent);
+        self.privacy.show(ui, accent);
+        // la tastiera deve stare nella finestra, o la combinazione per uscire non arriva
+        let back = ctx.input(|i| {
+            i.pointer.any_pressed()
+                || i.events
+                    .iter()
+                    .any(|e| matches!(e, egui::Event::WindowFocused(true)))
+        });
+        self.kb_prev = false;
+        ShellOutput {
+            panes: self.privacy.panes.clone(),
+            covering: true,
+            refocus_parent: std::mem::take(&mut self.refocus_next) || back,
+            ..Default::default()
+        }
+    }
+
     pub fn show(&mut self, ui: &mut egui::Ui, model: &mut Model) -> ShellOutput {
+        if ui.input(shortcuts::privacy_chord) {
+            self.toggle_privacy();
+        }
+        if self.privacy.locked() {
+            return self.privacy_screen(ui, model);
+        }
+        let out = self.show_window(ui, model);
+        self.privacy.panes.clone_from(&out.panes);
+        out
+    }
+
+    fn show_window(&mut self, ui: &mut egui::Ui, model: &mut Model) -> ShellOutput {
         let mut out = ShellOutput::default();
         // Palette esatta dei mockup (accento #2563EB / #60A5FA): niente accento di Windows.
         // anteprima dell'editor tema > colori della foto della Home > tema/preset scelto
@@ -791,6 +855,9 @@ impl Shell {
         // Overlays (always set `out.covering = true` so WebView2 child HWNDs never clip them)
         let show_sugg = self.omnibox_dropdown(ui, &colors, &mut out);
         let pop_covering = self.popovers(ui, model, &colors, &mut out);
+        if !pop_covering && !self.palette.open {
+            self.rustpass_card_ui(ui.ctx(), colors.dark, &mut out);
+        }
         if self.palette.open {
             self.palette_ui(ui, model, &colors, &mut out);
         }
@@ -840,12 +907,17 @@ impl Shell {
         let onboarding_open = self.onboarding.open;
         if onboarding_open {
             let st = self.settings.st.clone();
+            self.passwords.vault = self.data.vault_status;
+            if self.data.vault_status != crate::pages::VaultStatus::Unlocked {
+                // per esempio "password errata"
+                self.passwords.note = self.data.message.clone().unwrap_or_default();
+            }
             let r = self.onboarding.show(
                 ui.ctx(),
                 &colors,
                 model,
                 &st,
-                &self.data.import_sources,
+                (&self.data.import_sources, &self.passwords),
                 &mut out.actions,
             );
             if r.theme_reset {
@@ -1973,6 +2045,155 @@ pub fn split_span(content: Rect, dir: SplitDir, panes: usize) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// La combinazione vera, dalla finestra: servono tutti e quattro i tasti, e la schermata non
+    /// lascia passare altri comandi.
+    #[test]
+    fn privacy_needs_the_whole_combination() {
+        let ctx = egui::Context::default();
+        let (mut shell, mut model) = (Shell::new(), Model::new());
+        let mut press = |shell: &mut Shell, keys: &[Key], shift: bool| {
+            let modifiers = egui::Modifiers {
+                ctrl: true,
+                command: true,
+                shift,
+                ..Default::default()
+            };
+            let mut actions = Vec::new();
+            for down in [true, false] {
+                let events = keys
+                    .iter()
+                    .map(|k| egui::Event::Key {
+                        key: *k,
+                        physical_key: None,
+                        pressed: down,
+                        repeat: false,
+                        modifiers,
+                    })
+                    .collect();
+                let input = egui::RawInput {
+                    events,
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| {
+                    actions.extend(shell.show(ui, &mut model).actions);
+                });
+                out.textures_delta.clear();
+            }
+            actions
+        };
+        press(&mut shell, &[Key::P], true);
+        press(&mut shell, &[Key::Space], true);
+        press(&mut shell, &[Key::Space, Key::P], false);
+        assert!(!shell.privacy.locked());
+        press(&mut shell, &[Key::Space, Key::P], true);
+        assert!(shell.privacy.locked());
+        assert!(press(&mut shell, &[Key::T], false).is_empty());
+        press(&mut shell, &[Key::Escape], false);
+        assert!(shell.privacy.locked());
+        std::thread::sleep(std::time::Duration::from_millis(550));
+        press(&mut shell, &[Key::P, Key::Space], true);
+        assert!(!shell.privacy.locked());
+        assert!(press(&mut shell, &[Key::T], false).contains(&Action::NewTab));
+    }
+
+    /// Dall'elenco delle estensioni, un clic su RustPass apre il riquadro sotto lo stesso pulsante
+    /// e non una scheda. Poi una voce del sito, una di un altro sito e una pagina non protetta.
+    #[test]
+    fn rustpass_opens_a_small_panel_under_the_button() {
+        use crate::rustpass::{ExtOpen, Login, Status};
+        let ctx = egui::Context::default();
+        let (mut shell, mut model) = (Shell::new(), Model::new());
+        // un clic (se c'e' un punto), poi i testi a schermo
+        let mut step = |shell: &mut Shell, at: Option<Pos2>| {
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            let events = at.map_or_else(Vec::new, |p| {
+                vec![
+                    egui::Event::PointerMoved(p),
+                    button(p, true),
+                    button(p, false),
+                ]
+            });
+            let (mut actions, mut texts) = (Vec::new(), Vec::new());
+            for e in events.into_iter().map(Some).chain([None, None]) {
+                let input = egui::RawInput {
+                    events: e.into_iter().collect(),
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0))),
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| {
+                    actions.extend(shell.show(ui, &mut model).actions);
+                });
+                out.textures_delta.clear();
+                texts.clear();
+                for s in &out.shapes {
+                    if let egui::Shape::Text(t) = &s.shape {
+                        let at = t.galley.rect.translate(t.pos.to_vec2());
+                        texts.push((t.galley.text().to_string(), at));
+                    }
+                }
+            }
+            (actions, texts)
+        };
+        let find = |texts: &[(String, Rect)], what: &str| {
+            let hit = texts.iter().find(|t| t.0.contains(what));
+            hit.unwrap_or_else(|| panic!("manca {what} in {texts:?}")).1
+        };
+        let has = |actions: &[Action], name: &str, arg: &str| {
+            actions.contains(&Action::Cmd {
+                name: name.into(),
+                arg: arg.into(),
+            })
+        };
+
+        let anchor = Rect::from_min_size(pos2(1000.0, 50.0), Vec2::splat(26.0));
+        shell.extensions = vec![("RustPass".into(), ExtOpen::Passwords)];
+        shell.pop = popups::Pop::Ext;
+        shell.pop_anchor = anchor;
+        let (_, texts) = step(&mut shell, None);
+        let (actions, texts) = step(&mut shell, Some(find(&texts, "RustPass").center()));
+        assert!(shell.rustpass_open() && has(&actions, "rustpass_open", ""));
+        assert!(!actions.iter().any(|a| matches!(a, Action::Navigate { .. })));
+        let title = find(&texts, "Chiedo a RustPass");
+        assert!(title.top() > anchor.bottom() && title.top() < anchor.bottom() + 90.0);
+        assert!(title.left() > anchor.right() - 340.0 && title.right() < anchor.right());
+
+        let login = |id: &str, user: &str, host: &str, here| Login {
+            id: id.into(),
+            title: user.into(),
+            user: user.into(),
+            host: host.into(),
+            here,
+        };
+        shell.rustpass.status = Status::Ready;
+        shell.rustpass.site = "sito.test".into();
+        shell.rustpass.safe = true;
+        shell.rustpass.total = 2;
+        shell.rustpass.items = vec![
+            login("1", "mario", "sito.test", true),
+            login("2", "carla", "altro.test", false),
+        ];
+        let (_, texts) = step(&mut shell, None);
+        find(&texts, "sito.test");
+        let (mario, carla) = (find(&texts, "mario"), find(&texts, "carla"));
+        let (actions, _) = step(&mut shell, Some(mario.center()));
+        assert!(has(&actions, "rustpass_fill", "1"));
+        let (actions, _) = step(&mut shell, Some(carla.center()));
+        assert!(has(&actions, "rustpass_site", "altro.test"));
+        assert!(!has(&actions, "rustpass_fill", "2"));
+
+        // connessione non protetta: la voce si vede ma non si inserisce
+        shell.rustpass.safe = false;
+        let (_, texts) = step(&mut shell, None);
+        find(&texts, "Connessione non protetta");
+        let (actions, _) = step(&mut shell, Some(find(&texts, "mario").center()));
+        assert!(shell.rustpass_open() && !has(&actions, "rustpass_fill", "1"));
+    }
 
     #[test]
     fn split_rects_tile_the_content() {

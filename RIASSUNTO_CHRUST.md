@@ -1,14 +1,14 @@
 # Chrust — riassunto completo
 
-Aggiornato alla versione **1.9.0** (25 dicembre 2026).
+Aggiornato alla versione **1.10.0** (27 dicembre 2026).
 
 ## 1. Che cos'è
 
 Chrust è un browser per Windows scritto in Rust. Le pagine web sono mostrate con WebView2 e l'interfaccia è disegnata con egui.
 
 - **Codice:** https://github.com/carcifosupr3mo/CHRUST (ramo `main`)
-- **Ultima release pubblicata:** v1.8.0. La 1.9.0 diventa un aggiornamento quando l'autore firma e pubblica la bozza (sezione 7)
-- **Copia locale:** `dist\Chrust.exe` (1.9.0, da firmare)
+- **Ultima release pubblicata:** v1.9.0. La 1.10.0 diventa un aggiornamento quando l'autore firma e pubblica la bozza (sezione 7)
+- **Da firmare:** `dist\da-firmare-1.10.0`
 - **Struttura:** `app`, `ui`, `engine`, `common`, `storage`, `vault`, `importer`, `google_hub`, `cloud_sync`, `adblock_ext`, `resource_mgr`, `rules`, `extensions`, `release_sign`
 
 ## 2. Cosa fa oggi
@@ -51,7 +51,8 @@ Chrust è un browser per Windows scritto in Rust. Le pagine web sono mostrate co
 - Clic destro su un'immagine: apri, salva, copia, cerca.
 - Popup veri per accessi di lavoro, SSO e pagamenti.
 - Pannello Google (Gmail, Calendar, Drive, Meet, Tasks) e sync cifrato su Drive.
-- Importazione di preferiti, cronologia e password (CSV) da Chrome ed Edge.
+- Importazione di preferiti e cronologia da Chrome ed Edge, e di password (CSV) anche da Firefox, Google e Bitwarden, con anteprima.
+- RustPass, gestore di password facoltativo: si installa da Chrust e compila gli accessi da solo.
 - Aggiornamento automatico da GitHub con verifica SHA-256.
 
 ## 2 bis. Novità della 1.6.0

@@ -19,6 +19,18 @@ mod shield;
 #[path = "sites.rs"]
 mod sites;
 
+#[path = "privacy.rs"]
+mod privacy;
+
+#[path = "rustpass.rs"]
+mod rustpass;
+
+#[path = "autofill.rs"]
+mod autofill;
+
+#[path = "passwords.rs"]
+mod passwords;
+
 #[path = "media.rs"]
 mod media;
 
@@ -86,6 +98,10 @@ pub(super) fn drive_group(t: &mut SelfTest, app: &mut BrowserApp, group: &str) {
         "scudo" => shield::drive(t, app),
         "siti" => sites::drive(t, app),
         "media" => media::drive(t, app),
+        "privacy" => privacy::drive(t, app),
+        "rustpass" => rustpass::drive(t, app),
+        "password" => passwords::drive(t, app),
+        "rustpass_auto" => autofill::drive(t, app),
         "guasti" => health::drive(t, app),
         "estensioni" => extensions::drive(t, app),
         "sicura" => safe_mode(t, app),

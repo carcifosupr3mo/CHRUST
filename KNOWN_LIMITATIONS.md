@@ -141,6 +141,22 @@
 - La finestrella dell'estensione si apre in una scheda normale, quindi "la scheda attiva" per lei e' se stessa.
 - **Non verificato:** se compaiono le notifiche e le voci nel menu contestuale delle estensioni, se partono le loro scorciatoie da tastiera.
 - Chrust non controlla il codice delle estensioni. Non si sincronizzano tra PC.
+- Il motore non avvisa un'estensione del clic sul suo pulsante (`action.onClicked`): quelle senza finestrella non fanno nulla. RustPass funziona perche' il riquadro e' di Chrust.
+
+## Password da RustPass
+- Dopo un aggiornamento di RustPass, o se si cancella il file scaricato da Chrust, il programma aperto resta quello di prima finche' non lo si chiude.
+- Disinstallando Chrust, RustPass resta: si toglie dalle app di Windows. Disinstallando RustPass, la sua estensione resta in Chrust.
+- Dal CSV non entrano codici a due fattori, cartelle, carte e documenti: l'anteprima lo dice e il file non viene proposto per l'eliminazione.
+- Gli eseguibili non hanno una firma Authenticode: Windows puo' avvisare al primo avvio.
+- Il consenso di RustPass vale per il percorso di `Chrust.exe`: un programma che gira con il tuo utente e controlla quel file, o il processo di Chrust, puo' chiedere le voci a vault sbloccato.
+- Di RustPass si controlla l'utente di Windows, non il programma: a RustPass chiuso, un altro tuo programma potrebbe fingersi lui e proporre voci sue. Non riceve password.
+- La porta non conta: su `localhost` e `127.0.0.1` applicazioni diverse vedono le stesse voci.
+- La compilazione automatica riconosce i moduli da campi, pulsanti, titoli e indirizzo: nel dubbio non scrive, e resta il riquadro. Un'iscrizione senza nessun indizio (ne' `new-password`, ne' parole, ne' seconda password) puo' sembrare un accesso.
+- Un sito riceve la password appena la pagina di accesso si apre, prima di Invio, come negli altri browser che compilano da soli: se il sito stesso e' compromesso, puo' leggerla.
+- I moduli che mandano i dati a un dominio diverso non si compilano da soli.
+- Dare una password conta come uso di RustPass e ne rimanda il blocco. Da sola Chrust la chiede solo in primo piano e dopo un nuovo gesto della persona.
+- I moduli di accesso dentro un riquadro (iframe) o in un componente chiuso non si compilano.
+- Dopo la compilazione qualche copia della password resta nella memoria di Chrust e del motore, non azzerata.
 
 ## Immagini delle pagine ibernate
 - Un modulo con password o carta dentro un riquadro (iframe) di un altro sito non e' leggibile da Chrust: l'immagine viene esclusa solo se il riquadro sembra di pagamento. Una password in un riquadro di accesso esterno resta comunque coperta dai pallini.

@@ -11,6 +11,7 @@ use ui::Action;
 use ui::pages::{
     BookmarkItem, DownloadItem, HistoryItem, ImportSource, PagesData, VaultItem, VaultStatus,
 };
+use ui::password_setup::CsvPreview;
 use vault::hello::{UserVerifier, WindowsHello, verify_async};
 use vault::{KdfParams, Vault};
 
@@ -51,6 +52,8 @@ pub struct Library {
     pub top_sites: Vec<(String, String)>,
     pub dirty: bool,
     vault: Option<Vault>,
+    /// File di password dell'ultima anteprima.
+    csv: Option<(PathBuf, Stamp)>,
     vault_path: PathBuf,
     key_path: PathBuf,
     kdf_profile: String,
@@ -155,6 +158,7 @@ impl Library {
             top_sites: Vec::new(),
             dirty: true,
             vault: None,
+            csv: None,
             vault_path,
             key_path,
             kdf_profile: kdf_profile.to_string(),
@@ -929,20 +933,6 @@ impl Library {
                 self.data.generated = vault::generator::generate(opts).ok();
                 self.dirty = true;
             }
-            Action::VaultImportCsv(path) => {
-                let path = PathBuf::from(path.trim().trim_matches('"'));
-                let r = self.import_csv(&path);
-                match r {
-                    Ok(n) => {
-                        self.refresh_vault_view();
-                        return Some(format!("Password importate: {n}. File CSV eliminato."));
-                    }
-                    Err(e) => {
-                        self.data.message = Some(format!("Importazione non riuscita: {e}"));
-                        self.dirty = true;
-                    }
-                }
-            }
             _ => {}
         }
         None
@@ -965,30 +955,144 @@ impl Library {
         self.refresh_vault_view();
     }
 
-    fn import_csv(&mut self, path: &std::path::Path) -> Result<usize, String> {
-        let meta = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
-        if !meta.is_file() {
-            return Err("percorso non valido (collegamento o cartella)".into());
+    /// Anteprima di un file di password: soli conteggi. Il contenuto non resta in memoria.
+    pub fn csv_preview(&mut self, path: &std::path::Path) -> Result<CsvPreview, String> {
+        self.csv = None;
+        let (stamp, file) = read_csv(path)?;
+        let vault = self.vault.as_ref().ok_or("archivio bloccato")?;
+        let mut out = CsvPreview {
+            file: path
+                .file_name()
+                .map(|n| ui::safe_text::elide_end(&ui::safe_text::clean(&n.to_string_lossy()), 40))
+                .unwrap_or_default(),
+            skipped: file.skipped,
+            lost: file.lost.iter().map(|l| ui::safe_text::clean(l)).collect(),
+            ..CsvPreview::default()
+        };
+        count(&compare(vault, &file.items), &mut out);
+        self.csv = Some((path.to_path_buf(), stamp));
+        Ok(out)
+    }
+
+    /// Importa il file dell'anteprima, se nel frattempo non e' cambiato. Dice quante password ha
+    /// aggiunto e se nel file non resta nulla che non sia anche nell'archivio: l'archivio puo'
+    /// essere cambiato dopo l'anteprima, quindi si riconta.
+    pub fn csv_import(&mut self) -> Result<(usize, bool), String> {
+        let (path, before) = self.csv.clone().ok_or("nessun file scelto")?;
+        let (now, file) = read_csv(&path)?;
+        if now != before {
+            return Err("il file e' cambiato dopo l'anteprima: sceglilo di nuovo".into());
         }
-        let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-        let creds = importer::parse_password_csv(&text).map_err(|e| e.to_string())?;
-        let items: Vec<_> = creds
-            .iter()
-            .map(|c| {
-                (
-                    c.name.clone(),
-                    c.url.clone(),
-                    c.username.clone(),
-                    c.password.clone(),
-                    c.note.clone(),
-                )
-            })
+        let vault = self.vault.as_ref().ok_or("archivio bloccato")?;
+        let known = compare(vault, &file.items);
+        let mut now = CsvPreview {
+            skipped: file.skipped,
+            lost: file.lost.clone(),
+            ..CsvPreview::default()
+        };
+        count(&known, &mut now);
+        let items: Vec<_> = file
+            .items
+            .into_iter()
+            .zip(known)
+            .filter(|(_, k)| *k == Known::New)
+            .map(|(c, _)| (c.name, c.url, c.username, c.password, c.note))
             .collect();
         let n = self.with_vault(|v| v.import(&items))?;
-        importer::secure_delete(path)
-            .map_err(|e| format!("importato ma file non eliminato: {e}"))?;
-        Ok(n)
+        self.refresh_vault_view();
+        Ok((n, now.complete() && n == now.new))
     }
+
+    /// Elimina il CSV importato, solo se e' ancora quello.
+    pub fn csv_delete(&mut self) -> Result<(), String> {
+        let (path, before) = self.csv.take().ok_or("nessun file da eliminare")?;
+        if stamp(&path)? != before {
+            return Err("Il file CSV e' cambiato dopo l'importazione: non l'ho eliminato.".into());
+        }
+        importer::secure_delete(&path)
+            .map_err(|_| "Il file CSV non si e' eliminato: e' ancora li', in chiaro.".to_string())
+    }
+
+    pub fn csv_forget(&mut self) {
+        self.csv = None;
+    }
+}
+
+/// Dimensione e data: se cambiano, il file non e' piu' quello dell'anteprima.
+type Stamp = (u64, Option<std::time::SystemTime>);
+
+fn stamp(path: &std::path::Path) -> Result<Stamp, String> {
+    let meta = std::fs::symlink_metadata(path).map_err(|_| "il file non si legge")?;
+    if !meta.is_file() {
+        return Err("percorso non valido (collegamento o cartella)".into());
+    }
+    Ok((meta.len(), meta.modified().ok()))
+}
+
+fn read_csv(path: &std::path::Path) -> Result<(Stamp, importer::PasswordFile), String> {
+    let stamp = stamp(path)?;
+    if stamp.0 > importer::MAX_PASSWORD_FILE {
+        return Err("il file e' troppo grande per essere un elenco di password".into());
+    }
+    let text = std::fs::read_to_string(path).map(zeroize::Zeroizing::new);
+    let text = text.map_err(|_| "il file non e' un testo leggibile")?;
+    let file = importer::parse_password_csv(&text).map_err(|e| match e {
+        importer::ImportError::Csv(why) => why,
+        _ => "il file non si legge".into(),
+    })?;
+    Ok((stamp, file))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Known {
+    New,
+    Same,
+    /// Stessa password, ma con una nota che nell'archivio non c'e'.
+    OtherNote,
+    Different,
+    /// Indirizzo di un'app o illeggibile: l'archivio non lo accetta.
+    Unusable,
+}
+
+fn count(known: &[Known], out: &mut CsvPreview) {
+    for kind in known {
+        *match kind {
+            Known::New => &mut out.new,
+            Known::Same => &mut out.same,
+            Known::OtherNote => &mut out.notes,
+            Known::Different => &mut out.different,
+            Known::Unusable => &mut out.skipped,
+        } += 1;
+    }
+}
+
+/// Confronta con l'archivio e con le righe precedenti: una password gia' salvata non si tocca.
+fn compare(vault: &Vault, items: &[importer::ImportedCredential]) -> Vec<Known> {
+    let mut seen: std::collections::HashMap<(String, &str), (&str, &str)> = vault
+        .entries()
+        .into_iter()
+        .map(|e| ((e.origin.clone(), &*e.username), (&*e.password, &*e.note)))
+        .collect();
+    items
+        .iter()
+        .map(|c| {
+            let Some(origin) = vault::normalize_origin(&c.url) else {
+                return Known::Unusable;
+            };
+            let key = (origin, &*c.username);
+            match seen.get(&key) {
+                Some((p, _)) if **p != *c.password => Known::Different,
+                Some((_, note)) if !c.note.trim().is_empty() && **note != *c.note => {
+                    Known::OtherNote
+                }
+                Some(_) => Known::Same,
+                None => {
+                    seen.insert(key, (&c.password, &c.note));
+                    Known::New
+                }
+            }
+        })
+        .collect()
 }
 
 fn log_err<T>(r: Result<T, storage::StorageError>) {

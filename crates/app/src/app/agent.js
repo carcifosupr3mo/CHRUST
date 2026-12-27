@@ -168,9 +168,17 @@ const mark = e => {
   window.__chrustMark = d;
   setTimeout(() => d.remove(), 320000);
 };
+/// Nella pagina c'e' una password gia' scritta: premere un comando puo' essere l'accesso.
+const holdsPassword = () => {
+  const look = root => [...root.querySelectorAll('*')].some(x =>
+    (x instanceof HTMLInputElement && x.type === 'password' && x.value !== '') || (x.shadowRoot && look(x.shadowRoot)));
+  return look(document.documentElement);
+};
 /// Premere questo elemento puo' inviare, concedere o cancellare qualcosa?
 const risks = e => {
   const b = holder(e), said = wording(e);
+  // qui Chrust ha scritto una password: ogni clic lo decide la persona
+  if (ARGS.filled) return true;
   if (seeks(b)) return false;
   // un comando senza nome (sola icona) non si sa che cosa fa; un link normale porta a una pagina
   // `href="#"` o con `onclick`: e' un pulsante travestito da link
@@ -182,6 +190,7 @@ const risks = e => {
   // un interruttore cambia subito un'impostazione
   if (b.getAttribute('role') === 'switch' || e.getAttribute('role') === 'switch') return true;
   const button = b.tagName === 'BUTTON' || b.getAttribute('role') === 'button' || /^(submit|button)$/.test(b.type) || (b.tagName === 'A' && !link);
+  if (!link && holdsPassword()) return true;
   return kills(b) || sends(b) || killWord.test(said) || sendWord.test(said) || (!link && grantWord.test(said)) || (button && pushWord.test(said));
 };
 const deepAt = (x, y) => {

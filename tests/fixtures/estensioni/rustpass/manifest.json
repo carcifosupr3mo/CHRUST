@@ -1,0 +1,17 @@
+{
+  "manifest_version": 3,
+  "name": "RustPass",
+  "version": "0.1.0",
+  "description": "Apre RustPass con la ricerca sul sito della scheda.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0db+ald1eLdGJ4tumF2K0IlqrReUjHI0Gzv/ZRHqe0Q/JpNd5n0YwiV5SXQ9s4BWPsKGpPBFbC2P+Q2t/rxN75hZTj1wSlXMbMpymLnwsIX4azw33uE11GQ0iAmvxomP2cQ03FzhqEXIvZd9E6m8q9sAm+2mBImXvNmr+ihWGfwKQeKx+9Ly6t2561E6bQR2cKdnFVcxnZq/nYZHjylOi+YQ+YLLynzf95BiU7NgAhOH+4kSFu3Z2NczeDszMqzxZTSWfm9yxUdilDCF3ijhvluchGXjCxDf1ZpvbqLXWW9AgJ0XkBMU83Diz2Tjg6AV1si/lqh1r/ma5erokvmKwwIDAQAB",
+  "permissions": [
+    "activeTab",
+    "nativeMessaging"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "RustPass"
+  }
+}

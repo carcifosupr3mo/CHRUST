@@ -1372,9 +1372,9 @@ fn drive_phase4(t: &mut SelfTest, app: &mut BrowserApp) {
             t.next();
         }
         85 => {
-            if let Some(v) = take_eval(app, 8401) {
-                let ok = v.contains(SITE_PASSWORD);
-                t.check("autofill_fills_password", ok, "");
+            // la scrittura nel mondo isolato arriva poco dopo il comando: si rilegge
+            if take_eval(app, 8401).is_some_and(|v| v.contains(SITE_PASSWORD)) {
+                t.check("autofill_fills_password", true, "");
                 t.next();
             } else if t.step_started.elapsed() > STEP_TIMEOUT {
                 t.check("autofill_fills_password", false, "timeout");
@@ -1481,7 +1481,9 @@ fn drive_phase4(t: &mut SelfTest, app: &mut BrowserApp) {
                 .unwrap_or_default();
             let copied = std::fs::copy(&src, &csv).is_ok();
             t.check("csv_fixture_copied", copied, src.display().to_string());
-            app.apply(Action::VaultImportCsv(csv.display().to_string()));
+            app.cmd("pw_file", &csv.display().to_string());
+            app.cmd("pw_import", "");
+            app.cmd("pw_delete", "");
             let items = app.lib.data.vault_items.len();
             t.check(
                 "csv_import_adds_entries",
@@ -2427,7 +2429,7 @@ fn drive_phase7(t: &mut SelfTest, app: &mut BrowserApp) {
             if t.settled(20) {
                 t.check("onboarding_covers_webview", app.last_output.covering, "");
                 shot(t, app, "onboarding_welcome.png");
-                app.shell.onboarding.debug_open(Some(3));
+                app.shell.onboarding.debug_open(Some(4));
                 t.next();
             }
         }

@@ -3,6 +3,8 @@
 //! Il browser usa solo la verifica (`verify`) con le chiavi pubbliche incorporate; la chiave
 //! privata esiste solo nel file protetto da password creato da `chrust-firma`.
 
+pub mod personal;
+
 use ring::signature::{ED25519, Ed25519KeyPair, KeyPair as _, UnparsedPublicKey};
 use sha2::{Digest, Sha256};
 use std::io::Read;
@@ -11,6 +13,9 @@ use zeroize::Zeroizing;
 
 /// Separazione di dominio: una firma fatta per altro non vale come aggiornamento.
 const CONTEXT: &str = "chrust-update-v1";
+/// Altri file della stessa release: la firma nomina anche il file, cosi' uno non puo' passare per
+/// un altro, ne' per un aggiornamento di Chrust.
+const FILE_CONTEXT: &str = "chrust-file-v1";
 const KEY_MAGIC: &[u8; 16] = b"CHRUST-FIRMA-V1\0";
 
 #[derive(Debug, thiserror::Error)]
@@ -76,12 +81,39 @@ fn message(version: &str, sha256: &str) -> Option<Vec<u8>> {
         .then(|| format!("{CONTEXT}\nversion={version}\nsha256={}\n", to_hex(&hash)).into_bytes())
 }
 
+/// Testo firmato per un file che non e' Chrust. `None` se il nome non e' un nome di file semplice.
+fn file_message(name: &str, version: &str, sha256: &str) -> Option<Vec<u8>> {
+    let plain = !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-'));
+    let rest = message(version, sha256)?;
+    let rest = rest.strip_prefix(CONTEXT.as_bytes())?;
+    plain.then(|| [format!("{FILE_CONTEXT}\nfile={name}").as_bytes(), rest].concat())
+}
+
 /// Accetta solo se una delle chiavi ha firmato esattamente questa versione e questa impronta.
 pub fn verify(keys: &[PublicKey], version: &str, sha256: &str, signature: &str) -> Result<()> {
+    check(keys, message(version, sha256), signature)
+}
+
+/// Come [`verify`], per il file `name` pubblicato con la versione `version` di Chrust.
+pub fn verify_file(
+    keys: &[PublicKey],
+    name: &str,
+    version: &str,
+    sha256: &str,
+    signature: &str,
+) -> Result<()> {
+    check(keys, file_message(name, version, sha256), signature)
+}
+
+fn check(keys: &[PublicKey], message: Option<Vec<u8>>, signature: &str) -> Result<()> {
     if keys.is_empty() {
         return Err(SignError::NoPublicKey);
     }
-    let msg = message(version, sha256).ok_or(SignError::BadInput)?;
+    let msg = message.ok_or(SignError::BadInput)?;
     let sig: [u8; 64] = lines(signature)
         .next()
         .and_then(from_hex)
@@ -140,6 +172,11 @@ impl PrivateKey {
         Ok(to_hex(self.pair()?.sign(&msg).as_ref()))
     }
 
+    pub fn sign_file(&self, name: &str, version: &str, sha256: &str) -> Result<String> {
+        let msg = file_message(name, version, sha256).ok_or(SignError::BadInput)?;
+        Ok(to_hex(self.pair()?.sign(&msg).as_ref()))
+    }
+
     /// Contenuto del file di chiave, cifrato con la password (Argon2id + AES-256-GCM).
     pub fn seal(&self, password: &str, params: vault::container::KdfParams) -> Result<Vec<u8>> {
         let mut plain = Zeroizing::new(KEY_MAGIC.to_vec());
@@ -185,6 +222,25 @@ mod tests {
         assert!(verify(&keys, "1.6.0", &hash, std::str::from_utf8(&bad).unwrap()).is_err());
         for junk in ["", "zz", &sig[..100], &"0".repeat(128)] {
             assert!(verify(&keys, "1.6.0", &hash, junk).is_err());
+        }
+    }
+
+    #[test]
+    fn a_signed_file_cannot_pass_for_another() {
+        let key = PrivateKey::generate().unwrap();
+        let keys = [key.public().unwrap()];
+        let hash = "ab".repeat(32);
+        let sig = key.sign_file("rustpass.exe", "1.10.0", &hash).unwrap();
+        verify_file(&keys, "rustpass.exe", "1.10.0", &hash, &sig).unwrap();
+        // altro file, altra versione, altro contenuto, oppure un aggiornamento di Chrust
+        assert!(verify_file(&keys, "altro.exe", "1.10.0", &hash, &sig).is_err());
+        assert!(verify_file(&keys, "rustpass.exe", "1.10.1", &hash, &sig).is_err());
+        assert!(verify_file(&keys, "rustpass.exe", "1.10.0", &"ac".repeat(32), &sig).is_err());
+        assert!(verify(&keys, "1.10.0", &hash, &sig).is_err());
+        let update = key.sign("1.10.0", &hash).unwrap();
+        assert!(verify_file(&keys, "rustpass.exe", "1.10.0", &hash, &update).is_err());
+        for bad in ["", "a\nversion=1", "../x.exe", "A.exe"] {
+            assert!(key.sign_file(bad, "1.10.0", &hash).is_err(), "{bad}");
         }
     }
 

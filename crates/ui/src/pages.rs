@@ -83,7 +83,6 @@ pub struct PagesState {
     new_note: String,
     gen_len: u8,
     gen_symbols: bool,
-    csv_path: String,
     /// Voce dell'archivio di cui si sta confermando l'eliminazione.
     confirm_delete: Option<String>,
     import_idx: usize,
@@ -107,7 +106,6 @@ impl Default for PagesState {
             new_note: String::new(),
             gen_len: 20,
             gen_symbols: true,
-            csv_path: String::new(),
             confirm_delete: None,
             import_idx: 0,
             import_bookmarks: true,
@@ -519,7 +517,7 @@ impl PagesState {
                         }
                     });
                 });
-                widgets::card(ui, c, |ui| self.csv_import(ui, c, false, actions));
+                widgets::card(ui, c, |ui| Self::csv_import(ui, c, actions));
             }
             VaultStatus::Locked => {
                 widgets::card(ui, c, |ui| {
@@ -557,46 +555,17 @@ impl PagesState {
         }
     }
 
-    fn csv_import(
-        &mut self,
-        ui: &mut egui::Ui,
-        c: &Colors,
-        unlocked: bool,
-        actions: &mut Vec<Action>,
-    ) {
+    fn csv_import(ui: &mut egui::Ui, c: &Colors, actions: &mut Vec<Action>) {
         widgets::card_title(
             ui,
             c,
-            "Importa da CSV",
-            Some("File esportato da Chrome/Edge: viene sovrascritto ed eliminato dopo l'import."),
+            "Importa le password",
+            Some(
+                "Da Chrome, Edge, Firefox, Google, Bitwarden o un altro file CSV. Prima vedi un'anteprima.",
+            ),
         );
-        ui.horizontal_wrapped(|ui| {
-            widgets::text_field(
-                ui,
-                c,
-                &mut self.csv_path,
-                "Percorso del file CSV",
-                320.0,
-                false,
-            );
-            ui.add_enabled_ui(unlocked, |ui| {
-                if widgets::secondary_button(ui, c, "Sfoglia...").clicked() {
-                    actions.push(Action::cmd("pick_csv", ""));
-                }
-                let can = !self.csv_path.trim().is_empty();
-                ui.add_enabled_ui(can, |ui| {
-                    if widgets::primary_button(ui, c, "Importa CSV").clicked() {
-                        actions.push(Action::VaultImportCsv(std::mem::take(&mut self.csv_path)));
-                    }
-                });
-            });
-        });
-        if !unlocked {
-            ui.label(
-                RichText::new("Crea o sblocca l'archivio per importare.")
-                    .size(12.0)
-                    .color(c.text_dim),
-            );
+        if widgets::secondary_button(ui, c, "Importa password...").clicked() {
+            actions.push(Action::cmd("pw_setup", ""));
         }
     }
 
@@ -697,7 +666,7 @@ impl PagesState {
                 });
             egui::CollapsingHeader::new(RichText::new("Importa CSV").color(c.text))
                 .default_open(false)
-                .show(ui, |ui| self.csv_import(ui, c, true, actions));
+                .show(ui, |ui| Self::csv_import(ui, c, actions));
         });
         let q = self.vault_query.to_lowercase();
         ui.spacing_mut().item_spacing.y = 2.0;

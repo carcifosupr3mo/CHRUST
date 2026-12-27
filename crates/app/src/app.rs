@@ -18,6 +18,7 @@ use ui::{Shell, ShellOutput};
 
 mod agent;
 mod archive;
+mod autofill;
 mod automation;
 mod background;
 mod center;
@@ -29,9 +30,11 @@ mod health;
 mod identity;
 mod macros;
 mod media;
+mod passwords;
 mod predictor;
 mod projects;
 mod recall;
+mod rustpass;
 mod shared;
 mod shield;
 mod sites;
@@ -168,14 +171,16 @@ pub struct BrowserApp {
     opened_by_pages: Vec<(TabId, Instant)>,
     fill_key: Option<(TabId, String, bool, bool, usize)>,
     pub(crate) ctx: egui::Context,
-    last_title: String,
+    pub(crate) last_title: String,
     cloud: crate::cloud::Cloud,
     sync_enabled: bool,
     last_sync: std::time::Instant,
     was_minimized: bool,
     consent_tab: Option<TabId>,
     dark_title: Option<bool>,
-    sent_fullscreen: bool,
+    pub(crate) sent_fullscreen: bool,
+    /// La schermata di privacy era aperta al frame precedente.
+    was_private: bool,
     child_focused: bool,
     /// Aree egui sopra le pagine (punti) all'ultimo frame: buchi nelle WebView.
     pub(crate) overlay_holes: Vec<egui::Rect>,
@@ -230,6 +235,9 @@ pub struct BrowserApp {
     pub(crate) predict: predictor::Predictor,
     pub(crate) sync: sync::SyncState,
     pub(crate) exts: extensions::Extensions,
+    rustpass: rustpass::RustPass,
+    pub(crate) autofill: autofill::AutoFill,
+    passwords: passwords::Passwords,
     /// Scheda su cui e' aperto il menu immagine.
     image_tab: TabId,
 }
@@ -433,6 +441,7 @@ impl BrowserApp {
             consent_tab: None,
             dark_title: None,
             sent_fullscreen: false,
+            was_private: false,
             child_focused: false,
             overlay_holes: Vec::new(),
             caption_px: Vec::new(),
@@ -464,6 +473,9 @@ impl BrowserApp {
             predict: Default::default(),
             sync: Default::default(),
             exts: Default::default(),
+            rustpass: Default::default(),
+            autofill: Default::default(),
+            passwords: Default::default(),
             image_tab: 0,
             webapps: Default::default(),
             archive: Default::default(),
@@ -485,6 +497,7 @@ impl BrowserApp {
             .send(crate::cloud::Cmd::Tz(crate::cloud::tz_offset_minutes()));
         app.cloud
             .send(crate::cloud::Cmd::SetWorkspace(app.model.active_ws.clone()));
+        app.passwords_refresh();
         app.poll_theme_file();
         app.load_cached_wallpaper_theme();
         if let Some(w) = lib_warning {
@@ -506,6 +519,7 @@ impl BrowserApp {
         app.load_projects();
         app.load_macros();
         app.load_shield();
+        app.load_autofill();
         app.load_sites();
         if !secondary {
             app.health_started();
@@ -883,6 +897,19 @@ impl BrowserApp {
     /// Le pagine lasciano al browser le stesse combinazioni della finestra.
     pub(crate) fn apply_shortcuts(&mut self) {
         let list = ui::shortcuts::bindings(&self.feat.settings);
+        let [a, b] = ui::shortcuts::PRIVACY_KEYS.map(ui::shortcuts::virtual_keys);
+        let privacy = [(&a, &b), (&b, &a)].map(|(key, with)| engine::Reserved {
+            key: engine::KeyPress {
+                vk: key[0],
+                mods: engine::Mods {
+                    ctrl: true,
+                    shift: true,
+                    alt: false,
+                },
+            },
+            yields_to_editor: false,
+            with: Some(with[0]),
+        });
         let reserved = list
             .iter()
             .flat_map(|b| {
@@ -898,8 +925,10 @@ impl BrowserApp {
                             },
                         },
                         yields_to_editor: b.yields_to_editor(),
+                        with: None,
                     })
             })
+            .chain(privacy)
             .collect();
         self.engine.set_reserved_keys(reserved);
     }
@@ -954,6 +983,7 @@ impl BrowserApp {
         if let (Some(t), Some(identity)) = (self.model.tab_mut(id), identity) {
             t.identity = identity;
         }
+        self.agent_child(from, id);
         id
     }
 
@@ -1027,6 +1057,7 @@ impl BrowserApp {
                     }
                     if loading {
                         self.cosmetic_done.remove(&tab);
+                        self.autofill_left(tab);
                     } else if self
                         .model
                         .tab(tab)
@@ -1038,6 +1069,7 @@ impl BrowserApp {
                     if !loading {
                         self.page_loaded(tab);
                         self.macro_page(tab);
+                        self.autofill_page(tab);
                     }
                 }
                 EngineEvent::NewTab { url, from } => {
@@ -1078,6 +1110,7 @@ impl BrowserApp {
                 EngineEvent::Eval { tab, tag, json } => {
                     self.res.evals.push((tab, tag, json));
                 }
+                EngineEvent::Key { chord: true, .. } => self.shell.toggle_privacy(),
                 EngineEvent::Key { key, .. } => {
                     let m = key.mods;
                     if let Some(a) = self.shell.handle_page_key(key.vk, m.ctrl, m.shift, m.alt) {
@@ -1160,12 +1193,18 @@ impl BrowserApp {
                     self.on_google_session(&profile, signed_in);
                 }
                 EngineEvent::DevTools { tab, tag, result } => {
-                    if let Err(e) = &result {
+                    // chi aspetta un campo di accesso si interrompe a ogni cambio di pagina
+                    if let Err(e) = &result
+                        && tag != autofill::TAG_WATCH
+                    {
                         tracing::warn!("DevTools {tag} nella scheda {tab}: {e}");
                     }
                     match tag {
                         macros::TAG_STEP => self.macro_reply(tab, result),
                         webapps::TAG_ICON => self.app_icon(tab, result.as_deref().unwrap_or("")),
+                        rustpass::TAG_FILL => self.fill_reply(tab, &result),
+                        autofill::TAG_WATCH => self.autofill_seen(tab, &result),
+                        autofill::TAG_WRITE => self.autofill_wrote(tab, &result),
                         media::TAG_STATE | media::TAG_PIP => self.media_reply(tab, tag, &result),
                         sites::TAG_COOKIES..=sites::TAG_CLEAN => {
                             self.sites_reply(tab, tag, &result);
@@ -1500,6 +1539,7 @@ impl BrowserApp {
                 }
                 if v["k"] == "dom" && from_top {
                     self.macro_page(tab);
+                    self.autofill_page(tab);
                 }
             }
             Some("cls") => {
@@ -1563,6 +1603,7 @@ impl BrowserApp {
                 t.scroll = (at("x"), at("y"));
                 self.page_dirty.get_or_insert_with(std::time::Instant::now);
                 self.page_settled(tab);
+                self.autofill_moved(tab);
             }
             Some("edit") if same_doc => {
                 self.engine
@@ -2006,6 +2047,9 @@ impl BrowserApp {
                 new_tab,
                 split,
             } => {
+                if !new_tab && !split {
+                    self.agent_released(focused);
+                }
                 let url = ui::omnibox::resolve_with(
                     &input,
                     &self.feat.settings.search_engine,
@@ -2041,6 +2085,7 @@ impl BrowserApp {
                 self.step_history(focused, false);
             }
             Action::Reload { hard } => {
+                self.agent_released(focused);
                 if self.engine.has_tab(focused) {
                     if hard {
                         let _ = self.engine.eval(focused, "location.reload(true)");
@@ -2311,15 +2356,7 @@ impl BrowserApp {
                     && let Some(origin) = vault::normalize_origin(&url)
                     && let Some((user, pass)) = self.lib.vault_credentials(&id)
                 {
-                    // la pagina puo' aver navigato altrove tra il controllo e l'esecuzione: lo
-                    // script ricontrolla l'origine nel documento in cui gira
-                    let js = format!(
-                        "(function(o,u,p){{if(location.origin!==o)return;var set=function(el,v){{var d=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value');d.set.call(el,v);el.dispatchEvent(new Event('input',{{bubbles:true}}));el.dispatchEvent(new Event('change',{{bubbles:true}}))}};var pw=document.querySelector('input[type=password]');if(!pw)return;var us=null;var ins=document.querySelectorAll('input');for(var i=0;i<ins.length;i++){{if(ins[i]===pw)break;var t=(ins[i].type||'text').toLowerCase();if(t==='text'||t==='email'||t==='tel')us=ins[i]}}if(us&&u)set(us,u);set(pw,p)}})({},{},{});",
-                        adblock_ext::userscript::json_string(&origin),
-                        adblock_ext::userscript::json_string(&user),
-                        adblock_ext::userscript::json_string(&pass)
-                    );
-                    let _ = self.engine.eval(focused, &js);
+                    self.fill_login(focused, &origin, &user, &pass);
                 }
             }
             Action::ToggleBookmarksBar => {
@@ -3171,7 +3208,7 @@ impl BrowserApp {
             .iter()
             .map(|r| self.px(r.expand(1.0)))
             .collect();
-        if out.covering && holes.is_empty() {
+        if out.covering && (holes.is_empty() || self.shell.privacy.locked()) {
             self.engine.hide_all();
         } else {
             self.snapshot_leaving(&placements);
@@ -3364,6 +3401,9 @@ impl eframe::App for BrowserApp {
         self.claude_tick();
         self.shield_tick();
         self.media_tick();
+        self.rustpass_tick();
+        self.autofill_tick();
+        self.passwords_tick();
         self.refresh_readers();
         let holes = overlay_rects(&ctx);
         if holes != self.overlay_holes {
@@ -3387,12 +3427,24 @@ impl eframe::App for BrowserApp {
             self.caption_px = caption;
         }
         self.sync_views(frame);
-        if self.sent_fullscreen != self.shell.fullscreen {
-            self.sent_fullscreen = self.shell.fullscreen;
+        let private = self.shell.privacy.locked();
+        if self.was_private != private {
+            self.was_private = private;
+            if private {
+                // resterebbe sopra la schermata di privacy
+                self.close_mini_players();
+            } else {
+                let _ = self.engine.focus(self.model.active);
+            }
+        }
+        if self.sent_fullscreen != (self.shell.fullscreen || private) {
+            self.sent_fullscreen = self.shell.fullscreen || private;
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.sent_fullscreen));
         }
 
         let title = match self.model.active_tab() {
+            // il nome della pagina si leggerebbe nella barra delle applicazioni
+            _ if private => common::APP_NAME.to_string(),
             Some(t) if let Some(app) = crate::webapps::current() => {
                 format!("{} — {}", t.display_title(), app.name)
             }

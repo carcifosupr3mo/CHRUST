@@ -1,0 +1,168 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Fixture RustPass</title>
+<style>input{display:block;margin:6px;padding:6px} .fuori{position:absolute;left:-9999px}</style></head>
+<body>
+<h1>Pagina di accesso di prova</h1>
+<script>
+// Come i siti moderni: conta solo cio' che arriva con l'evento "input", e a ogni evento i campi
+// tornano al valore conosciuto. Chi scrive soltanto `value` perde il testo.
+var stato = {}, eventi = [];
+function campo(padre, id, attributi) {
+  var e = document.createElement('input');
+  e.id = id;
+  for (var k in attributi) e.setAttribute(k, attributi[k]);
+  stato[id] = '';
+  var visto = '';
+  var proto = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+  // come React: chi scrive dalla pagina passa di qui e l'evento successivo non conta
+  Object.defineProperty(e, 'value', {
+    configurable: true,
+    get: function () { return proto.get.call(e); },
+    set: function (v) { visto = String(v); proto.set.call(e, v); }
+  });
+  e.addEventListener('input', function () {
+    var ora = proto.get.call(e);
+    if (ora !== visto) { visto = ora; stato[id] = ora; eventi.push(id); }
+    proto.set.call(e, stato[id]);
+  });
+  padre.appendChild(e);
+  return e;
+}
+function modulo(padre) {
+  var f = document.createElement('form');
+  f.onsubmit = function () { eventi.push('inviato'); return false; };
+  padre.appendChild(f);
+  return f;
+}
+var caso = new URLSearchParams(location.search).get('caso') || 'normale';
+var testa = modulo(document.body);
+campo(testa, 'cerca', { type: 'text', name: 'search', placeholder: 'Cerca nel sito' });
+// trappole: campi che la persona non vede
+var trappola = modulo(document.body);
+campo(trappola, 'trappola_utente', { type: 'text', name: 'username', class: 'fuori' });
+campo(trappola, 'trappola_password', { type: 'password', class: 'fuori' });
+campo(trappola, 'trappola_invisibile', { type: 'password', style: 'opacity:0' });
+
+if (caso === 'normale') {
+  var iscrizione = modulo(document.body);
+  campo(iscrizione, 'nuova_mail', { type: 'email', autocomplete: 'email', placeholder: 'Iscriviti' });
+  campo(iscrizione, 'nuova_password', { type: 'password', autocomplete: 'new-password' });
+  var accesso = modulo(document.body);
+  campo(accesso, 'utente', { type: 'text', name: 'login', placeholder: 'Utente' });
+  campo(accesso, 'password', { type: 'password', autocomplete: 'current-password', placeholder: 'Password' });
+} else if (caso === 'ombra') {
+  var ospite = document.createElement('div');
+  document.body.appendChild(ospite);
+  var dentro = modulo(ospite.attachShadow({ mode: 'open' }));
+  campo(dentro, 'utente', { type: 'text' });
+  campo(dentro, 'password', { type: 'password' });
+} else if (caso === 'utente') {
+  var primo = modulo(document.body);
+  campo(primo, 'utente', { type: 'email', autocomplete: 'username webauthn' });
+  var notizie = modulo(document.body);
+  campo(notizie, 'notizie', { type: 'email', placeholder: 'La tua email' });
+  pulsante(notizie, 'Iscriviti alla newsletter');
+} else if (caso === 'semplice' || caso.indexOf('scritt') === 0) {
+  accesso(document.body);
+  if (caso === 'scritto') gia('utente', 'carla@altro.test');
+  if (caso === 'scritto_uguale') gia('utente', 'mario.finto');
+  if (caso === 'scritta') gia('password', 'a-mano');
+} else if (caso === 'altrove') {
+  accesso(document.body).action = 'https://altro.test/login';
+} else if (caso === 'tardi') {
+  var scatola = document.createElement('div');
+  scatola.style.cssText = 'opacity:0;transition:opacity .4s';
+  document.body.appendChild(scatola);
+  setTimeout(function () { accesso(scatola); }, 700);
+  setTimeout(function () { scatola.style.opacity = 1; }, 1300);
+} else if (caso === 'nascosto') {
+  ['display:none', 'visibility:hidden', 'position:absolute;clip:rect(0,0,0,0)', 'position:relative', 'height:0;overflow:hidden', 'opacity:0.05'].forEach(function (stile, i) {
+    var scatola = document.createElement('div');
+    scatola.style.cssText = stile;
+    document.body.appendChild(scatola);
+    var f = modulo(scatola);
+    campo(f, 'utente' + i, { type: 'text', autocomplete: 'username' });
+    campo(f, 'password' + i, { type: 'password', autocomplete: 'current-password' });
+    if (stile !== 'position:relative') return;
+    // visibile ma coperto
+    var telo = document.createElement('div');
+    telo.style.cssText = 'position:absolute;inset:0;background:#fff';
+    scatola.appendChild(telo);
+  });
+  var fermo = modulo(document.body);
+  campo(fermo, 'fermo', { type: 'password', readonly: '' });
+  campo(fermo, 'spento', { type: 'password', disabled: '' });
+} else if (caso === 'iscrizione') {
+  var nuovo = modulo(document.body);
+  campo(nuovo, 'utente', { type: 'email', placeholder: 'Email' });
+  campo(nuovo, 'password', { type: 'password', placeholder: 'Password' });
+  // la scritta sta in un elemento dentro il pulsante
+  pulsante(nuovo, '').innerHTML = '<span>Crea account</span>';
+} else if (caso === 'iscrizione_nuova') {
+  var nuovo = modulo(document.body);
+  campo(nuovo, 'utente', { type: 'email', autocomplete: 'username' });
+  campo(nuovo, 'password', { type: 'password', autocomplete: 'new-password' });
+  pulsante(nuovo, 'Continua');
+} else if (caso === 'cambio') {
+  var cambia = modulo(document.body);
+  campo(cambia, 'vecchia', { type: 'password', autocomplete: 'current-password' });
+  campo(cambia, 'nuova', { type: 'password' });
+  campo(cambia, 'ripeti', { type: 'password' });
+  pulsante(cambia, 'Salva');
+} else if (caso === 'newsletter') {
+  var notizie = modulo(document.body);
+  campo(notizie, 'notizie', { type: 'email', autocomplete: 'email', name: 'email' });
+  pulsante(notizie, 'Iscriviti');
+  var altre = modulo(document.body);
+  campo(altre, 'altre', { type: 'email', placeholder: 'La tua email' });
+  pulsante(altre, 'OK');
+} else if (caso === 'contatti') {
+  var scrivici = modulo(document.body);
+  campo(scrivici, 'nome', { type: 'text', name: 'name' });
+  campo(scrivici, 'mail', { type: 'email', name: 'email' });
+  scrivici.appendChild(document.createElement('textarea'));
+  pulsante(scrivici, 'Invia');
+} else if (caso.indexOf('due_passi') === 0) {
+  var passo = modulo(document.body);
+  if (caso === 'due_passi') {
+    campo(passo, 'utente', { type: 'email', name: 'identifier' });
+    pulsante(passo, 'Avanti');
+  } else secondo('carla@altro.test');
+}
+function secondo(chi) {
+  passo.innerHTML = '';
+  stato = Object.fromEntries(Object.entries(stato).filter(function (e) { return e[0] !== 'utente'; }));
+  passo.append('Ciao ' + chi);
+  campo(passo, 'password', { type: 'password', name: 'Passwd' });
+  pulsante(passo, 'Avanti');
+}
+// secondo passaggio senza ricaricare la pagina
+function avanti() {
+  var chi = stato.utente;
+  passo.innerHTML = '';
+  setTimeout(function () {
+    history.pushState(null, '', '/rustpass.html?caso=due_passi&passo=2');
+    secondo(chi);
+  }, 600);
+}
+function pulsante(f, testo) {
+  var b = document.createElement('button');
+  b.textContent = testo;
+  f.appendChild(b);
+  return b;
+}
+function accesso(padre) {
+  var f = modulo(padre);
+  campo(f, 'utente', { type: 'text', name: 'login', placeholder: 'Utente' });
+  campo(f, 'password', { type: 'password', placeholder: 'Password' });
+  pulsante(f, 'Accedi');
+  return f;
+}
+// scritto dalla persona, prima di Chrust
+function gia(id, testo) {
+  var e = document.getElementById(id);
+  e.value = testo;
+  stato[id] = testo;
+}
+</script>
+</body></html>

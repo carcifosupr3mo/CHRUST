@@ -138,7 +138,7 @@ pub const WORKSPACE_KEYS: [&str; 15] = [
 /// stato interno, memoria personale. Quelle dei workspace viaggiano con il loro workspace.
 /// Anche le protezioni restano di ogni PC: un altro PC (o chi ne ha preso il posto) non deve
 /// poterle spegnere qui, ne' decidere quali cartelle e quali script valgono su questo.
-pub const LOCAL_KEYS: [&str; 43] = [
+pub const LOCAL_KEYS: [&str; 44] = [
     "popup_sites",
     "https_only",
     "fraud_shield",
@@ -151,6 +151,7 @@ pub const LOCAL_KEYS: [&str; 43] = [
     "adblock_disabled_sites",
     "tracking_prevention",
     "vault_lock_minutes",
+    "rustpass_autofill",
     "rule_folders",
     "pending_scripts",
     "workspaces",
@@ -410,6 +411,8 @@ pub struct Settings {
     pub filters_updated: u64,
     /// Proponi di salvare le password dopo l'invio di un modulo.
     pub vault_save_prompt: bool,
+    /// Compila da soli gli accessi con le voci di RustPass.
+    pub rustpass_autofill: bool,
     /// Minuti di inattivita' prima del blocco automatico della cassaforte.
     pub vault_lock_minutes: u32,
     pub shortcuts: Vec<ShortcutDef>,
@@ -552,6 +555,7 @@ impl Default for Settings {
             protect_pinned: true,
             filters_updated: 0,
             vault_save_prompt: true,
+            rustpass_autofill: true,
             vault_lock_minutes: 15,
             shortcuts: vec![],
             ui_scale: 100,
@@ -935,6 +939,7 @@ mod tests {
             ("adblock_disabled_sites", "v = ['*']"),
             ("tracking_prevention", "v = 'none'"),
             ("vault_lock_minutes", "v = 0"),
+            ("rustpass_autofill", "v = false"),
             ("rule_folders", "v = ['c:\\\\']"),
             ("pending_scripts", "v = []"),
         ];

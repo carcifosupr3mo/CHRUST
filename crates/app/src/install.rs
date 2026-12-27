@@ -100,7 +100,7 @@ pub fn is_running_installed() -> bool {
     }
 }
 
-fn set_value(subkey: &str, name: Option<&str>, value: &str) -> Result<()> {
+pub(crate) fn set_value(subkey: &str, name: Option<&str>, value: &str) -> Result<()> {
     let key = wide(subkey);
     let name_w = name.map(wide);
     let data = wide(value);
@@ -125,7 +125,7 @@ fn set_value(subkey: &str, name: Option<&str>, value: &str) -> Result<()> {
     Ok(())
 }
 
-fn set_dword(subkey: &str, name: &str, value: u32) -> Result<()> {
+pub(crate) fn set_dword(subkey: &str, name: &str, value: u32) -> Result<()> {
     let key = wide(subkey);
     let name_w = wide(name);
     let bytes = value.to_le_bytes();
@@ -146,7 +146,7 @@ fn set_dword(subkey: &str, name: &str, value: u32) -> Result<()> {
     Ok(())
 }
 
-fn delete_tree(subkey: &str) {
+pub(crate) fn delete_tree(subkey: &str) {
     let key = wide(subkey);
     // SAFETY: `key` e una stringa UTF-16 terminata da zero valida per la chiamata.
     let _ = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr())) };
@@ -154,15 +154,21 @@ fn delete_tree(subkey: &str) {
 
 /// Versione installata, letta da `DisplayVersion` nella chiave di disinstallazione.
 pub fn installed_version() -> Option<String> {
-    let key = wide(UNINSTALL_KEY);
+    get_value(UNINSTALL_KEY, "DisplayVersion")
+}
+
+/// Testo breve sotto HKEY_CURRENT_USER.
+pub(crate) fn get_value(subkey: &str, name: &str) -> Option<String> {
+    let (key, name) = (wide(subkey), wide(name));
     let mut buf = [0u16; 64];
     let mut size = size_of_val(&buf) as u32;
-    // SAFETY: `buf` e `size` descrivono lo stesso buffer, valido per la durata della chiamata.
+    // SAFETY: le stringhe terminano con zero; `buf` e `size` descrivono lo stesso buffer, valido
+    // per la durata della chiamata.
     let status = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
             PCWSTR(key.as_ptr()),
-            w!("DisplayVersion"),
+            PCWSTR(name.as_ptr()),
             RRF_RT_REG_SZ,
             None,
             Some(buf.as_mut_ptr().cast()),

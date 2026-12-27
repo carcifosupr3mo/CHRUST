@@ -180,7 +180,6 @@ pub enum Action {
         length: u8,
         symbols: bool,
     },
-    VaultImportCsv(String),
     VaultFillWith(String),
     VaultSavePending,
     VaultDismissPending,

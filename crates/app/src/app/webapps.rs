@@ -420,6 +420,8 @@ impl BrowserApp {
                     }
                     false
                 }
+                // avviso accanto a un campo di accesso
+                "rustpass_pick" | "rustpass_card_app" | "rustpass_card_x" => true,
                 _ => false,
             },
             Action::Back

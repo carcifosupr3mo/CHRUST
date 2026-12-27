@@ -182,18 +182,28 @@ impl BrowserApp {
 
     /// La pagina chiede una password: se il sito e' nuovo o in chiaro si avvisa.
     pub(super) fn shield_check(&mut self, tab: TabId) {
+        self.shield_judge(tab, |_, _| {});
+    }
+
+    /// Come `shield_check`; `done` riceve `true` se la pagina e' stata segnalata, o se nel
+    /// frattempo e' cambiata.
+    pub(super) fn shield_judge(
+        &mut self,
+        tab: TabId,
+        done: impl FnOnce(&mut Self, bool) + Send + 'static,
+    ) {
         if !self.feat.settings.fraud_shield {
-            return;
+            return done(self, false);
         }
         self.shield_learn();
         let url = self.engine.url(tab).unwrap_or_default();
         if !crate::webapps::is_web(&url) {
-            return;
+            return done(self, false);
         }
         let (host, https) = self.shield_host(&url);
         let place = site(&host);
         if self.feat.settings.trusted_sites.contains(&place) {
-            return;
+            return done(self, false);
         }
         let real_place = if self.test.is_some() {
             host_of(&url)
@@ -206,23 +216,33 @@ impl BrowserApp {
                     || db.history_knows(&real_place, storage::now_ms() - NOW_MS)?;
                 Ok(old)
             },
-            move |app, seen| app.shield_verdict(tab, &url, &host, https, seen),
+            move |app, seen| {
+                let flagged = app.shield_verdict(tab, &url, &host, https, seen);
+                done(app, flagged);
+            },
         );
     }
 
-    fn shield_verdict(&mut self, tab: TabId, url: &str, host: &str, https: bool, seen: bool) {
+    fn shield_verdict(
+        &mut self,
+        tab: TabId,
+        url: &str,
+        host: &str,
+        https: bool,
+        seen: bool,
+    ) -> bool {
         // nel frattempo la scheda puo' essere andata altrove
         if self.engine.url(tab).ok().as_deref().map(host_of) != Some(host_of(url)) {
-            return;
+            return true;
         }
         let Some(v) = lookalike::check(host, https, &self.shield.known, seen) else {
-            return;
+            return false;
         };
         let shown = lookalike::readable(host);
         let place = site(host);
         if v.level == Level::Danger {
             self.shield_cover(tab, host, &v);
-            return;
+            return true;
         }
         // un solo avviso alla volta, con il motivo piu' serio per primo
         let text = v.reasons.iter().map(Reason::text).collect::<Vec<_>>();
@@ -237,6 +257,7 @@ impl BrowserApp {
                 Action::cmd("shield_trust", format!("{tab}\t{place}")),
             )],
         ));
+        true
     }
 
     /// La scheda ha cambiato pagina: il giudizio di prima non vale piu'.
@@ -288,6 +309,9 @@ impl BrowserApp {
                     self.refresh_settings_view();
                 }
                 self.shield_clear(tab);
+                // la persona si fida: gli accessi rimasti in sospeso si possono compilare
+                self.autofill_left(tab);
+                self.autofill_page(tab);
             }
             "shield_back" => {
                 self.shield_clear(tab);

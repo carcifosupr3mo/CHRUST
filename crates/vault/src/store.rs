@@ -397,6 +397,21 @@ impl Vault {
         password: &str,
         note: &str,
     ) -> Result<String> {
+        let id = self.put(name, origin_or_url, username, password, note)?;
+        self.touch();
+        self.save()?;
+        Ok(id)
+    }
+
+    /// Come `add`, senza salvare.
+    fn put(
+        &mut self,
+        name: &str,
+        origin_or_url: &str,
+        username: &str,
+        password: &str,
+        note: &str,
+    ) -> Result<String> {
         let origin =
             normalize_origin(origin_or_url).unwrap_or_else(|| origin_or_url.trim().to_string());
         // Same origin + username: update instead of duplicating.
@@ -409,8 +424,6 @@ impl Vault {
             e.password = password.to_string();
             e.updated_at = now_ms();
             let id = e.id.clone();
-            self.touch();
-            self.save()?;
             return Ok(id);
         }
         let now = now_ms();
@@ -434,8 +447,6 @@ impl Vault {
             updated_at: now,
             deleted: false,
         });
-        self.touch();
-        self.save()?;
         Ok(id)
     }
 
@@ -540,8 +551,12 @@ impl Vault {
             if normalize_origin(url).is_none() || pass.is_empty() {
                 continue;
             }
-            self.add(name, url, user, pass, note)?;
+            self.put(name, url, user, pass, note)?;
             n += 1;
+        }
+        if n > 0 {
+            self.touch();
+            self.save()?;
         }
         Ok(n)
     }

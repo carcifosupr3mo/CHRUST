@@ -216,23 +216,43 @@ fn serve_update(s: &mut TcpStream, path: &str) {
     // i file della release stanno sotto `<tag>/`: "bad" pubblica uno SHA-256 sbagliato (ma
     // firmato), "forged" una firma fatta con un'altra chiave
     let (tag, name) = path.rsplit_once('/').unwrap_or(("", path));
+    // RustPass: quello vero se indicato, altrimenti un eseguibile solo di nome
+    let rustpass = || {
+        std::env::var_os("CHRUST_TEST_RUSTPASS_EXE")
+            .and_then(|p| std::fs::read(p).ok())
+            .unwrap_or_else(|| {
+                // il menu Start vuole un programma vero, anche se non e' RustPass
+                let tool = std::fs::read(common::sys::system_tool("where.exe"));
+                [tool.unwrap_or_default(), vec![7; 1200 * 1024]].concat()
+            })
+    };
+    let file = || match name.starts_with("rustpass") {
+        true => rustpass(),
+        false => exe(),
+    };
     let sum = || match tag {
         "bad" => "0".repeat(64),
-        _ => release_sign::to_hex(&Sha256::digest(exe())),
+        _ => release_sign::to_hex(&Sha256::digest(file())),
     };
     let (ctype, body): (&str, Vec<u8>) = match name {
-        "latest.json" | "bad.json" | "forged.json" => {
+        "latest.json" | "bad.json" | "forged.json" | "senza.json" | "scambio.json"
+        | "vecchia.json" => {
             let dir = match name {
                 "bad.json" => "bad",
                 "forged.json" => "forged",
+                "scambio.json" => "scambio",
+                _ => "v99.0.0",
+            };
+            let version = match name {
+                "vecchia.json" => "v1.0.0",
                 _ => "v99.0.0",
             };
             let size = std::env::current_exe()
                 .and_then(std::fs::metadata)
                 .map_or(0, |m| m.len());
             let base = format!("http://127.0.0.1:{port}/update/{dir}/");
-            let json = serde_json::json!({
-                "tag_name": "v99.0.0",
+            let mut json = serde_json::json!({
+                "tag_name": version,
                 "body": "Release di prova del selftest.",
                 "assets": [
                     {"name": "Chrust.exe", "size": size,
@@ -243,6 +263,19 @@ fn serve_update(s: &mut TcpStream, path: &str) {
                      "browser_download_url": format!("{base}Chrust.exe.sha256")}
                 ]
             });
+            if name != "senza.json"
+                && let Some(list) = json["assets"].as_array_mut()
+            {
+                for f in ["rustpass.exe", "rustpass.exe.sha256", "rustpass.exe.sig"] {
+                    let size = if f == "rustpass.exe" {
+                        rustpass().len()
+                    } else {
+                        0
+                    };
+                    list.push(serde_json::json!({"name": f, "size": size,
+                        "browser_download_url": format!("{base}{f}")}));
+                }
+            }
             ("application/json", json.to_string().into_bytes())
         }
         "Chrust.exe" => ("application/octet-stream", exe()),
@@ -250,6 +283,21 @@ fn serve_update(s: &mut TcpStream, path: &str) {
             "text/plain",
             format!("{}  Chrust.exe\n", sum()).into_bytes(),
         ),
+        "rustpass.exe" => ("application/octet-stream", rustpass()),
+        "rustpass.exe.sha256" => (
+            "text/plain",
+            format!("{}  rustpass.exe\n", sum()).into_bytes(),
+        ),
+        "rustpass.exe.sig" => {
+            let other = (tag == "forged").then(|| release_sign::PrivateKey::generate().ok());
+            let key = other.flatten();
+            let key = key.as_ref().or(test_key());
+            let sig = key.and_then(|k| match tag {
+                "scambio" => k.sign("99.0.0", &sum()).ok(),
+                _ => k.sign_file("rustpass.exe", "99.0.0", &sum()).ok(),
+            });
+            ("text/plain", sig.unwrap_or_default().into_bytes())
+        }
         "Chrust.exe.sig" => {
             let key = if tag == "forged" {
                 release_sign::PrivateKey::generate().ok()

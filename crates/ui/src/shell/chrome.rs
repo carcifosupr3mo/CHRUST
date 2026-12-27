@@ -1059,6 +1059,7 @@ impl Shell {
         {
             out.actions.push(Action::ToggleSplit);
         }
+        self.ext_btn_rect = puzzle.unwrap_or(Rect::NOTHING);
         if let Some(puzzle) = puzzle
             && glyphs::button(
                 ui,
@@ -1067,11 +1068,15 @@ impl Shell {
                 Glyph::Puzzle,
                 fg,
                 hv,
-                (self.pop == Pop::Ext).then_some(c.surface_hover),
-                "Userscript e filtri",
+                matches!(self.pop, Pop::Ext | Pop::RustPass).then_some(c.surface_hover),
+                "Estensioni, userscript e filtri",
             )
         {
-            self.toggle_pop(Pop::Ext, puzzle);
+            if self.pop == Pop::RustPass {
+                self.close_popovers();
+            } else {
+                self.toggle_pop(Pop::Ext, puzzle);
+            }
         }
         if let Some(gear) = gear
             && glyphs::button(

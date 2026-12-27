@@ -139,3 +139,21 @@
 - [x] Revisione di sicurezza (4 rilievi, corretti); selftest gruppo `app_claude`
 - [x] Versione 1.9.0 preparata; la firma e la pubblicazione le fa l'autore
 - [ ] Da provare dopo l'installazione: chat dell'app Claude con Chrust chiuso
+
+## Schermata di privacy (2026-12-25)
+- [x] Ctrl+Maiusc+Spazio+P copre tutto a schermo intero con l'occhio sospettoso; la stessa combinazione la toglie; selftest gruppo `privacy`
+- [ ] Da provare a mano: la combinazione premuta con il cursore dentro una pagina (sul desktop nascosto la tastiera non si simula)
+
+## Password da RustPass (2026-12-26)
+- [x] Causa: l'estensione RustPass non ha una finestrella e aspetta `action.onClicked`, che WebView2 non manda mai; il clic non faceva nulla. RustPass inoltre non sapeva rispondere con le voci
+- [x] Riquadro sotto il pulsante delle estensioni, con voci del sito, ricerca, stati chiuso/bloccato/da autorizzare; compilazione nel mondo isolato (`app/fill.js`), usata anche dall'archivio di Chrust
+- [x] Selftest gruppo `rustpass` con un RustPass finto; `scripts/prova_rustpass.py` lo ripete con il canale vero di RustPass e un vault finto
+- [x] Revisione di sicurezza (2 rilievi medi corretti: risposta in ritardo su un altro sito, sottodomini)
+- [x] Compilazione automatica (`app/autofill.rs`, `app/auto.js`, 2026-12-27): modulo semplice, due passaggi, piu' voci con l'ultima scelta, avviso accanto al campo, interruttore `rustpass_autofill`. Selftest gruppo `rustpass_auto`
+- [x] Revisione di sicurezza della compilazione automatica (schede usate da Claude, presenza misurata su tutto il PC, moduli verso altri siti, campi coperti: corretti)
+- [x] Installazione e aggiornamento facoltativi di RustPass da Chrust (`rustpass_setup.rs`, `app/passwords.rs`), con firma legata a nome e versione. Selftest gruppo `password`
+- [x] "Vuoi importare le tue password?" nel benvenuto e nelle Impostazioni, sei fonti, anteprima, eliminazione del CSV solo su richiesta
+- [x] Eseguibili senza dati personali: `scripts/prepara_release.py` e `chrust-firma controlla`
+- [ ] Da provare a mano: installazione di RustPass dalla release pubblicata
+- [ ] Da provare a mano: compilazione automatica su siti veri
+- [ ] Da provare a mano: consenso e sblocco nella finestra vera di RustPass, ritorno del fuoco a Chrust, siti veri

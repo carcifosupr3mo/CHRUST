@@ -58,6 +58,19 @@ const FIXED: &[(&str, &str)] = &[
     ("zoom_reset", "Ctrl+0"),
 ];
 
+/// Schermata di privacy: Ctrl+Maiusc con questi due tasti giu' insieme, in qualunque ordine. E'
+/// l'unica combinazione con due tasti, quindi non sta nella tabella e non si puo' cambiare.
+pub const PRIVACY_KEYS: [Key; 2] = [Key::Space, Key::P];
+
+/// La combinazione della schermata di privacy e' stata appena completata nella finestra?
+pub fn privacy_chord(i: &egui::InputState) -> bool {
+    PRIVACY_KEYS.iter().all(|k| i.keys_down.contains(k))
+        && i.events.iter().any(|e| {
+            matches!(e, egui::Event::Key { key, pressed: true, repeat: false, modifiers: m, .. }
+                if PRIVACY_KEYS.contains(key) && m.command && m.shift && !m.alt)
+        })
+}
+
 /// Nei testi (editor web) queste combinazioni servono alla pagina: grassetto e collegamento.
 const EDITOR_KEYS: [(Modifiers, Key); 2] =
     [(Modifiers::COMMAND, Key::B), (Modifiers::COMMAND, Key::K)];

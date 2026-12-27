@@ -437,15 +437,6 @@ impl BrowserApp {
             "set_default_browser" => {
                 let _ = common::sys::open_default_apps();
             }
-            "pick_csv" => {
-                if let Some(p) = crate::dialogs::open_file(
-                    hwnd,
-                    "Scegli un file CSV di password",
-                    &[("File CSV (*.csv)", "*.csv"), ("Tutti i file", "*.*")],
-                ) {
-                    self.apply(Action::VaultImportCsv(p.display().to_string()));
-                }
-            }
             "pick_wallpaper" => {
                 let Some(p) = crate::dialogs::open_file(
                     hwnd,
@@ -927,6 +918,10 @@ impl BrowserApp {
                 self.apply_resource_settings();
             }
             "vault_save_prompt" => st.vault_save_prompt = flag,
+            "rustpass_autofill" => {
+                st.rustpass_autofill = flag;
+                self.autofill_switched();
+            }
             "vault_lock_minutes" => {
                 if let Ok(n) = value.parse::<u32>() {
                     st.vault_lock_minutes = n.clamp(1, 240);

@@ -1,7 +1,9 @@
 //! `chrust-firma`: crea la chiave privata e firma gli aggiornamenti, sul PC dell'autore.
 #![deny(unsafe_op_in_unsafe_fn)]
 
-use release_sign::{PrivateKey, file_sha256, parse_public_keys, to_hex, verify};
+use release_sign::{
+    PrivateKey, file_sha256, parse_public_keys, personal, to_hex, verify, verify_file,
+};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
@@ -9,17 +11,24 @@ use zeroize::Zeroizing;
 type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
 
 const MIN_PASSWORD: usize = 12;
+/// Nome con cui Chrust lo scarica: fa parte della firma.
+const RUSTPASS: &str = "rustpass.exe";
 const USAGE: &str = "\
 chrust-firma chiave   --file <chiave.key>
     Crea la chiave privata, protetta da password, e mostra la chiave pubblica.
     Tienila fuori dal repository e fanne una copia su un supporto separato.
 
-chrust-firma firma    --chiave <chiave.key> --exe <Chrust.exe> --versione <n.n.n> [--uscita <cartella>]
-    Scrive <Chrust.exe>.sig accanto all'eseguibile. Con --uscita prepara li' i quattro file da
-    caricare nella release.
+chrust-firma firma    --chiave <chiave.key> --exe <Chrust.exe> --versione <n.n.n>
+                      [--rustpass <rustpass.exe>] [--licenze <file.txt>] [--uscita <cartella>]
+    Scrive <Chrust.exe>.sig accanto all'eseguibile. Con --uscita prepara li' tutti i file da
+    caricare nella release, compresi quelli di RustPass se indicato.
+    Si ferma se in un eseguibile c'e' il nome o la cartella di chi l'ha compilato.
+
+chrust-firma controlla --exe <file.exe>
+    Cerca nel file il nome utente, il nome del PC e le cartelle personali.
 
 chrust-firma verifica --pubblica <update_key.pub> --exe <Chrust.exe> --versione <n.n.n>
-    Controlla <Chrust.exe>.sig come fa il browser.";
+    Controlla <Chrust.exe>.sig come fa il browser, e rustpass.exe se e' nella stessa cartella.";
 
 fn main() {
     if let Err(e) = run(std::env::args().skip(1).collect()) {
@@ -42,8 +51,18 @@ fn run(args: Vec<String>) -> Outcome<()> {
             &opt("--chiave")?,
             &opt("--exe")?,
             &opt("--versione")?.to_string_lossy(),
-            opt("--uscita").ok().as_deref(),
+            &Extra {
+                rustpass: opt("--rustpass").ok(),
+                licences: opt("--licenze").ok(),
+                out: opt("--uscita").ok(),
+            },
         ),
+        Some("controlla") => {
+            let exe = opt("--exe")?;
+            nothing_personal(&exe)?;
+            println!("{}: nessun dato personale", exe.display());
+            Ok(())
+        }
         Some("verifica") => check(
             &opt("--pubblica")?,
             &opt("--exe")?,
@@ -143,7 +162,55 @@ fn write_release(dir: &Path, exe: &Path, version: &str, hash: &str, sig: &str) -
     Ok(())
 }
 
-fn sign(key_file: &Path, exe: &Path, version: &str, out_dir: Option<&Path>) -> Outcome<()> {
+#[derive(Default)]
+struct Extra {
+    rustpass: Option<PathBuf>,
+    licences: Option<PathBuf>,
+    out: Option<PathBuf>,
+}
+
+fn nothing_personal(exe: &Path) -> Outcome<()> {
+    let found = personal::find(&std::fs::read(exe)?, &personal::me());
+    if found.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "{} contiene dati personali: {}. Compilalo con scripts/prepara_release.py",
+        exe.display(),
+        found.join("; ")
+    )
+    .into())
+}
+
+/// Il file e' davvero RustPass e non, per errore, un altro eseguibile.
+fn is_rustpass(exe: &Path) -> bool {
+    let has = |data: &[u8], s: &str| data.windows(s.len()).any(|w| w == s.as_bytes());
+    std::fs::read(exe).is_ok_and(|d| {
+        d.starts_with(b"MZ") && has(&d, "com.rustpass.host") && !has(&d, "Chrust-Updater")
+    })
+}
+
+fn write_rustpass(dir: &Path, exe: &Path, version: &str, hash: &str, sig: &str) -> Outcome<()> {
+    std::fs::create_dir_all(dir)?;
+    let to = dir.join(RUSTPASS);
+    if std::fs::canonicalize(&to).ok() != std::fs::canonicalize(exe).ok() {
+        std::fs::copy(exe, &to)?;
+    }
+    if file_sha256(&to)? != hash {
+        return Err(format!("{} e' cambiato durante la copia", to.display()).into());
+    }
+    std::fs::write(
+        dir.join(format!("{RUSTPASS}.sha256")),
+        format!("{hash}  {RUSTPASS}\n"),
+    )?;
+    std::fs::write(
+        dir.join(format!("{RUSTPASS}.sig")),
+        format!("# RustPass per Chrust {version}\n{sig}\n"),
+    )?;
+    Ok(())
+}
+
+fn sign(key_file: &Path, exe: &Path, version: &str, extra: &Extra) -> Outcome<()> {
     if inside_repository(key_file) {
         return Err("la chiave privata non puo' stare dentro un repository Git".into());
     }
@@ -151,6 +218,19 @@ fn sign(key_file: &Path, exe: &Path, version: &str, out_dir: Option<&Path>) -> O
     let real = exe_version(exe).ok_or("il file non e' un eseguibile di Chrust")?;
     if real != version {
         return Err(format!("il file contiene la versione {real}, non la {version}").into());
+    }
+    if extra.out.is_none() && (extra.rustpass.is_some() || extra.licences.is_some()) {
+        return Err("con --rustpass e --licenze serve anche --uscita".into());
+    }
+    nothing_personal(exe)?;
+    if let Some(r) = &extra.rustpass {
+        if !is_rustpass(r) {
+            return Err(format!("{} non e' RustPass", r.display()).into());
+        }
+        nothing_personal(r)?;
+    }
+    if let Some(l) = &extra.licences {
+        std::fs::metadata(l).map_err(|e| format!("{}: {e}", l.display()))?;
     }
     let hash = file_sha256(exe)?;
     let sealed = std::fs::read(key_file)?;
@@ -163,8 +243,18 @@ fn sign(key_file: &Path, exe: &Path, version: &str, out_dir: Option<&Path>) -> O
         "Versione {version}\nSHA-256  {hash}\nFirma    {}",
         out.display()
     );
-    if let Some(dir) = out_dir {
+    if let Some(dir) = &extra.out {
         write_release(dir, exe, version, &hash, &signature)?;
+        if let Some(r) = &extra.rustpass {
+            let hash = file_sha256(r)?;
+            let signature = key.sign_file(RUSTPASS, version, &hash)?;
+            verify_file(&[key.public()?], RUSTPASS, version, &hash, &signature)?;
+            write_rustpass(dir, r, version, &hash, &signature)?;
+            println!("RustPass {hash}");
+        }
+        if let Some(l) = &extra.licences {
+            std::fs::copy(l, dir.join("LICENZE.txt"))?;
+        }
         println!("File da caricare in {}", dir.display());
     }
     Ok(())
@@ -181,6 +271,13 @@ fn check(public: &Path, exe: &Path, version: &str) -> Outcome<()> {
         return Err("Chrust-Setup.exe non e' uguale all'eseguibile firmato".into());
     }
     println!("Firma valida per Chrust {version} ({hash})");
+    let rustpass = exe.with_file_name(RUSTPASS);
+    if rustpass.exists() {
+        let hash = file_sha256(&rustpass)?;
+        let signature = std::fs::read_to_string(signature_path(&rustpass))?;
+        verify_file(&keys, RUSTPASS, version, &hash, &signature)?;
+        println!("Firma valida per RustPass ({hash})");
+    }
     Ok(())
 }
 
@@ -237,7 +334,7 @@ mod tests {
         let cmd = std::env::var_os("ComSpec").map(PathBuf::from).unwrap();
         assert!(exe_version(&cmd).is_some_and(|v| v.split('.').count() == 3));
         assert!(exe_version(Path::new(env!("CARGO_MANIFEST_DIR"))).is_none());
-        assert!(sign(Path::new("nessuna.key"), &cmd, "0.0.1", None).is_err());
+        assert!(sign(Path::new("nessuna.key"), &cmd, "0.0.1", &Extra::default()).is_err());
     }
 
     #[test]
@@ -256,6 +353,27 @@ mod tests {
         assert_eq!(sum, format!("{hash}  Chrust.exe\n"));
         assert!(out.join("Chrust.exe.sig").is_file());
         assert!(write_release(&out, &exe, "1.2.3", "00", "abcd").is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn rustpass_goes_with_the_release_and_nothing_else_does() {
+        let dir = std::env::temp_dir().join(format!("chrust-uscita-rp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("build.exe");
+        std::fs::write(&exe, b"MZ com.rustpass.host").unwrap();
+        assert!(is_rustpass(&exe) && nothing_personal(&exe).is_ok());
+        let hash = file_sha256(&exe).unwrap();
+        let out = dir.join("da-pubblicare");
+        write_rustpass(&out, &exe, "1.2.3", &hash, "abcd").unwrap();
+        for f in ["rustpass.exe", "rustpass.exe.sha256", "rustpass.exe.sig"] {
+            assert!(out.join(f).is_file(), "{f}");
+        }
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 3);
+        std::fs::write(&exe, b"MZ com.rustpass.host Chrust-Updater/").unwrap();
+        assert!(!is_rustpass(&exe), "Chrust non passa per RustPass");
+        std::fs::write(&exe, b"MZ C:\\Users\\qualcuno\\.cargo\\x").unwrap();
+        assert!(!is_rustpass(&exe) && nothing_personal(&exe).is_err());
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -236,36 +236,136 @@ pub fn parse_csv(text: &str) -> Vec<Vec<String>> {
     rows
 }
 
-pub fn parse_password_csv(text: &str) -> Result<Vec<ImportedCredential>> {
+/// Contenuto di un file di password, qualunque programma l'abbia scritto.
+#[derive(Debug, Default)]
+pub struct PasswordFile {
+    pub items: Vec<ImportedCredential>,
+    /// Righe senza sito o senza password: restano fuori.
+    pub skipped: usize,
+    /// Colonne con dati che non entrano (per esempio i codici a due fattori).
+    pub lost: Vec<String>,
+}
+
+const NAME: &[&str] = &["name", "title", "titolo", "nome", "account"];
+const URL: &[&str] = &[
+    "url",
+    "login_uri",
+    "website",
+    "web site",
+    "login url",
+    "uri",
+    "sito",
+    "sito web",
+    "indirizzo",
+];
+const USER: &[&str] = &[
+    "username",
+    "login_username",
+    "user name",
+    "login name",
+    "login",
+    "user",
+    "utente",
+    "nome utente",
+    "email",
+];
+const PASSWORD: &[&str] = &["password", "login_password"];
+const NOTE: &[&str] = &["note", "notes", "extra", "comments", "commenti"];
+/// Colonne di servizio di Firefox e Bitwarden: non c'e' niente da perdere.
+const FIREFOX: &[&str] = &[
+    "httprealm",
+    "formactionorigin",
+    "guid",
+    "timecreated",
+    "timelastused",
+    "timepasswordchanged",
+];
+const BITWARDEN: &[&str] = &["favorite", "type", "reprompt"];
+/// Un export vero sta ben sotto: oltre, il file non e' quello giusto.
+pub const MAX_PASSWORD_FILE: u64 = 10 * 1024 * 1024;
+
+/// CSV di Chrome, Edge, Google, Firefox, Bitwarden e di chi usa nomi di colonne simili.
+pub fn parse_password_csv(text: &str) -> Result<PasswordFile> {
+    let bad = |s: &str| Err(ImportError::Csv(s.into()));
+    if !text.matches('"').count().is_multiple_of(2) {
+        return bad("virgolette non chiuse: il file e' incompleto o rovinato");
+    }
     let rows = parse_csv(text);
     let Some(header) = rows.first() else {
-        return Err(ImportError::Csv("file vuoto".into()));
+        return bad("file vuoto");
     };
-    let col = |name: &str| {
-        header
+    let header: Vec<String> = header.iter().map(|h| h.trim().to_lowercase()).collect();
+    let col = |names: &[&str]| {
+        names
             .iter()
-            .position(|h| h.trim().eq_ignore_ascii_case(name))
+            .find_map(|n| header.iter().position(|h| h == n))
     };
-    let (Some(iu), Some(iname), Some(ipw)) = (col("url"), col("username"), col("password")) else {
-        return Err(ImportError::Csv(
-            "intestazione non riconosciuta (servono url, username, password)".into(),
-        ));
+    let (Some(url), Some(user), Some(password)) = (col(URL), col(USER), col(PASSWORD)) else {
+        return bad("mancano le colonne con sito, utente e password");
     };
-    let iname_site = col("name");
-    let inote = col("note");
-    let get =
-        |r: &Vec<String>, i: Option<usize>| i.and_then(|i| r.get(i)).cloned().unwrap_or_default();
-    Ok(rows[1..]
-        .iter()
-        .filter(|r| r.len() > ipw.max(iu).max(iname))
-        .map(|r| ImportedCredential {
-            name: get(r, iname_site),
-            url: r[iu].clone(),
-            username: r[iname].clone(),
-            password: r[ipw].clone(),
-            note: get(r, inote),
-        })
-        .collect())
+    let (name, note) = (col(NAME), col(NOTE));
+    let has = |n: &str| header.iter().any(|h| h == n);
+    let bitwarden = has("login_uri") && has("login_password");
+    let service = if bitwarden {
+        BITWARDEN
+    } else if has("guid") && has("timepasswordchanged") {
+        FIREFOX
+    } else {
+        &[]
+    };
+    let used = [Some(url), Some(user), Some(password), name, note];
+    let mut out = PasswordFile::default();
+    for (i, h) in header.iter().enumerate() {
+        let data = || {
+            let cell = |r: &Vec<String>| r.get(i).is_some_and(|v| !v.trim().is_empty());
+            rows[1..].iter().any(cell)
+        };
+        if !used.contains(&Some(i)) && !service.contains(&h.as_str()) && data() {
+            let clean = h.chars().filter(|c| !c.is_control()).take(40).collect();
+            out.lost.push(clean);
+        }
+    }
+    for r in &rows[1..] {
+        let get = |i: Option<usize>| i.and_then(|i| r.get(i)).cloned().unwrap_or_default();
+        let mut c = ImportedCredential {
+            name: get(name),
+            url: get(Some(url)).trim().to_string(),
+            username: get(Some(user)),
+            password: get(Some(password)),
+            note: get(note),
+        };
+        if bitwarden && let Some((first, rest)) = split_urls(&c.url) {
+            c.note = format!("{}\nAltri indirizzi: {rest}", c.note)
+                .trim()
+                .to_string();
+            c.url = first;
+        }
+        // "esempio.it" senza schema: oggi vuol dire https
+        if !c.url.contains("://") && c.url.contains('.') && !c.url.contains([' ', '@']) {
+            c.url = format!("https://{}", c.url);
+        }
+        // un a capo qui vuol dire virgolette sbilanciate: il campo ha inghiottito la riga dopo
+        let broken = [&c.name, &c.url, &c.username, &c.password]
+            .iter()
+            .any(|f| f.contains(['\n', '\r']));
+        if r.len() != header.len() || broken || c.url.is_empty() || c.password.is_empty() {
+            out.skipped += 1;
+        } else {
+            out.items.push(c);
+        }
+    }
+    Ok(out)
+}
+
+/// Bitwarden scrive piu' indirizzi nella stessa cella, separati da virgole.
+fn split_urls(text: &str) -> Option<(String, String)> {
+    let at = text.match_indices(',').map(|(i, _)| i);
+    let cut = at.into_iter().find(|i| {
+        let next = text[i + 1..].trim_start();
+        next.split(',').next().is_some_and(|n| n.contains("://"))
+    })?;
+    let (first, rest) = (text[..cut].trim(), text[cut + 1..].trim());
+    Some((first.to_string(), rest.to_string()))
 }
 
 /// Overwrites the file with zeros, then deletes it (best effort; SSDs may keep copies).
@@ -284,6 +384,52 @@ mod tests {
             .join("../../tests/fixtures/chrome")
             .join(name);
         std::fs::read_to_string(p).unwrap()
+    }
+
+    /// Le esportazioni degli altri programmi, con dati finti.
+    #[test]
+    fn passwords_from_every_source() {
+        let edge = "name,url,username,password,note\r\na.test,https://a.test/,anna,finta-1,\r\n";
+        let google =
+            "\u{feff}name,url,username,password,note\na.test,https://a.test/,anna,finta-1,\n";
+        let firefox = "\"url\",\"username\",\"password\",\"httpRealm\",\"formActionOrigin\",\"guid\",\"timeCreated\",\"timeLastUsed\",\"timePasswordChanged\"\n\"https://a.test\",\"anna\",\"finta-1\",,\"https://a.test\",\"{finto}\",\"1\",\"2\",\"3\"\n";
+        let bitwarden = "folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp\n,1,login,a.test,,,0,https://a.test,anna,finta-1,\n";
+        let other = "Title,Website,Login,Password,Notes\na.test,https://a.test,anna,finta-1,\n";
+        for csv in [edge, google, firefox, bitwarden, other] {
+            let f = parse_password_csv(csv).unwrap();
+            assert_eq!((f.items.len(), f.skipped), (1, 0), "{csv}");
+            assert!(f.lost.is_empty(), "{csv}");
+            let c = &f.items[0];
+            assert_eq!((&*c.username, &*c.password), ("anna", "finta-1"));
+            assert_eq!(c.url.trim_end_matches('/'), "https://a.test");
+        }
+    }
+
+    #[test]
+    fn what_stays_out_is_said() {
+        let csv = "folder,type,name,notes,login_uri,login_username,login_password,login_totp\nCasa,login,Uno,nota,\"https://a.test/x,y,https://b.test\",anna,finta-1,seme\n,note,Appunto,testo,,,,\n";
+        let f = parse_password_csv(csv).unwrap();
+        assert_eq!((f.items.len(), f.skipped), (1, 1));
+        assert_eq!(f.lost, ["folder", "login_totp"]);
+        assert_eq!(f.items[0].url, "https://a.test/x,y");
+        assert_eq!(f.items[0].note, "nota\nAltri indirizzi: https://b.test");
+        // il nome di Chrome vale piu' degli altri
+        let f = parse_password_csv("email,username,url,password\nm@x.test,anna,https://a.test,p\n");
+        assert_eq!(f.unwrap().items[0].username, "anna");
+    }
+
+    #[test]
+    fn broken_files_are_refused() {
+        for bad in [
+            "",
+            "a,b\n1,2\n",
+            "url,username,password\nhttps://a.test,u,\"finta\n",
+        ] {
+            assert!(parse_password_csv(bad).is_err(), "{bad}");
+        }
+        let short = "url,username,password\nhttps://a.test,u\n\"https://a.test\nx\",u,p\n";
+        let f = parse_password_csv(short).unwrap();
+        assert_eq!((f.items.len(), f.skipped), (0, 2));
     }
 
     #[test]
@@ -338,7 +484,7 @@ mod tests {
 
     #[test]
     fn csv_quotes_and_credentials() {
-        let c = parse_password_csv(&fixture("passwords.csv")).unwrap();
+        let c = parse_password_csv(&fixture("passwords.csv")).unwrap().items;
         assert_eq!(c.len(), 3);
         assert_eq!(c[0].password, "p@ss,word \"1\"");
         assert_eq!(c[0].note, "Nota di prova");

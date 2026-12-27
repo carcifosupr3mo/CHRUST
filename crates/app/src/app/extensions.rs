@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use ui::Action;
 use ui::model::Tool;
+use ui::rustpass::ExtOpen;
 use ui::sheet::{Button, Card, Part, Row, Sheet, Tone};
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -100,7 +101,7 @@ impl BrowserApp {
             .list
             .iter()
             .filter(|e| e.profiles.get(&profile) == Some(&true) && !e.id.is_empty())
-            .map(|e| (e.name.clone(), self.ext_page(e, false)))
+            .map(|e| (e.name.clone(), self.ext_open(e)))
             .collect();
         self.tool_changed(Tool::Extensions);
     }
@@ -110,6 +111,14 @@ impl BrowserApp {
             .active_tab()
             .filter(|t| !t.is_native())
             .map_or_else(|| self.model.active_ws.clone(), |t| self.profile_of(t))
+    }
+
+    fn ext_open(&self, e: &Installed) -> ExtOpen {
+        if e.id == crate::rustpass_link::EXTENSION_ID {
+            return ExtOpen::Passwords;
+        }
+        self.ext_page(e, false)
+            .map_or(ExtOpen::Nothing, ExtOpen::Page)
     }
 
     /// Indirizzo della finestrella (o delle opzioni) di un'estensione.
@@ -124,7 +133,7 @@ impl BrowserApp {
     }
 
     /// Workspace e identita' in cui si puo' attivare: (profilo, nome).
-    fn ext_profiles(&self) -> Vec<(String, String)> {
+    pub(super) fn ext_profiles(&self) -> Vec<(String, String)> {
         let ws = self
             .model
             .workspaces
@@ -274,7 +283,7 @@ impl BrowserApp {
         self.tool_changed(Tool::Extensions);
     }
 
-    fn extension_install(&mut self, form: &serde_json::Value) {
+    pub(super) fn extension_install(&mut self, form: &serde_json::Value) {
         // una copia alla volta: due insieme installerebbero due volte la stessa estensione
         if self.exts.busy {
             return;

@@ -72,6 +72,10 @@ pub const SWITCHES: &[(&str, &str)] = &[
     ("claude", "Claude puo' usare i siti che consenti"),
     ("keep_sessions", "Conserva gli accessi cambiando Workspace"),
     ("vault_save_prompt", "Proponi di salvare le password"),
+    (
+        "rustpass_autofill",
+        "Compila da solo gli accessi con RustPass",
+    ),
     ("timeline", "Registra le istantanee"),
     ("rules", "Regole automatiche attive"),
     ("extensions", "Consenti le estensioni"),
@@ -715,8 +719,8 @@ impl SettingsState {
                         });
                     }
                 }
-                if widgets::primary_button(ui, c, "Scegli file CSV...").clicked() {
-                    actions.push(Action::cmd("pick_csv", ""));
+                if widgets::primary_button(ui, c, "Importa password...").clicked() {
+                    actions.push(Action::cmd("pw_setup", ""));
                 }
             });
         });
@@ -1502,6 +1506,16 @@ impl SettingsState {
             ) {
                 actions.push(set("vault_save_prompt", x.to_string()));
             }
+            if let Some(x) = widgets::toggle_row(
+                ui,
+                c,
+                "rustpass_autofill",
+                "Compila da solo gli accessi con RustPass",
+                Some("Riempie email e password dei siti salvati: tu premi Invio"),
+                st.rustpass_autofill,
+            ) {
+                actions.push(set("rustpass_autofill", x.to_string()));
+            }
             widgets::separator(ui, c);
             let mut m = st.vault_lock_minutes;
             widgets::row(
@@ -1525,8 +1539,10 @@ impl SettingsState {
                 if widgets::primary_button(ui, c, "Apri Cassaforte").clicked() {
                     actions.push(Action::OpenPage(NativePage::Passwords));
                 }
-                if widgets::secondary_button(ui, c, "Importa password da CSV...").clicked() {
-                    actions.push(Action::cmd("pick_csv", ""));
+                if widgets::secondary_button(ui, c, "Importa password o installa RustPass...")
+                    .clicked()
+                {
+                    actions.push(Action::cmd("pw_setup", ""));
                 }
             });
         });

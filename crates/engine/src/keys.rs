@@ -22,15 +22,28 @@ pub struct Reserved {
     pub key: KeyPress,
     /// Resta alla pagina mentre si scrive in un editor (grassetto, collegamento).
     pub yields_to_editor: bool,
+    /// Altro tasto che deve essere gia' giu' (combinazioni con due tasti).
+    pub with: Option<u32>,
 }
 
-/// Il browser (non la pagina) gestisce questo tasto? `alt_gr`: Alt destro, che sulle tastiere
+/// La combinazione del browser (non della pagina) che scatta con questo tasto. Quelle con due
+/// tasti (`held` dice se il secondo e' giu') vincono su quelle con uno solo. `alt_gr`: Alt destro, che sulle tastiere
 /// europee scrive caratteri (AltGr = Ctrl+Alt) e non e' mai una scorciatoia.
-pub fn is_reserved(list: &[Reserved], key: KeyPress, editing: bool, alt_gr: bool) -> bool {
-    !(alt_gr && key.mods.ctrl)
-        && list
-            .iter()
-            .any(|r| r.key == key && !(editing && r.yields_to_editor))
+pub fn reserved(
+    list: &[Reserved],
+    key: KeyPress,
+    editing: bool,
+    alt_gr: bool,
+    held: impl Fn(u32) -> bool,
+) -> Option<Reserved> {
+    if alt_gr && key.mods.ctrl {
+        return None;
+    }
+    list.iter()
+        .filter(|r| r.key == key && !(editing && r.yields_to_editor))
+        .filter(|r| r.with.is_none_or(&held))
+        .max_by_key(|r| r.with.is_some())
+        .copied()
 }
 
 #[cfg(test)]
@@ -48,20 +61,49 @@ mod tests {
         }
     }
 
+    fn is_reserved(list: &[Reserved], key: KeyPress, editing: bool, alt_gr: bool) -> bool {
+        reserved(list, key, editing, alt_gr, |_| false).is_some()
+    }
+
+    #[test]
+    fn two_key_combinations_need_both_keys() {
+        let one = Reserved {
+            key: press('P', true, false),
+            yields_to_editor: false,
+            with: None,
+        };
+        let two = Reserved {
+            with: Some(0x20),
+            ..one
+        };
+        let find = |list: &[Reserved], space: bool| {
+            reserved(list, one.key, false, false, |vk| space && vk == 0x20)
+        };
+        assert_eq!(find(&[two], false), None);
+        assert_eq!(find(&[two], true), Some(two));
+        // la stessa combinazione con un tasto solo resta usabile da sola
+        assert_eq!(find(&[two, one], false), Some(one));
+        assert_eq!(find(&[two, one], true), Some(two));
+        assert_eq!(find(&[one, two], true), Some(two));
+    }
+
     #[test]
     fn editors_and_alt_gr_keep_their_keys() {
         let list = [
             Reserved {
                 key: press('B', true, false),
                 yields_to_editor: true,
+                with: None,
             },
             Reserved {
                 key: press('T', true, false),
                 yields_to_editor: false,
+                with: None,
             },
             Reserved {
                 key: press('5', true, true),
                 yields_to_editor: false,
+                with: None,
             },
         ];
         assert!(is_reserved(&list, press('B', true, false), false, false));

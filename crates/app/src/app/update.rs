@@ -40,6 +40,7 @@ impl BrowserApp {
                     }
                 }
                 Msg::UpToDate { manual } => {
+                    self.rustpass_news();
                     if manual {
                         self.shell.notice = Some(format!(
                             "Chrust e' aggiornato (versione {})",

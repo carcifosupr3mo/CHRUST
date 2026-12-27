@@ -363,6 +363,25 @@ fn cover_work_area(hwnd: windows::Win32::Foundation::HWND) {
     }
 }
 
+/// La finestra e' quella in primo piano, anche se la tastiera e' nella pagina.
+pub fn is_foreground(hwnd: isize) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    // SAFETY: sola lettura, nessun argomento.
+    unsafe { GetForegroundWindow() }.0 as isize == hwnd
+}
+
+/// Istante dell'ultimo gesto della persona su questo PC: conta solo se cambia.
+pub fn last_input() -> u32 {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut info = LASTINPUTINFO {
+        cbSize: size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    // SAFETY: scrive solo nella struttura locale, di cui e' indicata la dimensione.
+    let _ = unsafe { GetLastInputInfo(&mut info) };
+    info.dwTime
+}
+
 /// Posizione del puntatore sullo schermo (pixel fisici).
 pub fn cursor_pos() -> Option<(i32, i32)> {
     use windows::Win32::Foundation::POINT;

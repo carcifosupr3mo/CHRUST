@@ -298,6 +298,7 @@ impl BrowserApp {
             }
             self.switch_workspace(ws);
             let id = self.open_url(url, false);
+            self.agent_child(tab, id);
             if let Some(t) = self.model.tab_mut(id) {
                 t.identity = route.identity.clone().unwrap_or_default();
             }
@@ -311,6 +312,7 @@ impl BrowserApp {
             }
         } else {
             let id = self.open_url(url, false);
+            self.agent_child(tab, id);
             if let Some(t) = self.model.tab_mut(id) {
                 t.identity = identity;
             }

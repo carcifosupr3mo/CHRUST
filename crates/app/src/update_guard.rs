@@ -51,7 +51,8 @@ const DATA_FILES: [&str; 15] = [
 
 /// Non si copiano: (file, motivo).
 #[cfg(test)]
-const NOT_COPIED: [(&str, &str); 12] = [
+const NOT_COPIED: [(&str, &str); 13] = [
+    ("rustpass.bin", "quale voce usare: si richiede con un clic"),
     (
         "vault.key",
         "chiave: in una copia riaprirebbe l'archivio dopo aver spento Windows Hello",

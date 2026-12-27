@@ -114,6 +114,17 @@ impl BrowserApp {
         let _ = self.engine.eval_isolated_with(tab, &js, tag, true, gesture);
     }
 
+    /// Chiude i mini-player aperti da qualunque scheda.
+    pub(super) fn close_mini_players(&self) {
+        for (tab, _) in self.media.tabs.iter().filter(|(_, p)| p.pip) {
+            self.media_run(
+                *tab,
+                "return await window.__chrustMedia.pip(false)",
+                TAG_PIP,
+            );
+        }
+    }
+
     fn media_ask(&self, tab: TabId) {
         self.media_run(tab, "return window.__chrustMedia.state()", TAG_STATE);
     }

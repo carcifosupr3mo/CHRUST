@@ -9,6 +9,7 @@ use serde_json::json;
 use std::path::PathBuf;
 use ui::Action;
 use ui::model::Tool;
+use ui::rustpass::ExtOpen;
 
 const TAG: u64 = 7_700;
 
@@ -36,6 +37,13 @@ fn install(app: &mut BrowserApp, dir: &std::path::Path, profiles: &[&str]) {
         form.insert(format!("in:{p}"), json!("true"));
     }
     app.cmd("ext_install", &serde_json::Value::Object(form).to_string());
+}
+
+fn page_of(open: &ExtOpen) -> Option<String> {
+    match open {
+        ExtOpen::Page(url) => Some(url.clone()),
+        _ => None,
+    }
 }
 
 /// Tutte le estensioni installate hanno un id e nessun errore.
@@ -167,7 +175,7 @@ pub(super) fn drive_real(t: &mut SelfTest, app: &mut BrowserApp) {
                 .extensions
                 .iter()
                 .find(|e| e.0.starts_with("uBlock"))
-                .and_then(|e| e.1.clone());
+                .and_then(|e| page_of(&e.1));
             t.memo.tab = app.open_url(&page.unwrap_or_default(), false);
             t.next();
         }
@@ -376,7 +384,7 @@ pub(super) fn drive(t: &mut SelfTest, app: &mut BrowserApp) {
                 a.contains("attiva") && !a.contains("2.1"),
                 a,
             );
-            let page = app.shell.extensions.iter().find_map(|e| e.1.clone());
+            let page = app.shell.extensions.iter().find_map(|e| page_of(&e.1));
             t.memo.tab = app.open_url(&page.unwrap_or_default(), false);
             t.next();
         }

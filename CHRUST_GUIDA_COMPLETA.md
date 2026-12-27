@@ -1,6 +1,6 @@
 # Chrust — la guida completa
 
-Versione **1.9.0** · aggiornata al 25 dicembre 2026
+Versione **1.10.0** · aggiornata al 27 dicembre 2026
 
 ## Indice
 1. [Che cos'è](#1-che-cosè)
@@ -209,9 +209,36 @@ L'archivio è cifrato (Argon2id + AES-256-GCM) e si apre con la password princip
 - Compila i moduli solo quando premi **Compila**, e solo sul sito esatto per cui hai salvato la password.
 - Propone di salvare dopo un accesso.
 - Ha un generatore di password e svuota gli appunti dopo 30 secondi.
-- Importa le password da Chrome o Edge tramite file CSV (cancella il CSV dopo).
+- **Importa le password** da Chrome, Edge, Firefox, Google Password Manager, Bitwarden o un altro file CSV. Chrust lo chiede al primo avvio; dopo lo trovi in **Impostazioni**, nella sezione delle password. Per ogni fonte ti spiega come esportare il file: Chrust non legge gli archivi degli altri programmi.
+- Prima di importare vedi un'**anteprima** con i soli conteggi. Una password già salvata non viene sostituita. Alla fine Chrust propone di eliminare il CSV, che è in chiaro; se contiene dati che non sono entrati nell'archivio non lo propone e ti dice quali.
 
 **Attenzione:** conserva la password principale, perché protegge tutto l'archivio.
+
+### Password da RustPass
+**RustPass** è un gestore di password separato e facoltativo: tiene tutto in un file cifrato sul tuo PC e Chrust lo usa per compilare gli accessi.
+
+**Installarlo:** al primo avvio di Chrust, oppure da **Impostazioni**, sezione delle password, **Importa password o installa RustPass**. Premi **Installa RustPass**: Chrust lo scarica dalla propria pagina GitHub, controlla firma e impronta, lo installa solo per il tuo utente e aggiunge la sua estensione. Poi premi **Apri RustPass**: crei la master password e scegli se importare le password e da dove.
+
+- **Aggiornamenti:** quando esce una versione nuova Chrust lo dice in una barra; si installa solo se premi **Aggiorna**. Se RustPass era aperto, chiudilo e riaprilo.
+- **Disinstallarlo:** dalle app di Windows, voce **RustPass**. Il vault resta, a meno che tu non chieda di eliminarlo. L'estensione si toglie da **Gestisci estensioni**.
+- Se lo avevi già per conto tuo, basta aggiungere la sua estensione (vedi [Estensioni](#estensioni)).
+
+**Da solo:** quando apri la pagina di accesso di un sito salvato, Chrust riempie email e password e lascia il cursore nel campo giusto. Tu premi **Invio**. Se il sito chiede prima l'email e poi la password, Chrust riempie ogni passaggio quando compare.
+
+- **Più accessi per lo stesso sito:** la prima volta scegli da un piccolo elenco accanto al campo. Poi Chrust usa sempre l'ultimo che hai scelto; per cambiarlo, sceglilo dal riquadro.
+- **RustPass chiuso, bloccato o da autorizzare:** accanto al campo compare una riga con **Sblocca** o **Autorizza**. Se la chiudi con la croce, non torna finché RustPass non è di nuovo pronto.
+- **Dove non compila:** iscrizioni, cambi di password, newsletter, contatti, campi che hai già scritto, siti senza connessione protetta o segnalati dallo scudo anti-truffa, schede temporanee e schede usate da Claude. Una scheda usata da Claude torna normale quando la ricarichi tu.
+- **Per spegnerlo:** Impostazioni, sezione delle password, **Compila da solo gli accessi con RustPass**.
+
+**A mano**, se un sito non viene riconosciuto o vuoi un altro accesso:
+
+1. Premi l'icona del **puzzle** e scegli **RustPass**: si apre un piccolo riquadro con le password di quel sito.
+2. Scegli una voce: utente e password vanno nei campi della pagina. Il modulo lo invii tu.
+
+- **Cerca** trova anche le altre voci. Quelle di un altro sito non si inseriscono qui: un clic apre il loro sito. Con le frecce e Invio fai tutto da tastiera.
+- **RustPass chiuso o bloccato:** il riquadro lo dice. Avvialo, oppure premi **Sblocca** e scrivi la master password in RustPass, mai in Chrust; il riquadro si aggiorna da solo.
+- **La prima volta** premi **Autorizza** e poi **Consenti** nella finestra di RustPass. Vale finché RustPass resta aperto. Consenti solo se lo hai chiesto tu.
+- Le password si inseriscono solo sullo stesso sito, con o senza `www`, e solo con connessione protetta. Chrust non le salva e non le scrive nei registri.
 
 ## 8. Download, immagini, popup
 
@@ -379,6 +406,7 @@ Menu → **Estensioni**, o l'icona del puzzle. Chrust usa estensioni Chromium **
 - Ogni estensione si attiva per workspace e identità. Nelle schede temporanee non gira mai.
 - La pagina contiene l'elenco di cosa funziona e cosa no. Provate: Dark Reader, uBlock Origin Lite e Vimium. Non è il Chrome Web Store: alcune estensioni non funzioneranno.
 - Se una non parte subito, ricarica la pagina o riavvia Chrust. In modalità sicura sono tutte in pausa.
+- **RustPass** apre un riquadro con le password del sito: vedi [Password da RustPass](#password-da-rustpass).
 
 ## 12. Scorciatoie da tastiera
 
@@ -413,7 +441,10 @@ Menu → **Estensioni**, o l'icona del puzzle. Chrust usa estensioni Chromium **
 | Ctrl+virgola | impostazioni |
 | Maiusc+Esc | monitor risorse |
 | F11 | schermo intero |
+| Ctrl+Maiusc+Spazio+P | schermata di privacy: copre tutto; la stessa combinazione la toglie |
 | F12 | strumenti per sviluppatori |
+
+La schermata di privacy ripara dagli sguardi: nasconde pagine, schede e titolo della finestra e chiude il mini-player. Non chiede una password: se ti allontani dal PC blocca Windows (Win+L).
 
 Molte si possono cambiare in Impostazioni e valgono ovunque, anche con il cursore dentro la pagina. Mentre scrivi in un editor, Ctrl+B e Ctrl+K restano alla pagina.
 
@@ -494,16 +525,21 @@ cargo build --release -p app
 1. Alza `version` in `crates/app/Cargo.toml`.
 2. Fai commit e push su `main`: il messaggio diventa la descrizione dell'aggiornamento.
 3. La Action `Release` esegue i test, prova la compilazione e prepara una **bozza senza file**, che nessuno riceve.
-4. Compila lo stesso sorgente sul tuo PC e firma il file (la password la chiede lo strumento):
+4. Compila gli stessi sorgenti sul tuo PC, indicando la cartella di RustPass. Lo script toglie dagli eseguibili i percorsi personali, controlla che non sia rimasto il tuo nome e raccoglie le licenze delle librerie:
 
 ```powershell
-cargo build --release --locked -p app
-```
-```powershell
-cargo run --release -p release_sign -- firma --chiave D:\chiavi\chrust.key --exe target\release\Chrust.exe --versione 1.9.0 --uscita dist\da-pubblicare
+python scripts/prepara_release.py C:\Projects\RustPass
 ```
 
-5. Carica nella bozza su GitHub i quattro file preparati in `dist\da-pubblicare` (`Chrust.exe`, `Chrust-Setup.exe`, `Chrust.exe.sha256`, `Chrust.exe.sig`) e premi **Publish release**.
+5. Firma tutto con un solo comando (la password la chiede lo strumento, che ripete il controllo dei dati personali):
+
+```powershell
+dist\da-firmare-1.10.0\chrust-firma.exe firma --chiave D:\chiavi\chrust.key --exe dist\da-firmare-1.10.0\Chrust.exe --rustpass dist\da-firmare-1.10.0\rustpass.exe --licenze dist\da-firmare-1.10.0\LICENZE.txt --versione 1.10.0 --uscita dist\pubblica-1.10.0
+```
+
+6. Carica nella bozza su GitHub gli otto file preparati in `dist\pubblica-1.10.0` (`Chrust.exe`, `Chrust-Setup.exe`, `rustpass.exe`, i loro `.sha256` e `.sig`, `LICENZE.txt`) e premi **Publish release**.
+
+La firma di RustPass nomina il file e la versione di Chrust con cui esce: un file non può passare per l'altro. Se una release non contiene RustPass, Chrust funziona lo stesso e lo dice a chi prova a installarlo. Il sorgente di RustPass non è pubblico.
 
 Un push senza cambio di versione non crea release.
 
@@ -549,8 +585,14 @@ python scripts/desktop_nascosto.py python scripts/prova_finestre.py
 | 1.7.0 | schede, gruppi e workspace uguali in tutte le finestre; gruppi salvati; Claude al posto dell'assistente, dal PC e dal telefono |
 | 1.8.0 | revisione di sicurezza completa; popup non richiesti bloccati; Claude chiede prima di portare dati da un sito all'altro; pagine più veloci sui PC con molta RAM; finestra ingrandita che copre tutto lo schermo |
 | 1.9.0 | Chrust si comanda dall'app Claude e da Claude Code nel terminale e in VS Code; "Torna indietro" dello scudo esce davvero dai siti falsi |
+| 1.10.0 | accessi compilati da soli con RustPass, che si può installare da Chrust; importazione delle password da più fonti, con anteprima; schermata di privacy |
 
 ## 18. Cosa è verificato e cosa no
+
+### Verificato sulla 1.10.0
+- `cargo clippy` senza avvisi e test passati nei due progetti.
+- Gruppi `password` (installazione, rifiuto, firma sbagliata, file scambiato, rete assente, importazione da ogni fonte), `rustpass_auto` e `rustpass`, con dati finti e, dove serve, con RustPass vero.
+- Revisione di sicurezza della compilazione automatica, dell'installazione e dell'importazione.
 
 ### Verificato sulla 1.9.0
 - `cargo clippy` senza avvisi, 387 test passati. Selftest fase 7: 182 su 182.
@@ -567,6 +609,7 @@ python scripts/desktop_nascosto.py python scripts/prova_finestre.py
 - Revisione di sicurezza di tutto il codice con verifica indipendente di ogni rilievo, e due riletture delle correzioni.
 
 ### Non verificato
+- Installazione di RustPass dalla release vera su GitHub, e compilazione automatica su siti veri.
 - **Una conversazione vera con Claude e il comando dal telefono:** servono l'accesso dell'autore. Le prove usano un finto Claude che chiama gli strumenti veri. In particolare va controllato una volta, dal telefono, che la sessione non possa eseguire comandi né leggere file del PC.
 - Siti veri con Claude: le prove usano pagine locali.
 - La chat dell'app Claude che comanda Chrust, e Chrust installato che si apre da solo: vanno provati dopo l'aggiornamento.

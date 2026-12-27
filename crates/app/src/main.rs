@@ -16,6 +16,8 @@ mod lookalike;
 mod mdexport;
 mod reaper;
 mod resources;
+mod rustpass_link;
+mod rustpass_setup;
 mod selftest;
 mod setup_ui;
 mod shared_session;

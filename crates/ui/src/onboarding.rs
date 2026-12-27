@@ -6,12 +6,15 @@ use crate::actions::Action;
 use crate::glyphs::{self, Glyph};
 use crate::model::{Model, TabLayout, ThemeMode};
 use crate::pages::ImportSource;
+use crate::password_setup::{Setup, SetupView};
 use crate::theme::Palette as Colors;
 use crate::widgets;
 use common::settings::Settings;
 use egui::{Align2, Color32, CornerRadius, Rect, RichText, Sense, Stroke, Vec2, pos2};
 
-const STEPS: usize = 5;
+const STEPS: usize = 6;
+/// "Vuoi importare le tue password?"
+const PASSWORDS: usize = 1;
 const WIDTH: f32 = 560.0;
 
 #[derive(Debug, Default)]
@@ -20,6 +23,9 @@ pub struct Onboarding {
     step: usize,
     /// Fonti gia' importate in questa sessione (per mostrare la spunta).
     imported: Vec<String>,
+    passwords: Setup,
+    /// Aperto dalle Impostazioni, solo per le password.
+    alone: bool,
 }
 
 /// Effetti sul tema da riportare nello `ShellOutput`.
@@ -47,8 +53,24 @@ impl Onboarding {
         self.step = step.unwrap_or(0).min(STEPS - 1);
     }
 
+    /// Dalle Impostazioni: solo la domanda sulle password.
+    pub fn open_passwords(&mut self) {
+        self.passwords = Setup::default();
+        (self.open, self.alone, self.step) = (true, true, PASSWORDS);
+    }
+
+    /// Solo self-test: la domanda sulle password a un certo punto.
+    pub fn debug_passwords(&mut self, in_chrust: bool, source: Option<usize>) {
+        self.open_passwords();
+        self.passwords.debug_choose(in_chrust, source);
+    }
+
     fn finish(&mut self, actions: &mut Vec<Action>) {
         self.open = false;
+        self.passwords.forget();
+        if std::mem::take(&mut self.alone) {
+            return;
+        }
         actions.push(set("onboarded", "true"));
     }
 
@@ -58,7 +80,7 @@ impl Onboarding {
         c: &Colors,
         model: &mut Model,
         st: &Settings,
-        sources: &[ImportSource],
+        data: (&[ImportSource], &SetupView),
         actions: &mut Vec<Action>,
     ) -> OnboardingResult {
         let mut res = OnboardingResult::default();
@@ -96,7 +118,7 @@ impl Onboarding {
                     .inner_margin(egui::Margin::symmetric(28, 24))
                     .show(ui, |ui| {
                         ui.set_width(WIDTH);
-                        self.body(ui, c, model, st, sources, actions, &mut res);
+                        self.body(ui, c, model, st, data, actions, &mut res);
                         ui.add_space(18.0);
                         self.footer(ui, c, actions);
                     });
@@ -132,7 +154,7 @@ impl Onboarding {
         c: &Colors,
         model: &mut Model,
         st: &Settings,
-        sources: &[ImportSource],
+        (sources, passwords): (&[ImportSource], &SetupView),
         actions: &mut Vec<Action>,
         res: &mut OnboardingResult,
     ) {
@@ -148,7 +170,7 @@ impl Onboarding {
                 for (g, t) in [
                     (
                         Glyph::Download,
-                        "Porta segnalibri, cronologia e password da Chrome o Edge",
+                        "Porta password, segnalibri e cronologia dal browser di prima",
                     ),
                     (
                         Glyph::Moon,
@@ -169,7 +191,23 @@ impl Onboarding {
                     ui.add_space(4.0);
                 }
             }
-            1 => {
+            PASSWORDS => {
+                Self::header(
+                    ui,
+                    c,
+                    Glyph::Key,
+                    "Vuoi importare le tue password?",
+                    "Scegli dove tenerle e da dove prenderle. Chrust non legge gli archivi degli altri browser.",
+                );
+                if self.passwords.show(ui, c, passwords, actions) {
+                    if self.alone {
+                        self.finish(actions);
+                    } else {
+                        self.step += 1;
+                    }
+                }
+            }
+            2 => {
                 Self::header(
                     ui,
                     c,
@@ -210,21 +248,8 @@ impl Onboarding {
                     });
                     ui.add_space(4.0);
                 }
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("Password esportate da Chrome/Edge (file CSV)")
-                            .size(13.0)
-                            .color(c.text_dim),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if widgets::secondary_button(ui, c, "Scegli CSV...").clicked() {
-                            actions.push(Action::cmd("pick_csv", ""));
-                        }
-                    });
-                });
             }
-            2 => {
+            3 => {
                 Self::header(
                     ui,
                     c,
@@ -281,7 +306,7 @@ impl Onboarding {
                     res.prefs_changed = true;
                 }
             }
-            3 => {
+            4 => {
                 Self::header(
                     ui,
                     c,
@@ -345,6 +370,15 @@ impl Onboarding {
     }
 
     fn footer(&mut self, ui: &mut egui::Ui, c: &Colors, actions: &mut Vec<Action>) {
+        if self.alone {
+            let close = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                widgets::secondary_button(ui, c, "Chiudi").clicked()
+            });
+            if close.inner || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.finish(actions);
+            }
+            return;
+        }
         ui.horizontal(|ui| {
             // indicatore passi
             let (r, _) =
@@ -372,6 +406,7 @@ impl Onboarding {
                         self.finish(actions);
                     } else {
                         self.step += 1;
+                        self.passwords.forget();
                     }
                 }
                 if self.step > 0 && widgets::secondary_button(ui, c, "Indietro").clicked() {

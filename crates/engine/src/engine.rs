@@ -1,7 +1,7 @@
 //! Tab/WebView registry living on the main thread.
 
 use crate::EngineError;
-use crate::keys::{KeyPress, Mods, Reserved, is_reserved};
+use crate::keys::{KeyPress, Mods, Reserved, reserved};
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -183,6 +183,8 @@ pub enum EngineEvent {
     Key {
         tab: TabId,
         key: KeyPress,
+        /// Combinazione con due tasti (`Reserved::with`).
+        chord: bool,
     },
     /// Notifica web (`new Notification(...)` / service worker) intercettata: l'app la mostra
     /// come notifica di Windows; il clic va riportato con `Engine::click_notification`.
@@ -2275,11 +2277,13 @@ impl Engine {
     /// Forwards browser shortcuts typed inside the page to the UI (§3.5).
     fn install_accelerator_hook(&self, id: TabId, view: &WebView) {
         use webview2_com::AcceleratorKeyPressedEventHandler;
-        use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN;
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN, COREWEBVIEW2_PHYSICAL_KEY_STATUS,
+        };
         use windows::Win32::UI::Input::KeyboardAndMouse::{
             GetKeyState, VK_CONTROL, VK_MENU, VK_RMENU, VK_SHIFT,
         };
-        let (reserved, editing) = (self.reserved_keys.clone(), self.editing.clone());
+        let (list, editing) = (self.reserved_keys.clone(), self.editing.clone());
         let (ev, wk) = (self.events.clone(), self.waker.clone());
         let handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
             let Some(args) = args else { return Ok(()) };
@@ -2304,16 +2308,33 @@ impl Engine {
             if (kind == COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
                 || kind
                     == webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN)
-                && is_reserved(
-                    &reserved.borrow(),
+                && let Some(hit) = reserved(
+                    &list.borrow(),
                     key,
                     editing.borrow().contains(&id),
                     down(VK_RMENU.0),
+                    |vk| down(vk as u16),
                 )
             {
-                // SAFETY: same live `args` object as above.
-                unsafe { args.SetHandled(true)? };
-                Self::push(&ev, &wk, EngineEvent::Key { tab: id, key });
+                let chord = hit.with.is_some();
+                let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
+                // SAFETY: same live `args` object as above; `status` is a valid out pointer.
+                unsafe {
+                    args.SetHandled(true)?;
+                    args.PhysicalKeyStatus(&mut status)?;
+                }
+                // tenere giu' i due tasti non ripete il comando
+                if !(chord && status.WasKeyDown.as_bool()) {
+                    Self::push(
+                        &ev,
+                        &wk,
+                        EngineEvent::Key {
+                            tab: id,
+                            key,
+                            chord,
+                        },
+                    );
+                }
             }
             Ok(())
         }));
@@ -2566,6 +2587,11 @@ impl Engine {
     /// Selftest: preme davvero una combinazione, ma solo se la finestra in primo piano e' di
     /// questo processo (mai tasti ad altri programmi). Restituisce false se non lo e'.
     pub fn debug_key(&self, id: TabId, ctrl: bool, shift: bool, alt: bool, vk: u16) -> bool {
+        self.debug_keys(id, ctrl, shift, alt, &[vk])
+    }
+
+    /// Come `debug_key`, con piu' tasti giu' insieme.
+    pub fn debug_keys(&self, id: TabId, ctrl: bool, shift: bool, alt: bool, vks: &[u16]) -> bool {
         use windows::Win32::UI::Input::KeyboardAndMouse::{
             INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
             SendInput, VIRTUAL_KEY, VK_CONTROL, VK_MENU, VK_SHIFT,
@@ -2595,7 +2621,7 @@ impl Engine {
                 keys.push(k.0);
             }
         }
-        keys.push(vk);
+        keys.extend(vks);
         let event = |k: u16, up: bool| INPUT {
             r#type: INPUT_KEYBOARD,
             Anonymous: INPUT_0 {

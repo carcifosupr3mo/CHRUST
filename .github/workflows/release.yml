@@ -112,4 +112,4 @@ jobs:
           gh release create "v$env:VERSIONE" --repo $env:REPO --target $env:COMMIT `
             --title "Chrust $env:VERSIONE" --notes-file notes.md --draft
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          "Bozza v$env:VERSIONE pronta, senza file: compila e firma sul tuo PC, carica i quattro file e pubblica." >> $env:GITHUB_STEP_SUMMARY
+          "Bozza v$env:VERSIONE pronta, senza file: compila e firma sul tuo PC (anche RustPass), carica i file preparati e pubblica." >> $env:GITHUB_STEP_SUMMARY

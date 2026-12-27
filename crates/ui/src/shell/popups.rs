@@ -5,6 +5,7 @@ use super::{Shell, ShellOutput, close_on_outside_click};
 use crate::actions::{Action, ZoomOp};
 use crate::glyphs::{self, Glyph};
 use crate::model::{Model, NativePage, SplitDir};
+use crate::rustpass::ExtOpen;
 use crate::theme::Palette as Colors;
 use egui::{
     Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2, pos2,
@@ -19,6 +20,7 @@ pub(super) enum Pop {
     Site,
     Tracker,
     Ext,
+    RustPass,
     Menu,
     Layout,
     Memory,
@@ -341,7 +343,7 @@ impl Shell {
                 Pop::Site,
                 self.shield_btn_rect.translate(Vec2::new(-40.0, 0.0)),
             ),
-            "ext" => (Pop::Ext, m.translate(Vec2::new(-260.0, 0.0))),
+            "ext" => (Pop::Ext, self.ext_btn_rect),
             "menu" => (Pop::Menu, m),
             "tools" => (Pop::Menu, m),
             "layout" => (
@@ -359,7 +361,7 @@ impl Shell {
         self.tools_open = name == "tools";
     }
 
-    fn pop_pos(&self, ui: &egui::Ui, width: f32, right_align: bool) -> Pos2 {
+    pub(super) fn pop_pos(&self, ui: &egui::Ui, width: f32, right_align: bool) -> Pos2 {
         let a = self.pop_anchor;
         let screen = ui.ctx().content_rect();
         let x = if right_align {
@@ -388,6 +390,7 @@ impl Shell {
             Pop::Site => self.site_popover(ui, model, c, out),
             Pop::Tracker => self.tracker_popover(ui, model, c, out),
             Pop::Ext => self.ext_popover(ui, c, out),
+            Pop::RustPass => self.rustpass_popover(ui, c.dark, out),
             Pop::Menu => self.main_menu(ui, model, c, out),
             Pop::Layout => self.layout_popover(ui, model, c),
             Pop::Memory => self.memory_popover(ui, model, c, out),
@@ -1617,7 +1620,8 @@ impl Shell {
     fn ext_popover(&mut self, ui: &mut egui::Ui, c: &Colors, out: &mut ShellOutput) -> Rect {
         let width = 262.0;
         let pos = self.pop_pos(ui, width, true);
-        popup(ui, "ext_pop", pos, width, c, |ui| {
+        let mut passwords = false;
+        let rect = popup(ui, "ext_pop", pos, width, c, |ui| {
             ui.label(
                 RichText::new("Estensioni")
                     .size(13.5)
@@ -1626,16 +1630,25 @@ impl Shell {
             );
             ui.add_space(4.0);
             let mut open = None;
-            for (name, page) in &self.extensions {
-                let hint = if page.is_some() { "Apri" } else { "" };
-                if menu_row(ui, Some(Glyph::Puzzle), name, hint, false, c)
-                    && let Some(url) = page
-                {
-                    open = Some(Action::Navigate {
-                        input: url.clone(),
-                        new_tab: true,
-                        split: false,
-                    });
+            for (name, what) in &self.extensions {
+                let (glyph, hint) = match what {
+                    ExtOpen::Nothing => (Glyph::Puzzle, ""),
+                    ExtOpen::Page(_) => (Glyph::Puzzle, "Apri"),
+                    ExtOpen::Passwords => (Glyph::Key, "Password"),
+                };
+                if !menu_row(ui, Some(glyph), name, hint, false, c) {
+                    continue;
+                }
+                match what {
+                    ExtOpen::Nothing => {}
+                    ExtOpen::Page(url) => {
+                        open = Some(Action::Navigate {
+                            input: url.clone(),
+                            new_tab: true,
+                            split: false,
+                        });
+                    }
+                    ExtOpen::Passwords => passwords = true,
                 }
             }
             if menu_row(ui, Some(Glyph::Gear), "Gestisci estensioni", "", false, c) {
@@ -1690,7 +1703,11 @@ impl Shell {
                 self.pop = Pop::None;
                 self.theme_editor_open = true;
             }
-        })
+        });
+        if passwords {
+            self.open_rustpass(&mut out.actions);
+        }
+        rect
     }
 
     fn layout_popover(&mut self, ui: &mut egui::Ui, model: &mut Model, c: &Colors) -> Rect {

@@ -99,6 +99,8 @@ pub(crate) struct Agent {
     phone: Known,
     /// Una per ponte: ogni sessione di Claude Code ha il suo, l'app Claude uno per tutte le chat.
     apps: HashMap<String, Known>,
+    /// Schede usate da Claude, e quelle nate da loro, finche' la persona non le riprende.
+    touched: HashSet<TabId>,
     /// Schede aperte da Claude: le puo' richiudere anche se sono finite altrove.
     opened: HashSet<String>,
 }
@@ -314,7 +316,11 @@ impl BrowserApp {
     fn agent_end(&mut self, answer: Answer) {
         self.engine.set_agent_scope(None);
         let asked = self.shell.claude.ask.take().is_some();
-        let Some(j) = self.agent.now.take() else {
+        let done = self.agent.now.take();
+        if let Some(j) = &done {
+            self.agent.touched.insert(j.tab);
+        }
+        let Some(j) = done else {
             return;
         };
         if asked && self.engine.has_tab(j.tab) {
@@ -742,7 +748,11 @@ impl BrowserApp {
             .chain(self.model.closed_groups())
             .find(|g| same(g))
             .ok_or("Nel workspace mostrato non c'e' un gruppo con quel nome: usa list_tabs.")?;
+        let before: HashSet<TabId> = self.model.all_tabs().map(|t| t.id).collect();
         self.open_group(&found);
+        let born = self.model.all_tabs().map(|t| t.id);
+        let born: Vec<TabId> = born.filter(|id| !before.contains(id)).collect();
+        self.agent.touched.extend(born);
         self.agent_saw_tabs();
         Ok(self.agent_list())
     }
@@ -944,6 +954,30 @@ impl BrowserApp {
     // ---- passi ----------------------------------------------------------------------------
 
     /// A ogni disegno della finestra, dopo il registratore di azioni.
+    /// Claude sta lavorando, o ha usato questa scheda: qui le password non compaiono da sole.
+    pub(super) fn agent_near(&self, tab: TabId) -> bool {
+        self.agent.now.is_some() || self.agent.touched.contains(&tab)
+    }
+
+    /// `to` nasce da `from`: se quella e' di Claude, lo e' anche questa.
+    pub(super) fn agent_child(&mut self, from: TabId, to: TabId) {
+        if self.agent.touched.contains(&from)
+            || self.agent.now.as_ref().is_some_and(|j| j.tab == from)
+        {
+            self.agent.touched.insert(to);
+        }
+    }
+
+    /// La persona ha scritto un indirizzo o ricaricato la pagina: la scheda torna sua.
+    pub(super) fn agent_released(&mut self, tab: TabId) {
+        self.agent.touched.remove(&tab);
+    }
+
+    /// Per le prove.
+    pub(crate) fn agent_used(&mut self, tab: TabId) {
+        self.agent.touched.insert(tab);
+    }
+
     pub(super) fn agent_tick(&mut self) {
         // una richiesta scaduta non si esegue: Claude la crede fallita e potrebbe ripeterla
         self.agent.queue.retain(|r| !r.expired());
@@ -1114,6 +1148,7 @@ impl BrowserApp {
                 Err(e) => return self.agent_end(Err(e)),
             }
         }
+        let filled = (self.agent.now.as_ref()).is_some_and(|j| self.autofill_filled(j.tab));
         let Some(j) = &mut self.agent.now else { return };
         if j.req.expired() {
             return self.agent_end(Err("Richiesta scaduta.".into()));
@@ -1155,7 +1190,7 @@ impl BrowserApp {
             return self.agent_end(Err(e.into()));
         }
         let args = json!({
-            "kind": kind, "start": start, "value": value, "look": look, "sure": j.sure, "host": host,
+            "filled": filled, "kind": kind, "start": start, "value": value, "look": look, "sure": j.sure, "host": host,
             "ref": a["ref"].as_u64().or_else(|| arg(a, "ref").parse().ok()).unwrap_or(0),
             "part": a["part"].as_u64().unwrap_or(1).clamp(1, 50) - 1,
             "enter": a["enter"] == true, "name": arg(a, "button"), "near": arg(a, "context"),

@@ -189,6 +189,11 @@ impl Updater {
     }
 
     /// Controllo immediato chiesto dall'utente (o dal selftest).
+    /// Da dove si scarica e di chi ci si fida.
+    pub(crate) fn source(&self) -> (Endpoints, Vec<PublicKey>) {
+        (self.endpoints.clone(), self.keys.clone())
+    }
+
     pub fn check_now(&self) {
         if let Some(p) = &self.poke
             && p.send(true).is_ok()
@@ -252,7 +257,7 @@ impl Updater {
     }
 }
 
-fn agent(timeout: Duration) -> ureq::Agent {
+pub(crate) fn agent(timeout: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
         .user_agent(format!("Chrust-Updater/{}", crate::install::VERSION))
@@ -276,6 +281,18 @@ fn check_msg(ep: &Endpoints, keys: &[PublicKey], manual: bool) -> Msg {
 
 fn fetch_latest(ep: &Endpoints, keys: &[PublicKey]) -> Result<Option<Release>> {
     let agent = agent(Duration::from_secs(20));
+    let json = latest(&agent, ep)?;
+    let found = parse_release(&json, crate::install::VERSION, &ep.download_prefix)?;
+    // prima di dirlo alla persona: la versione l'ha firmata l'autore? Chi entrasse nell'account
+    // GitHub, senza la chiave, non fa comparire nemmeno l'avviso
+    if let Some(rel) = &found {
+        signed_digest(&agent, ep, keys, rel)?;
+    }
+    Ok(found)
+}
+
+/// Descrizione dell'ultima release pubblicata.
+pub(crate) fn latest(agent: &ureq::Agent, ep: &Endpoints) -> Result<serde_json::Value> {
     let mut resp = agent
         .get(&ep.latest_api)
         .header("Accept", "application/vnd.github+json")
@@ -287,15 +304,22 @@ fn fetch_latest(ep: &Endpoints, keys: &[PublicKey]) -> Result<Option<Release>> {
         .limit(2 * 1024 * 1024)
         .read_to_string()
         .context("risposta di GitHub non leggibile")?;
-    let json: serde_json::Value =
-        serde_json::from_str(&text).context("risposta di GitHub non valida")?;
-    let found = parse_release(&json, crate::install::VERSION, &ep.download_prefix)?;
-    // prima di dirlo alla persona: la versione l'ha firmata l'autore? Chi entrasse nell'account
-    // GitHub, senza la chiave, non fa comparire nemmeno l'avviso
-    if let Some(rel) = &found {
-        signed_digest(&agent, ep, keys, rel)?;
+    serde_json::from_str(&text).context("risposta di GitHub non valida")
+}
+
+/// Versione di una release pubblicata: mai una bozza o un'anteprima.
+pub(crate) fn release_version(json: &serde_json::Value) -> Result<String> {
+    if json["draft"].as_bool() == Some(true) || json["prerelease"].as_bool() == Some(true) {
+        bail!("nessuna versione pubblicata");
     }
-    Ok(found)
+    let tag = json["tag_name"]
+        .as_str()
+        .context("release senza versione")?;
+    let version = tag.trim().trim_start_matches(['v', 'V']).to_string();
+    if !plain_version(&version) {
+        bail!("numero di versione non valido");
+    }
+    Ok(version)
 }
 
 /// SHA-256 dichiarato e firma di `rel`, dopo aver controllato che la firma sia dell'autore.
@@ -396,7 +420,7 @@ pub fn parse_release(
 }
 
 /// `<prefix><tag>/<name>` con un tag fatto solo di lettere, cifre, `.`, `-`, `_`.
-fn asset_url_ok(url: &str, prefix: &str, name: &str) -> bool {
+pub(crate) fn asset_url_ok(url: &str, prefix: &str, name: &str) -> bool {
     let Some((tag, file)) = url.strip_prefix(prefix).and_then(|r| r.split_once('/')) else {
         return false;
     };
@@ -447,7 +471,7 @@ pub fn staged_path(exe: &Path) -> PathBuf {
 }
 
 /// Piccolo file di testo della release (impronta o firma).
-fn small_text(agent: &ureq::Agent, url: &str, what: &str) -> Result<String> {
+pub(crate) fn small_text(agent: &ureq::Agent, url: &str, what: &str) -> Result<String> {
     agent
         .get(url)
         .call()
@@ -473,26 +497,55 @@ fn download_release(
     if !asset_url_ok(&rel.exe_url, &ep.download_prefix, ASSET) {
         bail!("indirizzo di download non attendibile");
     }
+    let staged = staged_path(exe);
+    let file = Remote {
+        url: &rel.exe_url,
+        size: rel.size,
+        sha256: &expected,
+    };
+    save_verified(&agent, &file, &staged, cancel, progress)?;
+    Ok(Staged {
+        path: staged,
+        version: rel.version.clone(),
+        sha256: expected,
+        signature,
+    })
+}
+
+/// Eseguibile da scaricare: l'impronta e' gia' stata confermata dalla firma.
+pub(crate) struct Remote<'a> {
+    pub(crate) url: &'a str,
+    pub(crate) size: u64,
+    pub(crate) sha256: &'a str,
+}
+
+/// Scarica in `staged`; se qualcosa non torna il file non resta.
+pub(crate) fn save_verified(
+    agent: &ureq::Agent,
+    file: &Remote,
+    staged: &Path,
+    cancel: &AtomicBool,
+    progress: impl Fn(u64, u64),
+) -> Result<()> {
     let mut resp = agent
-        .get(&rel.exe_url)
+        .get(file.url)
         .call()
-        .context("download dell'aggiornamento non riuscito")?;
+        .context("download non riuscito")?;
     let total = resp
         .headers()
         .get("content-length")
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse::<u64>().ok())
-        .unwrap_or(rel.size);
-    if total > MAX_EXE || (rel.size > 0 && total != rel.size) {
-        bail!("dimensione dell'aggiornamento inattesa ({total} byte)");
+        .unwrap_or(file.size);
+    if total > MAX_EXE || (file.size > 0 && total != file.size) {
+        bail!("dimensione del file inattesa ({total} byte)");
     }
-    let staged = staged_path(exe);
-    let _ = std::fs::remove_file(&staged);
+    let _ = std::fs::remove_file(staged);
     let result = (|| -> Result<()> {
-        let mut file = std::fs::OpenOptions::new()
+        let mut out = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&staged)
+            .open(staged)
             .with_context(|| format!("impossibile scrivere {}", staged.display()))?;
         let mut reader = resp.body_mut().with_config().limit(MAX_EXE).reader();
         let mut hasher = Sha256::new();
@@ -514,36 +567,29 @@ fn download_release(
                 }
             }
             hasher.update(&buf[..n]);
-            file.write_all(&buf[..n])
-                .context("scrittura dell'aggiornamento")?;
+            out.write_all(&buf[..n]).context("scrittura del file")?;
             done += n as u64;
             if done - last_report >= 256 * 1024 {
                 last_report = done;
                 progress(done, total);
             }
         }
-        file.flush()?;
-        file.sync_all().ok();
+        out.flush()?;
+        out.sync_all().ok();
         progress(done, total);
         if done < MIN_EXE || (total > 0 && done != total) || &head != b"MZ" {
             bail!("il file scaricato non e' un eseguibile valido");
         }
         let got = hex(&hasher.finalize());
-        if got != expected {
+        if got != file.sha256 {
             bail!("verifica SHA-256 fallita: file corrotto o manomesso");
         }
         Ok(())
     })();
-    if let Err(e) = result {
-        let _ = std::fs::remove_file(&staged);
-        return Err(e);
+    if result.is_err() {
+        let _ = std::fs::remove_file(staged);
     }
-    Ok(Staged {
-        path: staged,
-        version: rel.version.clone(),
-        sha256: expected,
-        signature,
-    })
+    result
 }
 
 /// Il file su disco e' ancora quello firmato? (puo' essere cambiato dopo il download)
