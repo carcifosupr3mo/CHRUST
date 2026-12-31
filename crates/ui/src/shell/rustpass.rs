@@ -1,4 +1,4 @@
-//! Riquadro delle password di RustPass, ancorato al pulsante delle estensioni. Ha lo stile "Blu
+//! Riquadro delle password di RustPass, ancorato alla chiave o al pulsante delle estensioni. Ha lo stile "Blu
 //! celeste" di RustPass, chiaro o scuro come Chrust, e solo cio' che serve per inserire una voce.
 
 use super::popups::{Pop, ellipsize};
@@ -95,7 +95,7 @@ impl Shell {
         self.pop == Pop::RustPass
     }
 
-    /// Apre il riquadro al posto dell'elenco delle estensioni, sotto lo stesso pulsante.
+    /// Apre il riquadro sotto il pulsante gia' scelto come ancora: la chiave o le estensioni.
     pub fn open_rustpass(&mut self, out: &mut Vec<Action>) {
         self.pop = Pop::RustPass;
         self.rustpass = Panel {

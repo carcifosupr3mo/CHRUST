@@ -19,6 +19,8 @@ mod shield;
 #[path = "sites.rs"]
 mod sites;
 
+#[path = "keys.rs"]
+mod keys;
 #[path = "privacy.rs"]
 mod privacy;
 
@@ -99,6 +101,7 @@ pub(super) fn drive_group(t: &mut SelfTest, app: &mut BrowserApp, group: &str) {
         "siti" => sites::drive(t, app),
         "media" => media::drive(t, app),
         "privacy" => privacy::drive(t, app),
+        "tasti" => keys::drive(t, app),
         "rustpass" => rustpass::drive(t, app),
         "password" => passwords::drive(t, app),
         "rustpass_auto" => autofill::drive(t, app),

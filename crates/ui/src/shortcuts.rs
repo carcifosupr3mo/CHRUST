@@ -83,6 +83,11 @@ pub struct Binding {
 }
 
 impl Binding {
+    /// E' questa combinazione?
+    pub fn is(&self, keys: &str) -> bool {
+        parse_binding(keys) == Some((self.mods, self.key))
+    }
+
     /// Mentre si scrive in un editor della pagina la combinazione resta alla pagina.
     pub fn yields_to_editor(&self) -> bool {
         EDITOR_KEYS.contains(&(self.mods, self.key))
@@ -103,11 +108,151 @@ pub fn parse_binding(text: &str) -> Option<(Modifiers, Key)> {
     key.map(|k| (m, k))
 }
 
-/// Combinazione effettiva (personalizzata oppure predefinita).
+/// Testo da salvare nelle impostazioni.
+pub fn format_binding(m: Modifiers, key: Key) -> String {
+    let mut s = String::new();
+    if m.command {
+        s.push_str("Ctrl+");
+    }
+    if m.alt {
+        s.push_str("Alt+");
+    }
+    if m.shift {
+        s.push_str("Maiusc+");
+    }
+    s.push_str(key.name());
+    s
+}
+
+/// Nomi da mostrare, un tasto alla volta. Vuoto se non c'e' una combinazione.
+pub fn key_names(keys: &str) -> Vec<String> {
+    let Some((m, key)) = parse_binding(keys) else {
+        return Vec::new();
+    };
+    let mut out = modifier_names(m);
+    out.push(
+        match key {
+            Key::ArrowLeft => "Sinistra",
+            Key::ArrowRight => "Destra",
+            Key::ArrowUp => "Su",
+            Key::ArrowDown => "Giù",
+            Key::Comma => ",",
+            Key::Period => ".",
+            Key::Plus => "+",
+            Key::Minus => "-",
+            Key::Equals => "=",
+            Key::Escape => "Esc",
+            Key::Space => "Spazio",
+            Key::Enter => "Invio",
+            Key::Delete => "Canc",
+            Key::Insert => "Ins",
+            Key::Home => "Inizio",
+            Key::End => "Fine",
+            Key::PageUp => "Pag su",
+            Key::PageDown => "Pag giù",
+            _ => key.name(),
+        }
+        .into(),
+    );
+    out
+}
+
+pub fn modifier_names(m: Modifiers) -> Vec<String> {
+    [(m.command, "Ctrl"), (m.alt, "Alt"), (m.shift, "Maiusc")]
+        .into_iter()
+        .filter(|x| x.0)
+        .map(|x| x.1.into())
+        .collect()
+}
+
+/// Ctrl, Maiusc, Alt e simili: da soli non finiscono una combinazione.
+pub fn is_modifier(key: Key) -> bool {
+    use Key::{
+        AltLeft, AltRight, ControlLeft, ControlRight, ShiftLeft, ShiftRight, SuperLeft, SuperRight,
+    };
+    matches!(
+        key,
+        ShiftLeft
+            | ShiftRight
+            | ControlLeft
+            | ControlRight
+            | AltLeft
+            | AltRight
+            | SuperLeft
+            | SuperRight
+    )
+}
+
+/// Perche' una combinazione non si puo' scegliere. `None`: va bene.
+pub fn refused(m: Modifiers, key: Key) -> Option<&'static str> {
+    let Some(vk) = virtual_keys(key).first().copied() else {
+        return Some("Questo tasto non si può usare: provane un altro.");
+    };
+    let windows = match key {
+        Key::F4 | Key::Space => m.alt && !m.command,
+        Key::Tab => m.alt,
+        Key::Escape => m.alt || m.command,
+        Key::Delete => m.alt && m.command,
+        _ => false,
+    };
+    if windows {
+        return Some("Questa combinazione la usa Windows.");
+    }
+    let function = (0x70..=0x87).contains(&vk);
+    if !m.command && !m.alt && !function && !(m.shift && key == Key::Escape) {
+        return Some("Tieni premuto anche Ctrl o Alt: da solo questo tasto serve per scrivere.");
+    }
+    if m.command && m.shift && !m.alt && PRIVACY_KEYS.contains(&key) {
+        return Some("Fa parte della combinazione della schermata di privacy.");
+    }
+    if m.command && !m.shift && !m.alt && matches!(key, Key::A | Key::C | Key::V | Key::X | Key::Z)
+    {
+        return Some("Serve per copiare, incollare e correggere mentre scrivi.");
+    }
+    None
+}
+
+/// Si puo' salvare? Vuoto vuol dire "nessuna combinazione".
+pub fn usable(keys: &str) -> bool {
+    keys.is_empty() || parse_binding(keys).is_some_and(|(m, k)| refused(m, k).is_none())
+}
+
+/// A chi appartiene gia' una combinazione.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Taken {
+    pub id: String,
+    pub label: String,
+}
+
+/// L'azione, diversa da `except`, che oggi usa questa combinazione.
+pub fn taken(st: &Settings, keys: &str, except: &str) -> Option<Taken> {
+    let b = bindings(st)
+        .into_iter()
+        .find(|b| b.is(keys) && b.id != except)?;
+    let known = SHORTCUTS.iter().find(|s| s.0 == b.id).map(|s| s.1);
+    let label = match (known, b.id.split_once('_')) {
+        (Some(label), _) => label.into(),
+        (_, Some(("tab", n))) => format!("Vai alla scheda {n}"),
+        (_, Some(("ws", n))) => format!("Vai al workspace {n}"),
+        _ => match b.id.as_str() {
+            "hard_reload" => "Ricarica completa",
+            "devtools" => "Strumenti per sviluppatori",
+            "zoom_in" => "Ingrandisci",
+            "zoom_out" => "Riduci",
+            "zoom_reset" => "Zoom normale",
+            other => other,
+        }
+        .into(),
+    };
+    Some(Taken { id: b.id, label })
+}
+
+/// Combinazione effettiva (personalizzata oppure predefinita). Una salvata che non puo' funzionare,
+/// come "Ctrl+ControlLeft" delle versioni precedenti, non conta.
 pub fn effective_binding(st: &Settings, id: &str) -> String {
     st.shortcuts
         .iter()
-        .find(|s| s.action == id)
+        .find(|s| s.action == id && usable(&s.keys))
         .map(|s| s.keys.clone())
         .or_else(|| {
             SHORTCUTS
@@ -133,8 +278,11 @@ pub fn bindings(st: &Settings) -> Vec<Binding> {
             });
         }
     };
-    for (id, _, _) in SHORTCUTS {
-        add(id, &effective_binding(st, id));
+    let chosen = |id: &str| st.shortcuts.iter().any(|s| s.action == id);
+    for mine in [true, false] {
+        for (id, _, _) in SHORTCUTS.iter().filter(|s| chosen(s.0) == mine) {
+            add(id, &effective_binding(st, id));
+        }
     }
     for (id, keys) in FIXED {
         add(id, keys);
@@ -341,6 +489,45 @@ mod tests {
         assert_eq!(id('Y' as u32, true, true, false), Some("history"));
         assert_eq!(id('H' as u32, true, false, false), None);
         assert_eq!(id(0xBD, true, false, false), Some("new_window"));
+    }
+
+    #[test]
+    fn saved_combinations_that_cannot_work_are_ignored() {
+        let with = |keys: &str| Settings {
+            shortcuts: vec![ShortcutDef {
+                action: "settings".into(),
+                keys: keys.into(),
+            }],
+            ..Default::default()
+        };
+        // lasciata dalle versioni che si fermavano al tasto Ctrl
+        for bad in ["Ctrl+ControlLeft", "G", "Ctrl+C", "Alt+F4", "Ctrl+Maiusc+P"] {
+            assert_eq!(effective_binding(&with(bad), "settings"), "Ctrl+Comma");
+            assert!(!usable(bad), "{bad}");
+        }
+        // tolta apposta: nessuna combinazione, e quella di prima e' libera
+        let st = with("");
+        assert_eq!(effective_binding(&st, "settings"), "");
+        assert!(!bindings(&st).iter().any(|b| b.id == "settings"));
+        assert_eq!(taken(&st, "Ctrl+Comma", ""), None);
+        for (id, keys) in SHORTCUTS.iter().map(|s| (s.0, s.2)).chain(FIXED.to_vec()) {
+            assert!(usable(keys), "{id}: {keys}");
+        }
+    }
+
+    /// Anche contro un'azione che nella tabella viene prima.
+    #[test]
+    fn the_chosen_combination_wins() {
+        let st = Settings {
+            shortcuts: vec![ShortcutDef {
+                action: "settings".into(),
+                keys: "Ctrl+T".into(),
+            }],
+            ..Default::default()
+        };
+        assert_eq!(taken(&st, "Ctrl+T", "new_tab").unwrap().id, "settings");
+        assert_eq!(taken(&st, "Ctrl+3", "").unwrap().label, "Vai alla scheda 3");
+        assert_eq!(key_names("Ctrl+Maiusc+Comma"), ["Ctrl", "Maiusc", ","]);
     }
 
     #[test]

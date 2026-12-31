@@ -213,6 +213,7 @@ pub struct Shell {
     shield_btn_rect: Rect,
     menu_btn_rect: Rect,
     ext_btn_rect: Rect,
+    key_btn_rect: Rect,
     tab_rects: Vec<(TabId, Rect)>,
     drag_from: Option<usize>,
     /// Ultima posizione del puntatore durante il trascinamento di una scheda.
@@ -220,7 +221,7 @@ pub struct Shell {
     pub data: crate::pages::PagesData,
     pub google: crate::google::GoogleView,
     pub settings: crate::settings_page::SettingsView,
-    settings_state: crate::settings_page::SettingsState,
+    pub settings_state: crate::settings_page::SettingsState,
     google_state: crate::google::GoogleState,
     pub sidebar_open: bool,
     /// Il pannello destro mostra Claude invece di Google.
@@ -327,6 +328,7 @@ impl Shell {
             shield_btn_rect: Rect::NOTHING,
             menu_btn_rect: Rect::NOTHING,
             ext_btn_rect: Rect::NOTHING,
+            key_btn_rect: Rect::NOTHING,
             tab_rects: Vec::new(),
             drag_from: None,
             drag_last: None,
@@ -505,7 +507,9 @@ impl Shell {
     }
 
     fn consume_shortcuts(&mut self, ui: &egui::Ui, out: &mut Vec<Action>) {
-        if self.settings_state.capturing() || !ui.input(|i| i.events.iter().any(is_key_down)) {
+        if self.settings_state.capturing(ui.ctx())
+            || !ui.input(|i| i.events.iter().any(is_key_down))
+        {
             return;
         }
         let mut list = self.bindings();
@@ -2193,6 +2197,20 @@ mod tests {
         find(&texts, "Connessione non protetta");
         let (actions, _) = step(&mut shell, Some(find(&texts, "mario").center()));
         assert!(shell.rustpass_open() && !has(&actions, "rustpass_fill", "1"));
+
+        // la chiave nella barra apre lo stesso riquadro sotto di se' e lo richiude
+        shell.close_popovers();
+        step(&mut shell, None);
+        let key = shell.key_btn_rect;
+        let (actions, texts) = step(&mut shell, Some(key.center()));
+        assert!(shell.rustpass_open() && has(&actions, "rustpass_open", ""));
+        assert!(find(&texts, "Chiedo a RustPass").top() > key.bottom());
+        step(&mut shell, Some(key.center()));
+        assert!(!shell.rustpass_open());
+        // senza RustPass propone di installarlo
+        shell.extensions.clear();
+        let (actions, _) = step(&mut shell, Some(key.center()));
+        assert!(!shell.rustpass_open() && has(&actions, "pw_setup", ""));
     }
 
     #[test]

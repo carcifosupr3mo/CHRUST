@@ -70,6 +70,7 @@ impl Appearance {
             ("tb_star", "Stella segnalibro", st.tb_star),
             ("tb_split", "Vista divisa", st.tb_split),
             ("tb_userscript", "Userscript", st.tb_userscript),
+            ("tb_rustpass", "Password di RustPass", st.tb_rustpass),
             ("tb_settings", "Impostazioni", st.tb_settings),
             ("tb_avatar", "Avatar profilo", st.tb_avatar),
             ("tb_assistant", "Pulsante Claude", st.tb_assistant),

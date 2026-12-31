@@ -223,6 +223,8 @@ L'archivio è cifrato (Argon2id + AES-256-GCM) e si apre con la password princip
 - **Disinstallarlo:** dalle app di Windows, voce **RustPass**. Il vault resta, a meno che tu non chieda di eliminarlo. L'estensione si toglie da **Gestisci estensioni**.
 - Se lo avevi già per conto tuo, basta aggiungere la sua estensione (vedi [Estensioni](#estensioni)).
 
+**La chiave nella barra** apre il riquadro con le password del sito. Se RustPass non c'è ancora, propone di installarlo. Si nasconde con il tasto destro sulla barra.
+
 **Da solo:** quando apri la pagina di accesso di un sito salvato, Chrust riempie email e password e lascia il cursore nel campo giusto. Tu premi **Invio**. Se il sito chiede prima l'email e poi la password, Chrust riempie ogni passaggio quando compare.
 
 - **Più accessi per lo stesso sito:** la prima volta scegli da un piccolo elenco accanto al campo. Poi Chrust usa sempre l'ultimo che hai scelto; per cambiarlo, sceglilo dal riquadro.
@@ -447,6 +449,12 @@ Menu → **Estensioni**, o l'icona del puzzle. Chrust usa estensioni Chromium **
 La schermata di privacy ripara dagli sguardi: nasconde pagine, schede e titolo della finestra e chiude il mini-player. Non chiede una password: se ti allontani dal PC blocca Windows (Win+L).
 
 Molte si possono cambiare in Impostazioni e valgono ovunque, anche con il cursore dentro la pagina. Mentre scrivi in un editor, Ctrl+B e Ctrl+K restano alla pagina.
+
+**Cambiarne una:** Impostazioni → Scorciatoie da tastiera → **Modifica**, poi premi la nuova combinazione. Esc annulla.
+
+- Se è già di un'altra azione, Chrust ti dice quale. Con **Usa qui** la sposti, e l'altra la perde.
+- **Togli** lascia l'azione senza scorciatoia. La freccia circolare rimette quella originale; **Ripristina tutte** le rimette tutte.
+- Non si possono usare le combinazioni di Windows, quelle per copiare e incollare e i tasti da soli, tranne F1…F24.
 
 ## 13. Tutte le impostazioni
 

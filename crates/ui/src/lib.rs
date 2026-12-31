@@ -25,6 +25,7 @@ pub mod safe_text;
 pub mod settings_page;
 pub mod sheet;
 pub mod shell;
+pub mod shortcut_editor;
 pub mod shortcuts;
 pub mod suggest;
 pub mod theme;

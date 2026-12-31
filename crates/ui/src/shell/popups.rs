@@ -344,6 +344,7 @@ impl Shell {
                 self.shield_btn_rect.translate(Vec2::new(-40.0, 0.0)),
             ),
             "ext" => (Pop::Ext, self.ext_btn_rect),
+            "rustpass" => (Pop::RustPass, self.key_btn_rect),
             "menu" => (Pop::Menu, m),
             "tools" => (Pop::Menu, m),
             "layout" => (

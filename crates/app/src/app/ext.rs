@@ -754,7 +754,9 @@ impl BrowserApp {
         let flag = value == "true";
         let st = &mut self.feat.settings;
         if let Some(id) = key.strip_prefix("shortcut:") {
-            if ui::settings_page::SHORTCUTS.iter().any(|s| s.0 == id) {
+            if ui::settings_page::SHORTCUTS.iter().any(|s| s.0 == id)
+                && ui::shortcuts::usable(value)
+            {
                 st.shortcuts.retain(|s| s.action != id);
                 if ui::settings_page::SHORTCUTS
                     .iter()
@@ -962,6 +964,7 @@ impl BrowserApp {
             "tb_star" => st.tb_star = flag,
             "tb_split" => st.tb_split = flag,
             "tb_userscript" => st.tb_userscript = flag,
+            "tb_rustpass" => st.tb_rustpass = flag,
             "tb_settings" => st.tb_settings = flag,
             "tb_avatar" => st.tb_avatar = flag,
             "tb_assistant" => st.tb_assistant = flag,

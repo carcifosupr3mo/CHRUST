@@ -955,6 +955,11 @@ impl Shell {
             rx -= 32.0;
             r
         });
+        let key = st.tb_rustpass.then(|| {
+            let r = btn(rx - 15.0);
+            rx -= 32.0;
+            r
+        });
         let puzzle = st.tb_userscript.then(|| {
             let r = btn(rx - 15.0);
             rx -= 32.0;
@@ -1068,7 +1073,8 @@ impl Shell {
                 Glyph::Puzzle,
                 fg,
                 hv,
-                matches!(self.pop, Pop::Ext | Pop::RustPass).then_some(c.surface_hover),
+                (self.pop == Pop::Ext || self.pop == Pop::RustPass && self.pop_anchor == puzzle)
+                    .then_some(c.surface_hover),
                 "Estensioni, userscript e filtri",
             )
         {
@@ -1076,6 +1082,38 @@ impl Shell {
                 self.close_popovers();
             } else {
                 self.toggle_pop(Pop::Ext, puzzle);
+            }
+        }
+        // chiave: le password di RustPass per questo sito, oppure come installarlo
+        self.key_btn_rect = key.unwrap_or(Rect::NOTHING);
+        if let Some(key) = key {
+            let ready = self
+                .extensions
+                .iter()
+                .any(|e| e.1 == crate::rustpass::ExtOpen::Passwords);
+            let open = self.pop == Pop::RustPass;
+            if glyphs::button(
+                ui,
+                key,
+                "rustpass",
+                Glyph::Key,
+                fg,
+                hv,
+                (open && self.pop_anchor == key).then_some(c.surface_hover),
+                if ready {
+                    "Password di RustPass"
+                } else {
+                    "Installa RustPass o importa le password"
+                },
+            ) {
+                self.close_popovers();
+                if !ready {
+                    out.actions.push(Action::cmd("pw_setup", ""));
+                } else if !open {
+                    self.pop_anchor = key;
+                    self.release_url_focus = true;
+                    self.open_rustpass(&mut out.actions);
+                }
             }
         }
         if let Some(gear) = gear
@@ -1663,7 +1701,7 @@ impl Shell {
                 model.ui_cfg.show_home_button = home;
                 out.actions.push(Action::SaveUiPrefs);
             }
-            let rows: [(&str, &str, bool); 7] = [
+            let rows: [(&str, &str, bool); 8] = [
                 (
                     "Mostra/nascondi barra laterale",
                     "tb_sidebar",
@@ -1673,6 +1711,7 @@ impl Shell {
                 ("Stella segnalibro", "tb_star", st.tb_star),
                 ("Vista divisa", "tb_split", st.tb_split),
                 ("Userscript", "tb_userscript", st.tb_userscript),
+                ("Password di RustPass", "tb_rustpass", st.tb_rustpass),
                 ("Impostazioni", "tb_settings", st.tb_settings),
                 ("Avatar profilo", "tb_avatar", st.tb_avatar),
             ];

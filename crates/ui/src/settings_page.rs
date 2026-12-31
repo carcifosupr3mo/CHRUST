@@ -11,9 +11,7 @@ use crate::pages::{PagesData, VaultStatus};
 use crate::theme::Palette as Colors;
 use crate::widgets;
 use common::settings::Settings;
-use egui::{
-    Align2, Color32, CornerRadius, FontId, Key, Modifiers, Rect, RichText, Sense, Vec2, pos2,
-};
+use egui::{Align2, Color32, CornerRadius, FontId, Key, Rect, RichText, Sense, Vec2, pos2};
 
 #[derive(Debug, Clone, Default)]
 pub struct ScriptItem {
@@ -95,28 +93,6 @@ pub const SWITCHES: &[(&str, &str)] = &[
 /// Titolo e parole chiave di ogni sezione.
 pub fn sections() -> impl Iterator<Item = (&'static str, &'static str)> {
     CATS.iter().map(|c| (c.1, c.3))
-}
-
-fn format_binding(m: Modifiers, key: Key) -> String {
-    let mut s = String::new();
-    if m.command {
-        s.push_str("Ctrl+");
-    }
-    if m.alt {
-        s.push_str("Alt+");
-    }
-    if m.shift {
-        s.push_str("Maiusc+");
-    }
-    s.push_str(key.name());
-    s
-}
-
-fn pretty_binding(s: &str) -> String {
-    s.replace("ArrowLeft", "Sinistra")
-        .replace("ArrowRight", "Destra")
-        .replace("Comma", ",")
-        .replace("Escape", "Esc")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -218,8 +194,7 @@ pub struct SettingsState {
     client_id: String,
     client_secret: String,
     sync_pass: String,
-    sc_search: String,
-    capturing: Option<String>,
+    pub keys: crate::shortcut_editor::Editor,
     clear_hist: bool,
     clear_dl: bool,
     clear_cache: bool,
@@ -260,8 +235,7 @@ impl Default for SettingsState {
             client_id: String::new(),
             client_secret: String::new(),
             sync_pass: String::new(),
-            sc_search: String::new(),
-            capturing: None,
+            keys: Default::default(),
             clear_hist: true,
             clear_dl: false,
             clear_cache: false,
@@ -325,8 +299,8 @@ impl SettingsState {
     }
 
     /// True mentre si cattura una nuova scorciatoia (le altre vanno sospese).
-    pub fn capturing(&self) -> bool {
-        self.capturing.is_some()
+    pub fn capturing(&self, ctx: &egui::Context) -> bool {
+        self.keys.capturing(ctx)
     }
 
     /// Disegna l'intera pagina dentro `rect`.
@@ -405,7 +379,7 @@ impl SettingsState {
                 Cat::Passwords => self.passwords(ui, v, c, data, actions),
                 Cat::Google => self.google(ui, c, google, actions),
                 Cat::Scripts => self.scripts(ui, v, c, actions),
-                Cat::Shortcuts => self.shortcuts(ui, v, c, actions),
+                Cat::Shortcuts => self.keys.show(ui, &v.st, c, actions),
                 Cat::System => self.system(ui, v, c, actions),
             }
             ui.add_space(24.0);
@@ -1759,104 +1733,6 @@ impl SettingsState {
         });
     }
 
-    // ------------------------------------------------------------------ Scorciatoie
-    fn shortcuts(
-        &mut self,
-        ui: &mut egui::Ui,
-        v: &SettingsView,
-        c: &Colors,
-        actions: &mut Vec<Action>,
-    ) {
-        let st = &v.st;
-        // cattura interattiva della nuova combinazione
-        if let Some(id) = self.capturing.clone() {
-            let ev = ui.input(|i| {
-                i.events.iter().find_map(|e| match e {
-                    egui::Event::Key {
-                        key,
-                        pressed: true,
-                        modifiers,
-                        ..
-                    } => Some((*key, *modifiers)),
-                    _ => None,
-                })
-            });
-            if let Some((key, m)) = ev {
-                if key == Key::Escape {
-                    self.capturing = None;
-                } else {
-                    actions.push(set(&format!("shortcut:{id}"), format_binding(m, key)));
-                    self.capturing = None;
-                }
-                ui.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { .. })));
-            }
-        }
-        widgets::card(ui, c, |ui| {
-            ui.horizontal(|ui| {
-                widgets::search_pill(ui, c, &mut self.sc_search, "Cerca scorciatoia...", 260.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if widgets::secondary_button(ui, c, "Ripristina predefinite").clicked() {
-                        actions.push(Action::cmd("shortcut_reset", ""));
-                    }
-                });
-            });
-            ui.add_space(8.0);
-            let q = self.sc_search.trim().to_ascii_lowercase();
-            let mut first = true;
-            for (id, label, _) in SHORTCUTS {
-                let keys = effective_binding(st, id);
-                if !q.is_empty()
-                    && !label.to_ascii_lowercase().contains(&q)
-                    && !keys.to_ascii_lowercase().contains(&q)
-                {
-                    continue;
-                }
-                if !first {
-                    widgets::separator(ui, c);
-                }
-                first = false;
-                let capturing = self.capturing.as_deref() == Some(*id);
-                widgets::row(ui, c, label, None, |ui| {
-                    if capturing {
-                        if widgets::secondary_button(ui, c, "Annulla").clicked() {
-                            self.capturing = None;
-                        }
-                        ui.label(RichText::new("Premi la combinazione...").color(c.accent));
-                    } else {
-                        if widgets::secondary_button(ui, c, "Modifica").clicked() {
-                            self.capturing = Some((*id).to_string());
-                        }
-                        let custom = st.shortcuts.iter().any(|s| s.action == *id);
-                        let txt = pretty_binding(&keys);
-                        let g = ui.painter().layout_no_wrap(
-                            txt.clone(),
-                            FontId::monospace(12.5),
-                            c.text,
-                        );
-                        let (r, _) =
-                            ui.allocate_exact_size(g.size() + Vec2::new(18.0, 8.0), Sense::hover());
-                        ui.painter().rect_filled(
-                            r,
-                            CornerRadius::same(6),
-                            if custom {
-                                c.accent.gamma_multiply(0.16)
-                            } else {
-                                c.surface_hover
-                            },
-                        );
-                        ui.painter().text(
-                            r.center(),
-                            Align2::CENTER_CENTER,
-                            txt,
-                            FontId::monospace(12.5),
-                            if custom { c.accent } else { c.text },
-                        );
-                    }
-                });
-            }
-        });
-    }
-
     // --------------------------------------------------------------------- Sistema
     fn system(
         &mut self,
@@ -1923,7 +1799,7 @@ mod tests {
         let (m, k) = parse_binding("Ctrl+Maiusc+T").unwrap();
         assert!(m.command && m.shift && !m.alt);
         assert_eq!(k, Key::T);
-        assert_eq!(format_binding(m, k), "Ctrl+Maiusc+T");
+        assert_eq!(crate::shortcuts::format_binding(m, k), "Ctrl+Maiusc+T");
         let (_, k) = parse_binding("Ctrl+Comma").unwrap();
         assert_eq!(k, Key::Comma);
         assert!(parse_binding("Ctrl+").is_none());

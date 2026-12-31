@@ -157,3 +157,4 @@
 - [ ] Da provare a mano: installazione di RustPass dalla release pubblicata
 - [ ] Da provare a mano: compilazione automatica su siti veri
 - [ ] Da provare a mano: consenso e sblocco nella finestra vera di RustPass, ritorno del fuoco a Chrust, siti veri
+- [x] Chiave di RustPass nella barra; editor delle scorciatoie rifatto (Ctrl non chiude piu' la scelta, conflitti confermati, Togli, ripristino singolo); selftest `tasti`
