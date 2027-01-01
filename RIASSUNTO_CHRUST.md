@@ -1,14 +1,14 @@
 # Chrust — riassunto completo
 
-Aggiornato alla versione **1.10.0** (27 dicembre 2026).
+Aggiornato alla versione **1.10.1** (1 gennaio 2027).
 
 ## 1. Che cos'è
 
 Chrust è un browser per Windows scritto in Rust. Le pagine web sono mostrate con WebView2 e l'interfaccia è disegnata con egui.
 
 - **Codice:** https://github.com/carcifosupr3mo/CHRUST (ramo `main`)
-- **Ultima release pubblicata:** v1.9.0. La 1.10.0 diventa un aggiornamento quando l'autore firma e pubblica la bozza (sezione 7)
-- **Da firmare:** `dist\da-firmare-1.10.0`
+- **Ultima release pubblicata:** v1.10.0. La 1.10.1 diventa un aggiornamento quando l'autore firma e pubblica la bozza (sezione 7)
+- **Da firmare:** `dist\da-firmare-1.10.1`
 - **Struttura:** `app`, `ui`, `engine`, `common`, `storage`, `vault`, `importer`, `google_hub`, `cloud_sync`, `adblock_ext`, `resource_mgr`, `rules`, `extensions`, `release_sign`
 
 ## 2. Cosa fa oggi

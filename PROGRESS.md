@@ -155,6 +155,7 @@
 - [x] "Vuoi importare le tue password?" nel benvenuto e nelle Impostazioni, sei fonti, anteprima, eliminazione del CSV solo su richiesta
 - [x] Eseguibili senza dati personali: `scripts/prepara_release.py` e `chrust-firma controlla`
 - [ ] Da provare a mano: installazione di RustPass dalla release pubblicata
-- [ ] Da provare a mano: compilazione automatica su siti veri
+- [x] Compilazione automatica su siti veri: confermata dall'autore
 - [ ] Da provare a mano: consenso e sblocco nella finestra vera di RustPass, ritorno del fuoco a Chrust, siti veri
 - [x] Chiave di RustPass nella barra; editor delle scorciatoie rifatto (Ctrl non chiude piu' la scelta, conflitti confermati, Togli, ripristino singolo); selftest `tasti`
+- [x] Versione 1.10.1 preparata; la firma la fa l'autore

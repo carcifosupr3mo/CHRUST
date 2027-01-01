@@ -1,6 +1,6 @@
 # Chrust — la guida completa
 
-Versione **1.10.0** · aggiornata al 27 dicembre 2026
+Versione **1.10.1** · aggiornata al 1 gennaio 2027
 
 ## Indice
 1. [Che cos'è](#1-che-cosè)
@@ -542,10 +542,10 @@ python scripts/prepara_release.py C:\Projects\RustPass
 5. Firma tutto con un solo comando (la password la chiede lo strumento, che ripete il controllo dei dati personali):
 
 ```powershell
-dist\da-firmare-1.10.0\chrust-firma.exe firma --chiave D:\chiavi\chrust.key --exe dist\da-firmare-1.10.0\Chrust.exe --rustpass dist\da-firmare-1.10.0\rustpass.exe --licenze dist\da-firmare-1.10.0\LICENZE.txt --versione 1.10.0 --uscita dist\pubblica-1.10.0
+dist\da-firmare-1.10.1\chrust-firma.exe firma --chiave D:\chiavi\chrust.key --exe dist\da-firmare-1.10.1\Chrust.exe --rustpass dist\da-firmare-1.10.1\rustpass.exe --licenze dist\da-firmare-1.10.1\LICENZE.txt --versione 1.10.1 --uscita dist\pubblica-1.10.1
 ```
 
-6. Carica nella bozza su GitHub gli otto file preparati in `dist\pubblica-1.10.0` (`Chrust.exe`, `Chrust-Setup.exe`, `rustpass.exe`, i loro `.sha256` e `.sig`, `LICENZE.txt`) e premi **Publish release**.
+6. Carica nella bozza su GitHub gli otto file preparati in `dist\pubblica-1.10.1` (`Chrust.exe`, `Chrust-Setup.exe`, `rustpass.exe`, i loro `.sha256` e `.sig`, `LICENZE.txt`) e premi **Publish release**.
 
 La firma di RustPass nomina il file e la versione di Chrust con cui esce: un file non può passare per l'altro. Se una release non contiene RustPass, Chrust funziona lo stesso e lo dice a chi prova a installarlo. Il sorgente di RustPass non è pubblico.
 
@@ -594,8 +594,13 @@ python scripts/desktop_nascosto.py python scripts/prova_finestre.py
 | 1.8.0 | revisione di sicurezza completa; popup non richiesti bloccati; Claude chiede prima di portare dati da un sito all'altro; pagine più veloci sui PC con molta RAM; finestra ingrandita che copre tutto lo schermo |
 | 1.9.0 | Chrust si comanda dall'app Claude e da Claude Code nel terminale e in VS Code; "Torna indietro" dello scudo esce davvero dai siti falsi |
 | 1.10.0 | accessi compilati da soli con RustPass, che si può installare da Chrust; importazione delle password da più fonti, con anteprima; schermata di privacy |
+| 1.10.1 | chiave di RustPass nella barra; scorciatoie da tastiera più facili da cambiare, anche quelle con Ctrl |
 
 ## 18. Cosa è verificato e cosa no
+
+### Verificato sulla 1.10.1
+- `cargo clippy` senza avvisi e test passati.
+- Gruppi `tasti` (nuovo), `rustpass`, `popup` e `privacy`, con tasti simulati. Gli altri non sono stati ripetuti.
 
 ### Verificato sulla 1.10.0
 - `cargo clippy` senza avvisi e test passati nei due progetti.
@@ -617,7 +622,8 @@ python scripts/desktop_nascosto.py python scripts/prova_finestre.py
 - Revisione di sicurezza di tutto il codice con verifica indipendente di ogni rilievo, e due riletture delle correzioni.
 
 ### Non verificato
-- Installazione di RustPass dalla release vera su GitHub, e compilazione automatica su siti veri.
+- Cambio di una scorciatoia con la tastiera vera, nella finestra vera.
+- Installazione di RustPass dalla release vera su GitHub.
 - **Una conversazione vera con Claude e il comando dal telefono:** servono l'accesso dell'autore. Le prove usano un finto Claude che chiama gli strumenti veri. In particolare va controllato una volta, dal telefono, che la sessione non possa eseguire comandi né leggere file del PC.
 - Siti veri con Claude: le prove usano pagine locali.
 - La chat dell'app Claude che comanda Chrust, e Chrust installato che si apre da solo: vanno provati dopo l'aggiornamento.
